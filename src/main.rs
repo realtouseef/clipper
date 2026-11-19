@@ -1749,9 +1749,8 @@ impl Clipper {
     fn cursor_section(&self, cx: &mut Context<Self>) -> Div {
         const RIPPLE_COLORS: [u32; 5] = tk::content::RIPPLE;
         let click = self.style.click;
-        let toggle = gpui_kit::component::switch::Switch::new("click-highlight").cursor_pointer()
+        let toggle = gpui_kit::component::switch::Switch::new("click-highlight").cursor_pointer().large()
             .checked(click.enabled)
-            .small()
             .label("Highlight clicks")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.style.click.enabled = *v;
@@ -1821,7 +1820,7 @@ impl Clipper {
             .secondary()
             .rounded(px(R_MID))
             .w_full()
-            .small()
+            .h(px(tk::CONTROL_H + 8.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
             .child(
                 div()
@@ -1829,7 +1828,7 @@ impl Clipper {
                     .flex()
                     .justify_between()
                     .gap_2()
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T13))
                     .child(div().truncate().child(display_path(&self.out_dir)))
                     .child(div().text_color(rgb(tk::text_soft())).child("Change")),
             );
@@ -1943,7 +1942,7 @@ impl Clipper {
                         this.confirm_discard = false;
                         cx.notify();
                     })),
-                    ui::primary_button("discard-yes").label("Discard changes").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    ui::danger_solid_button("discard-yes", cx).label("Discard changes").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.confirm_discard = false;
                         this.reset_edits();
                         this.zooms.clear();
@@ -2137,7 +2136,7 @@ impl Clipper {
                         .text_size(px(tk::T11))
                         .text_color(rgb(tk::text_soft()))
                         .cursor_pointer()
-                        .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::CircleCheck).size(px(tk::ICON_SM)).text_color(rgb(tk::success())))
+                        .child(icons::circle_check().size(px(tk::ICON_SM)).text_color(rgb(tk::success())))
                         .child(div().truncate().child(format!("Exported {name}")))
                         .tooltip(tip("Show in folder"))
                         .on_click(move |_, _, cx| cx.reveal_path(&out))

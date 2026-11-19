@@ -41,7 +41,7 @@ pub fn copy_image(img: &RgbaImage, cx: &mut App) -> Result<()> {
 }
 
 /// The one icon set: Lucide outline icons (ISC, `assets/icons/editor/LICENSE-LUCIDE`), drawn
-/// at 20 px with a 1.75 px stroke.
+/// at 22 px with a bold 2.5 px stroke.
 pub mod icons {
     use gpui_kit::component::Icon;
     macro_rules! icons {
@@ -66,6 +66,6 @@ pub mod icons {
         muted => "volume-x", film => "film", play => "play", pause => "pause", stop => "square-stop",
         scissors => "scissors", sparkles => "wand-sparkles",
         slower => "turtle", faster => "rabbit", text_smaller => "a-arrow-down", text_larger => "a-arrow-up",
-        minimize => "minimize-2",
+        minimize => "minimize-2", mic => "mic", chevron_down => "chevron-down", chevron_up => "chevron-up", circle_check => "circle-check",
     }
 }

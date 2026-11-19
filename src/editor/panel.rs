@@ -159,7 +159,7 @@ impl EditorView {
     fn switch(&self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, f: fn(&mut EditorView, bool, &mut Context<EditorView>)) -> Div {
         let this = cx.entity().downgrade();
         div().flex().items_center().justify_between().child(div().text_size(px(tk::T13)).child(label)).child(
-            Switch::new(id).cursor_pointer().checked(on).on_click(move |checked: &bool, _, cx| {
+            Switch::new(id).cursor_pointer().large().checked(on).on_click(move |checked: &bool, _, cx| {
                 let checked = *checked;
                 let _ = this.update(cx, |v, cx| f(v, checked, cx));
             }),
@@ -272,7 +272,7 @@ impl EditorView {
         if let Some(o) = self.selected() {
             let mut col = ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3));
             let locked = o.locked;
-            let act = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| Button::new(id).cursor_pointer().ghost().small().icon(icon).tooltip(tip);
+            let act = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::icon_button(id, icon, tip);
             col = col.child(
                 ui::field(
                     "Arrange",
@@ -294,9 +294,8 @@ impl EditorView {
             // Destructive, so apart from the rest and in the danger color.
             if !locked {
                 col = col.child(
-                    ui::secondary_button("del")
+                    ui::danger_button("del", cx)
                         .w_full()
-                        .text_color(rgb(tk::error()))
                         .icon(super::icons::trash())
                         .label("Delete")
                         .tooltip("Delete  ⌫")
@@ -391,10 +390,7 @@ impl EditorView {
         ];
         if sel.is_some() {
             v.push(
-                Button::new("reroll")
-                    .cursor_pointer()
-                    .secondary()
-                    .small()
+                ui::secondary_button("reroll")
                     .w_full()
                     .icon(super::icons::rotate_left())
                     .label("Reroll wobble")
@@ -544,10 +540,7 @@ impl EditorView {
 
     fn merge_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut v: Vec<AnyElement> = Vec::new();
-        let add = Button::new("add-image")
-            .cursor_pointer()
-            .secondary()
-            .small()
+        let add = ui::secondary_button("add-image")
             .w_full()
             .icon(super::icons::add_image())
             .label("Add image")
@@ -655,9 +648,9 @@ impl EditorView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Input::new(&self.custom_w).small())
+                .child(Input::new(&self.custom_w).large())
                 .child("×")
-                .child(Input::new(&self.custom_h).small())
+                .child(Input::new(&self.custom_h).large())
                 .child("px")
                 .into_any_element(),
         );
@@ -690,10 +683,7 @@ impl EditorView {
             v.push(self.slider(Prop::ExpandB, "Extra bottom", cx).into_any_element());
         }
         v.push(
-            Button::new("b-bg")
-                .cursor_pointer()
-                .ghost()
-                .small()
+            ui::ghost_button("b-bg")
                 .w_full()
                 .icon(super::icons::background())
                 .label("Background image")
@@ -851,7 +841,7 @@ impl EditorView {
             );
         }
         vec![
-            Input::new(&self.emoji_query).small().into_any_element(),
+            Input::new(&self.emoji_query).large().into_any_element(),
             tabs.into_any_element(),
             grid.into_any_element(),
             Self::hint("Pick an emoji, then click (or drag) on the canvas to place it.").into_any_element(),
@@ -935,9 +925,7 @@ impl EditorView {
                 out.push(Self::hint("Imported stickers are kept here for every screenshot.").into_any_element());
             }
             out.push(
-                Button::new("import-sticker").cursor_pointer()
-                    .secondary()
-                    .small()
+                ui::secondary_button("import-sticker")
                     .icon(super::icons::folder())
                     .label("Import sticker")
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -1055,7 +1043,7 @@ impl EditorView {
             );
         }
         let c = self.doc.crop;
-        let ib = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| Button::new(id).cursor_pointer().secondary().small().icon(icon).tooltip(tip);
+        let ib = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::secondary_button(id).w(px(ui::ICON_BTN)).px(px(0.)).icon(icon).tooltip(tip);
         vec![
             row("Aspect", seg).into_any_element(),
             row(
@@ -1153,9 +1141,9 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(Input::new(&self.custom_w).small())
+                    .child(Input::new(&self.custom_w).large())
                     .child("×")
-                    .child(Input::new(&self.custom_h).small())
+                    .child(Input::new(&self.custom_h).large())
                     .into_any_element(),
             );
             v.push(Self::hint("The screenshot is centered and fitted inside. Press Enter to apply.").into_any_element());

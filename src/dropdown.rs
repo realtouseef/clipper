@@ -7,8 +7,6 @@
 
 
 use crate::theme as tk;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Bounds, EventEmitter, FontWeight, MouseButton, Pixels, SharedString, Window, anchored, canvas,
@@ -117,7 +115,7 @@ impl Dropdown {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(tk::raised())))
                 .child(div().min_w_0().truncate().child(label.clone()))
-                .when(selected, |d| d.child(Icon::new(IconName::Check).size(px(tk::ICON_SM)).text_color(rgb(tk::violet_soft()))))
+                .when(selected, |d| d.child(crate::editor::icons::check().size(px(tk::ICON_SM)).text_color(rgb(tk::violet_soft()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
         });
         // The shared popover look: card, 20 px radius, line edge, the soft shadow.
@@ -169,7 +167,7 @@ impl Render for Dropdown {
                     .child(label.unwrap_or_else(|| self.placeholder.clone())),
             )
             .child(
-                Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown })
+                if open { crate::editor::icons::chevron_up() } else { crate::editor::icons::chevron_down() }
                     .size(px(tk::ICON_SM))
                     .text_color(rgb(if open { tk::violet_soft() } else { tk::text_soft() })),
             )

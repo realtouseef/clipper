@@ -9,6 +9,7 @@
 //! the recording dot and Stop.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::AnimationExt;
 use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, px, rgb};
@@ -133,17 +134,23 @@ pub fn timecode(text: impl Into<SharedString>) -> Div {
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// Kit buttons draw their icon at a size derived from the button's own size (`Size::Size(v)`
+/// gives a `0.75 v` icon and 16 px label). Every button here goes through this so icons are
+/// `tk::ICON` (22 px, 2.5 px stroke); the height and padding come from the caller's style.
+pub fn sized(b: Button) -> Button {
+    b.with_size(px(tk::ICON / 0.75))
+}
+
 /// The primary action: a white pill with black text, 44 px. At most one per screen (Record,
 /// Export, a dialog's confirm).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
+    sized(Button::new(id))
         .cursor_pointer()
         .primary()
         .rounded_full()
         .h(px(tk::BUTTON_H))
         .px(px(S6))
         .gap(px(S2))
-        .text_size(px(tk::T15))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -154,16 +161,16 @@ pub fn violet_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .foreground(rgb(tk::WHITE).into())
         .hover(tk::alpha(tk::violet(), 0.88))
         .active(tk::alpha(tk::violet(), 0.8));
-    Button::new(id).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 4.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 8.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// A secondary pill: transparent with a 1 px line edge and white text.
 pub fn secondary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
+    sized(Button::new(id))
         .cursor_pointer()
         .secondary()
         .rounded_full()
-        .h(px(tk::CONTROL_H + 4.0))
+        .h(px(tk::CONTROL_H + 8.0))
         .px(px(S4))
         .gap(px(S2))
         .border_1()
@@ -173,20 +180,54 @@ pub fn secondary_button(id: impl Into<ElementId>) -> Button {
 
 /// No edge or fill: soft text, the raised fill on hover.
 pub fn ghost_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
+    sized(Button::new(id))
         .cursor_pointer()
         .ghost()
         .rounded_full()
-        .h(px(tk::CONTROL_H + 4.0))
+        .h(px(tk::CONTROL_H + 8.0))
         .px(px(S3))
         .gap(px(S2))
         .text_color(rgb(tk::text_soft()))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+/// A destructive action (Delete, Remove, Discard): red text and icon on a faint red wash
+/// that deepens on hover.
+pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+        .color(tk::alpha(tk::error(), 0.14))
+        .foreground(rgb(tk::error()).into())
+        .hover(tk::alpha(tk::error(), 0.24))
+        .active(tk::alpha(tk::error(), 0.32));
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 8.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// A destructive confirm in a dialog: a solid red pill with white text.
+pub fn danger_solid_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+        .color(rgb(tk::error()).into())
+        .foreground(rgb(tk::WHITE).into())
+        .hover(tk::alpha(tk::error(), 0.88))
+        .active(tk::alpha(tk::error(), 0.8));
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::BUTTON_H)).px(px(S6)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// Icon-only button size.
+pub const ICON_BTN: f32 = 40.0;
+
 /// A round icon-only button with a tooltip (label and shortcut).
-pub fn icon_button(id: impl Into<ElementId>, icon: gpui_kit::component::Icon, tip: impl Into<SharedString>) -> Button {
-    Button::new(id).cursor_pointer().ghost().rounded_full().size(px(36.)).icon(icon.size(px(tk::ICON))).tooltip(tip)
+pub fn icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>) -> Button {
+    sized(Button::new(id)).cursor_pointer().ghost().rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
+}
+
+/// A round red icon-only button for deleting (trash), with a tooltip.
+pub fn danger_icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>, cx: &App) -> Button {
+    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+        .color(tk::alpha(tk::error(), 0.14))
+        .foreground(rgb(tk::error()).into())
+        .hover(tk::alpha(tk::error(), 0.24))
+        .active(tk::alpha(tk::error(), 0.32));
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
 }
 
 // ---------- tabs, segmented, chips ----------
@@ -290,13 +331,13 @@ pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
 
 // ---------- slider ----------
 
-/// Inset of the slider's position bar from the field's ends.
-pub const SLIDER_INSET: f32 = 12.0;
+/// Width the fill never shrinks below, so the handle stays visible at the minimum.
+const SLIDER_MIN_FILL: f32 = 28.0;
 
-/// A slider as one field: label on the left and value on the right, over a thin track
-/// with a violet fill and a white knob (the track never crosses the text). Press anywhere
-/// and drag. `on_bounds` receives the field's bounds each frame; turn a pointer x into a
-/// fraction with `slider_fraction`.
+/// A slider as one tall field: a light track that fills from the left as the value grows,
+/// with a white handle line at the fill's edge; the label sits on the left and the value
+/// on the right, over both. Press anywhere and drag. `on_bounds` receives the field's
+/// bounds each frame; turn a pointer x into a fraction with `slider_fraction`.
 pub fn slider(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -306,67 +347,64 @@ pub fn slider(
     on_bounds: impl Fn(gpui_kit::Bounds<gpui_kit::Pixels>) + 'static,
 ) -> Stateful<Div> {
     let f = fraction.clamp(0.0, 1.0);
-    const KNOB: f32 = 12.0;
     div()
         .id(id)
+        .group("slider")
         .relative()
         .h(px(SLIDER_H))
         .w_full()
-        .rounded(px(R_CONTROL))
-        .bg(rgb(tk::card()))
-        .border_1()
-        .border_color(if active { rgb(tk::violet()).into() } else { hairline() })
-        .cursor_pointer()
-        .hover(|d| d.border_color(hairline_strong()))
+        .overflow_hidden()
+        .rounded(px(R_CONTROL + 2.0))
+        .bg(tk::slider_track())
+        .cursor_ew_resize()
         .child(gpui_kit::canvas(move |b, _, _| on_bounds(b), |_, _, _, _| {}).absolute().size_full())
+        // The fill, with its handle just inside the edge.
         .child(
             div()
                 .absolute()
                 .top_0()
+                .bottom_0()
                 .left_0()
-                .right_0()
-                .h(px(SLIDER_H - 18.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(S3))
-                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(label.into()))
-                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
+                .w(gpui_kit::relative(f))
+                .min_w(px(SLIDER_MIN_FILL))
+                .rounded(px(R_CONTROL + 2.0))
+                .bg(tk::slider_fill(active))
+                .group_hover("slider", |d| d.bg(tk::slider_fill(true)))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(SLIDER_H * 0.28))
+                        .bottom(px(SLIDER_H * 0.28))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(rgb(tk::WHITE)),
+                ),
         )
         .child(
             div()
                 .absolute()
-                .left(px(SLIDER_INSET))
-                .right(px(SLIDER_INSET))
-                .bottom(px(10.))
-                .h(px(3.))
-                .rounded_full()
-                .bg(rgb(tk::pressed()))
-                .child(div().absolute().left_0().top_0().bottom_0().w(gpui_kit::relative(f)).rounded_full().bg(rgb(tk::violet())))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(1.5 - KNOB / 2.0))
-                        .left(gpui_kit::relative(f))
-                        .ml(px(-KNOB / 2.0))
-                        .size(px(KNOB))
-                        .rounded_full()
-                        .bg(rgb(tk::WHITE))
-                        .when(active, |d| d.border_2().border_color(rgb(tk::violet()))),
-                ),
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(S4))
+                .gap(px(S3))
+                .child(div().min_w_0().truncate().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(label.into()))
+                .child(div().flex_none().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
         )
 }
 
 /// Slider field height.
-pub const SLIDER_H: f32 = 48.0;
+pub const SLIDER_H: f32 = 52.0;
 
 /// Pointer x → 0..=1 along a slider whose bounds are `b`.
 pub fn slider_fraction(b: gpui_kit::Bounds<gpui_kit::Pixels>, x: gpui_kit::Pixels) -> f32 {
-    let w = f32::from(b.size.width) - 2.0 * SLIDER_INSET;
+    let w = f32::from(b.size.width);
     if w <= 0.0 {
         return 0.0;
     }
-    ((f32::from(x) - f32::from(b.origin.x) - SLIDER_INSET) / w).clamp(0.0, 1.0)
+    ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0)
 }
 
 // ---------- input ----------
@@ -438,6 +476,27 @@ pub fn menu_item(id: impl Into<ElementId>, icon: Option<gpui_kit::component::Ico
             .hover(|d| d.bg(rgb(tk::raised()))),
     )
     .children(icon.map(|i| i.size(px(tk::ICON)).text_color(rgb(tk::text_soft()))))
+    .child(label.into())
+}
+
+/// A destructive menu row (Delete): red label and icon, a red wash on hover.
+pub fn danger_menu_item(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Stateful<Div> {
+    focusable(
+        div()
+            .id(id)
+            .h(px(tk::BUTTON_H - 4.0))
+            .px(px(S3))
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .rounded(px(R_CONTROL))
+            .cursor_pointer()
+            .text_size(px(tk::T15))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(tk::error()))
+            .hover(|d| d.bg(tk::alpha(tk::error(), 0.14))),
+    )
+    .child(icon.size(px(tk::ICON)).text_color(rgb(tk::error())))
     .child(label.into())
 }
 

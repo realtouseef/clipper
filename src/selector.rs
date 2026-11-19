@@ -10,6 +10,7 @@
 use crate::theme as tk;
 use crate::region::{Display, Region};
 use crate::{Clipper};
+use gpui_kit::Div;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, DisplayId, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -235,19 +236,11 @@ impl Render for Selector {
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.on_up(cx)));
         let Some((x, y, w, h)) = self.rect else {
-            return root.child(shade().inset_0()).child(
-                div().absolute().inset_0().flex().items_center().justify_center().child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .rounded_full()
-                        .bg(tk::alpha(tk::DARK.void, 0.92))
-                        .text_size(px(tk::T13))
-                        .font_family(tk::font())
-                        .text_color(rgb(tk::DARK.text))
-                        .child("Drag to select the area to record. Press Esc to cancel."),
-                ),
-            );
+            let what = match self.target {
+                Some(Target::Screenshot(_)) => "Drag to select the area to capture",
+                _ => "Drag to select the area to record",
+            };
+            return root.child(shade().inset_0()).child(capture_hint(crate::editor::icons::region(), what));
         };
         let region = self.region();
         let label = region.map(|r| r.label()).unwrap_or_default();
@@ -265,24 +258,26 @@ impl Render for Selector {
                 .border_color(rgb(tk::DARK.violet))
         });
         // Readout and buttons sit below the selection, or above it near the bottom edge.
-        let below = y + h + 56.0 < vh;
-        let bar_y = if below { y + h + 10.0 } else { (y - 46.0).max(4.0) };
+        let below = y + h + 64.0 < vh;
+        let bar_y = if below { y + h + 10.0 } else { (y - 50.0).max(4.0) };
         let bar = div()
             .absolute()
-            .left(px((x + w - 260.0).max(4.0)))
+            .left(px((x + w - 340.0).max(4.0)))
             .top(px(bar_y))
-            .w(px(260.))
+            .w(px(340.))
             .flex()
             .items_center()
             .justify_end()
             .gap_2()
             .child(
                 div()
-                    .px_3()
-                    .py_1p5()
+                    .h(px(38.))
+                    .px_4()
+                    .flex()
+                    .items_center()
                     .rounded_full()
                     .bg(tk::alpha(tk::DARK.void, 0.92))
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T15))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(tk::DARK.text))
                     .child(label),
@@ -290,13 +285,17 @@ impl Render for Selector {
             .child(
                 div()
                     .id("sel-cancel")
-                    .px_3()
-                    .py_1p5()
+                    .h(px(38.))
+                    .px_4()
+                    .flex()
+                    .items_center()
                     .rounded_full()
                     .bg(tk::alpha(tk::DARK.void, 0.92))
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T15))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::DARK.text))
                     .cursor_pointer()
+                    .hover(|d| d.bg(rgb(tk::DARK.raised)))
                     .child("Cancel")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
@@ -304,11 +303,13 @@ impl Render for Selector {
             .child(
                 div()
                     .id("sel-confirm")
-                    .px_3()
-                    .py_1p5()
+                    .h(px(38.))
+                    .px_4()
+                    .flex()
+                    .items_center()
                     .rounded_full()
                     .bg(rgb(tk::DARK.text))
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T15))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::DARK.void))
                     .cursor_pointer()
@@ -335,6 +336,43 @@ impl Render for Selector {
             .children(handles)
             .when(self.drag.is_none(), |d| d.child(bar))
     }
+}
+
+/// The instruction pill at the top of a capture overlay (region selector, window picker):
+/// a 22 px icon, 15 px text and an Esc chip, clear of the menu bar. Always dark: it floats
+/// over whatever is on screen.
+pub(crate) fn capture_hint(icon: gpui_kit::component::Icon, text: &'static str) -> Div {
+    div().absolute().top(px(56.)).left_0().right_0().flex().justify_center().child(
+        div()
+            .h(px(48.))
+            .pl(px(tk::S4))
+            .pr(px(tk::S2 + 2.0))
+            .flex()
+            .items_center()
+            .gap(px(tk::S3))
+            .rounded_full()
+            .bg(tk::alpha(tk::DARK.void, 0.92))
+            .border_1()
+            .border_color(rgb(tk::DARK.line))
+            .font_family(tk::font())
+            .text_size(px(tk::T15))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(tk::DARK.text))
+            .child(icon.size(px(tk::ICON)).text_color(rgb(tk::DARK.text)))
+            .child(text)
+            .child(
+                div()
+                    .h(px(30.))
+                    .px(px(tk::S3))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(rgb(tk::DARK.raised))
+                    .text_size(px(tk::T13))
+                    .text_color(rgb(tk::DARK.text_soft))
+                    .child("Esc to cancel"),
+            ),
+    )
 }
 
 // ---------- recording border ----------

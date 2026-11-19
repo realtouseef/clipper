@@ -29,6 +29,8 @@ const X: usize = 3;
 const Y: usize = 4;
 const OPACITY: usize = 5;
 const SHADOW: usize = 6;
+/// 0 floating, 1 hanging from the top edge of the screen (see `layout::docks`).
+const DOCK: usize = 7;
 
 /// Teleprompter content: side padding, control row height, progress bar thickness.
 const TEXT_PAD: f64 = 24.0;
@@ -97,7 +99,7 @@ pub struct Island {
     state: State,
     /// The content drawn now (lags `state` while the shape morphs).
     shown: Face,
-    springs: Springs<7>,
+    springs: Springs<8>,
     born: Instant,
     last_frame: Option<Instant>,
     screen: Screen,
@@ -164,7 +166,7 @@ pub fn open(clipper: Entity<Clipper>, mode: Mode, display: u32, first: Event, sc
         platform().set_click_through(window, true);
         let entity = cx.new(|_| {
             let (w, h) = layout::COMPACT;
-            let mut springs = Springs::new([w, h, layout::corner_radius(h), start.0, start.1, 0.0, 0.0], Drive::Spring(MOTION.spring), &MOTION);
+            let mut springs = Springs::new([w, h, layout::corner_radius(h), start.0, start.1, 0.0, 0.0, if layout::docks(anchor) { 1.0 } else { 0.0 }], Drive::Spring(MOTION.spring), &MOTION);
             springs.jump(SHADOW, 0.6);
             Island {
                 clipper,
@@ -411,7 +413,7 @@ impl Island {
 
     fn set_drives(&mut self, reduced: bool) {
         let dragging = self.press.is_some_and(|p| p.moved);
-        for i in [W, H, R, X, Y, OPACITY, SHADOW] {
+        for i in [W, H, R, X, Y, OPACITY, SHADOW, DOCK] {
             self.springs.drive[i] = match (reduced, i) {
                 (true, OPACITY) => Drive::Linear(2.0 / MOTION.fade),
                 (true, _) => Drive::Snap,
@@ -478,7 +480,9 @@ impl Render for Island {
             Face::Prompter => 1.0,
             _ => 0.6,
         };
-        for (i, v) in [(W, tw), (H, th), (R, layout::corner_radius(th)), (X, target.0), (Y, target.1), (OPACITY, beat.opacity), (SHADOW, shadow)] {
+        let dragging = self.press.is_some_and(|p| p.moved);
+        let dock = if layout::docks(self.anchor) && !dragging { 1.0 } else { 0.0 };
+        for (i, v) in [(W, tw), (H, th), (R, layout::corner_radius(th)), (X, target.0), (Y, target.1), (OPACITY, beat.opacity), (SHADOW, shadow), (DOCK, dock)] {
             self.springs.set_target(i, v);
         }
         self.springs.advance(dt);
@@ -492,10 +496,17 @@ impl Render for Island {
         let (cx_, top) = (self.springs.value(X), self.springs.value(Y));
         let op = self.springs.value(OPACITY).clamp(0.0, 1.0) as f32;
         let shadow = self.springs.value(SHADOW).clamp(0.0, 1.0) as f32;
-        self.rect = Rect::new(cx_ - w / 2.0, top, w, hd);
+        // Docked, the body grows up to the top of the screen (over the menu bar) and its top
+        // corners turn into ears; the content stays where it was.
+        let dock = self.springs.value(DOCK).clamp(0.0, 1.0);
+        let lift = (top - self.screen.bounds.y).max(0.0) * dock;
+        let (rt, ear) = layout::dock_corners(r, dock);
+        let body_top = top - lift;
+        let body_h = hd + lift;
+        self.rect = Rect::new(cx_ - w / 2.0, body_top, w, body_h);
 
         // Keep the window around the island (inside its display).
-        let frame = layout::window_frame((cx_, top), self.screen.bounds);
+        let frame = layout::window_frame((cx_, body_top), self.screen.bounds);
         if self.frame != Some(frame) {
             platform().set_frame(window, frame);
             self.frame = Some(frame);
@@ -521,7 +532,7 @@ impl Render for Island {
         #[cfg(debug_assertions)]
         if std::env::var_os("CLIPPER_ISLAND_TRACE").is_some() {
             eprintln!(
-                "island t={t:.4} dt={dt:.4} state={:?} shown={:?} w={w:.1} h={hd:.1} r={r:.1} x={cx_:.1} y={top:.1} op={op:.2} words={:.2} settled={settled}",
+                "island t={t:.4} dt={dt:.4} state={:?} shown={:?} w={w:.1} h={hd:.1} r={r:.1} dock={dock:.2} x={cx_:.1} y={top:.1} op={op:.2} words={:.2} settled={settled}",
                 self.state, self.shown, self.scroller.words
             );
         }
@@ -531,26 +542,69 @@ impl Render for Island {
         // Content is laid out at its final size, centered, and clipped by the moving shape.
         let (cw, ch) = machine::shape(self.shown, s.width);
         let ox = (cx_ - w / 2.0 - frame.x) as f32;
-        let oy = (top - frame.y) as f32;
-        div().size_full().relative().child(
+        let oy = (body_top - frame.y) as f32;
+        let (wf, hf) = (w as f32, body_h as f32);
+        let line = tk::alpha(is::LINE, (wf / 40.0).clamp(0.0, 1.0));
+        let segs = layout::outline(w, body_h, rt, r, ear);
+        // The shape: a filled path (the ears are concave, beyond what a rounded div draws)
+        // with a hairline, over a shadow cast by the body.
+        let shape = gpui_kit::canvas(
+            |_, _, _| {},
+            move |b, _, window, _| {
+                if wf < 1.0 {
+                    return;
+                }
+                let at = |(x, y): (f64, f64)| point(b.origin.x + px(ox + x as f32), b.origin.y + px(oy + y as f32));
+                // Docked, the stroke leaves out the top edge (it's the edge of the screen).
+                let build = |mut pb: gpui_kit::PathBuilder, open_top: bool| {
+                    let n = if open_top { segs.len() - 1 } else { segs.len() };
+                    for s in &segs[..n] {
+                        match *s {
+                            layout::Seg::Move(x, y) => pb.move_to(at((x, y))),
+                            layout::Seg::Line(x, y) => pb.line_to(at((x, y))),
+                            layout::Seg::Cubic { c1, c2, to } => pb.cubic_bezier_to(at(to), at(c1), at(c2)),
+                        }
+                    }
+                    if !open_top {
+                        pb.close();
+                    }
+                    pb.build().ok()
+                };
+                if let Some(p) = build(gpui_kit::PathBuilder::fill(), false) {
+                    window.paint_path(p, rgb(island_bg()));
+                }
+                if let Some(p) = build(gpui_kit::PathBuilder::stroke(px(1.)), ear > 0.0) {
+                    window.paint_path(p, line);
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let rb = r as f32;
+        let rtf = rt as f32;
+        div()
+            .size_full()
+            .relative()
+            .when(shadow > 0.01 && w > 1.0, |d| {
+                d.child(
+                    div().absolute().left(px(ox)).top(px(oy)).w(px(wf)).h(px(hf)).rounded_b(px(rb)).rounded_t(px(rtf)).shadow(vec![
+                        gpui_kit::BoxShadow { color: tk::scrim(is::SHADOW * shadow), offset: point(px(0.), px(8.)), blur_radius: px(18.), spread_radius: px(-4.), inset: false },
+                        gpui_kit::BoxShadow { color: tk::scrim(0.25 * shadow), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
+                    ]),
+                )
+            })
+            .child(shape)
+            .child(
             div()
                 .id("island")
                 .absolute()
                 .left(px(ox))
                 .top(px(oy))
-                .w(px(w as f32))
-                .h(px(hd as f32))
-                .rounded(px(r as f32))
-                .border_1()
-                .border_color(tk::alpha(is::LINE, (w as f32 / 40.0).clamp(0.0, 1.0)))
+                .w(px(wf))
+                .h(px(hf))
+                .rounded_b(px(rb))
+                .rounded_t(px(rtf))
                 .overflow_hidden()
-                .bg(rgb(island_bg()))
-                .when(shadow > 0.01 && w > 1.0, |d| {
-                    d.shadow(vec![
-                        gpui_kit::BoxShadow { color: tk::scrim(is::SHADOW * shadow), offset: point(px(0.), px(8.)), blur_radius: px(18.), spread_radius: px(-4.), inset: false },
-                        gpui_kit::BoxShadow { color: tk::scrim(0.25 * shadow), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
-                    ])
-                })
                 .cursor(if self.press.is_some_and(|p| p.moved) { gpui_kit::CursorStyle::ClosedHand } else { gpui_kit::CursorStyle::Arrow })
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     let c = platform().cursor();
@@ -573,7 +627,7 @@ impl Render for Island {
                     div()
                         .absolute()
                         .left(px(((w - cw) / 2.0) as f32))
-                        .top(px(((hd - ch) / 2.0) as f32))
+                        .top(px((lift + (hd - ch) / 2.0) as f32))
                         .w(px(cw as f32))
                         .h(px(ch as f32))
                         .child(content),
@@ -711,10 +765,11 @@ impl Island {
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .bottom_0()
+                    .left(px(layout::RADIUS_MAX as f32))
+                    .bottom(px(3.))
                     .h(px(PROGRESS_H))
-                    .w(px((width * progress) as f32))
+                    .rounded_full()
+                    .w(px(((width - 2.0 * layout::RADIUS_MAX).max(0.0) * progress) as f32))
                     .bg(tk::alpha(is::ACCENT, 0.85)),
             )
     }
@@ -723,7 +778,7 @@ impl Island {
         let ring = self.ring.is_some_and(|(r, at)| r == c && at.elapsed() < RING);
         div()
             .id(("island-control", c as usize))
-            .size(px(28.))
+            .size(px(36.))
             .rounded_full()
             .flex()
             .items_center()
@@ -736,7 +791,7 @@ impl Island {
             .border_color(if ring { rgb(is::ACCENT).into() } else { gpui_kit::transparent_black() })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.control(c, cx)))
-            .child(icon.size(px(tk::ICON_SM)).text_color(rgb(is::TEXT)))
+            .child(icon.size(px(tk::ICON)).text_color(rgb(is::TEXT)))
     }
 }
 

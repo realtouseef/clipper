@@ -164,7 +164,7 @@ impl Clipper {
     /// model's status. The full caption settings are under More settings.
     fn captions_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let on = self.cap.enabled;
-        let toggle = Switch::new("studio-captions").cursor_pointer().checked(on).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+        let toggle = Switch::new("studio-captions").cursor_pointer().large().checked(on).on_click(cx.listener(|this, v: &bool, _, cx| {
             this.cap.enabled = *v;
             this.cap_art = None;
             cx.notify();

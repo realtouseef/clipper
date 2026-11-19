@@ -7,7 +7,7 @@
 use crate::theme as tk;
 use crate::editing::{self, remap};
 use crate::zoom::{self, DEPTHS, ZoomRegion};
-use crate::{Clipper, Stage, button, field, note, section};
+use crate::{Clipper, Stage, field, note, section};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
@@ -840,11 +840,11 @@ impl Clipper {
         let d = self.out_duration();
         let edited = editing && !self.edit.is_identity(self.duration());
         let small = |id: &'static str, ic: Icon, tip: &'static str| ui::icon_button(id, ic, tip);
-        let play = Button::new("play")
+        let play = ui::sized(Button::new("play"))
             .cursor_pointer()
             .primary()
             .rounded_full()
-            .size(px(40.))
+            .size(px(tk::BUTTON_H))
             .icon(if self.playing { icons::pause() } else { icons::play() })
             .disabled(!self.previewing())
             .tooltip(if self.playing { "Pause  Space" } else { "Play  Space" })
@@ -884,7 +884,7 @@ impl Clipper {
         } else {
             ("Delete segment  ⌫", self.edit_sel.is_some() && self.edit.segments.len() > 1)
         };
-        let delete = small("delete", icons::trash(), del_tip).disabled(!editing || !can_del).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let delete = ui::danger_icon_button("delete", icons::trash(), del_tip, cx).disabled(!editing || !can_del).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             if this.selected.is_some() {
                 this.delete_selected();
             } else {
@@ -987,7 +987,7 @@ impl Clipper {
             note(if self.editing() { "Click a zoom on the timeline to adjust it. Double-click the track or press Z to add one." } else { "Zooms appear on the timeline after recording." })
         });
 
-        let auto = Switch::new("auto-zoom").cursor_pointer()
+        let auto = Switch::new("auto-zoom").cursor_pointer().large()
             .checked(self.auto_zoom)
             .label("Auto-zoom new recordings")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -995,11 +995,7 @@ impl Clipper {
                 cx.notify();
             }));
         // Destructive: small, red, and only there when there is something to remove.
-        let clear = (!self.zooms.is_empty()).then(|| gpui_kit::component::button::Button::new("clear-zooms").cursor_pointer()
-            .ghost()
-            .xsmall()
-            .rounded_full()
-            .text_color(rgb(tk::error()))
+        let clear = (!self.zooms.is_empty()).then(|| crate::ui::danger_button("clear-zooms", cx)
             .label(match self.zooms.len() {
                 1 => "Remove the zoom".to_string(),
                 n => format!("Remove all {n} zooms"),
@@ -1011,7 +1007,7 @@ impl Clipper {
                 this.recompute();
                 cx.notify();
             })));
-        let connect = Switch::new("connect-zooms").cursor_pointer()
+        let connect = Switch::new("connect-zooms").cursor_pointer().large()
             .checked(self.motion.connect)
             .label("Connect nearby zooms")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -1091,8 +1087,8 @@ impl Clipper {
             .child(field("Focus", mode))
             .when(r.manual, |d| d.child(field("Focus point", self.focus_picker(i, r, cx))))
             .child(
-                button("delete-selected", "Delete zoom", cx)
-                    .small()
+                crate::ui::danger_button("delete-selected", cx)
+                    .label("Delete zoom")
                     .w_full()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.delete_selected();

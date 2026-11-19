@@ -26,6 +26,66 @@ pub const THROW: f64 = 0.12;
 pub const PAD: f64 = 20.0;
 pub const TIP_ROOM: f64 = 44.0;
 
+/// Concave fillet where a docked island meets the top edge of the screen (its "ears").
+pub const EAR: f64 = 18.0;
+/// Extra room in the window above a docked island's body (the menu bar it covers).
+pub const DOCK_ROOM: f64 = 64.0;
+
+/// Whether an island resting at `anchor` hangs from the top edge of the screen like a notch
+/// (under the camera). The side snaps float, so they never cover menu-bar items.
+pub fn docks(anchor: Anchor) -> bool {
+    anchor == Anchor::TopCenter
+}
+
+/// One step of an outline (points relative to the body's top-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seg {
+    Move(f64, f64),
+    Line(f64, f64),
+    Cubic { c1: (f64, f64), c2: (f64, f64), to: (f64, f64) },
+}
+
+/// Top corner radius and ear size `dock` of the way (0..=1) from floating to docked, for a
+/// body whose rounded corners are `r`: the top corners straighten first, then the ears grow,
+/// so the two never overlap.
+pub fn dock_corners(r: f64, dock: f64) -> (f64, f64) {
+    let d = dock.clamp(0.0, 1.0);
+    if d < 0.5 { (r * (1.0 - 2.0 * d), 0.0) } else { (0.0, EAR * (2.0 * d - 1.0)) }
+}
+
+/// The island's outline: a `w` × `h` body with bottom corners of radius `rb` and top corners
+/// `rt`, or, when `ear` > 0, a square top that flares into concave fillets along the top
+/// edge (a notch hanging from the top of the screen). Clockwise from the top left; closed.
+pub fn outline(w: f64, h: f64, rt: f64, rb: f64, ear: f64) -> Vec<Seg> {
+    const K: f64 = 0.552_284_75; // cubic handle for a quarter circle
+    let max_r = (w / 2.0).min(h / 2.0).max(0.0);
+    let rb = rb.clamp(0.0, max_r);
+    let ear = ear.clamp(0.0, (h - rb).max(0.0));
+    let rt = if ear > 0.0 { 0.0 } else { rt.clamp(0.0, max_r) };
+    let mut v = Vec::with_capacity(10);
+    if ear > 0.0 {
+        v.push(Seg::Move(-ear, 0.0));
+        v.push(Seg::Cubic { c1: (-ear + ear * K, 0.0), c2: (0.0, ear - ear * K), to: (0.0, ear) });
+    } else {
+        v.push(Seg::Move(0.0, rt));
+    }
+    v.push(Seg::Line(0.0, h - rb));
+    v.push(Seg::Cubic { c1: (0.0, h - rb + rb * K), c2: (rb - rb * K, h), to: (rb, h) });
+    v.push(Seg::Line(w - rb, h));
+    v.push(Seg::Cubic { c1: (w - rb + rb * K, h), c2: (w, h - rb + rb * K), to: (w, h - rb) });
+    if ear > 0.0 {
+        v.push(Seg::Line(w, ear));
+        v.push(Seg::Cubic { c1: (w, ear - ear * K), c2: (w + ear - ear * K, 0.0), to: (w + ear, 0.0) });
+        v.push(Seg::Line(-ear, 0.0));
+    } else {
+        v.push(Seg::Line(w, rt));
+        v.push(Seg::Cubic { c1: (w, rt - rt * K), c2: (w - rt + rt * K, 0.0), to: (w - rt, 0.0) });
+        v.push(Seg::Line(rt, 0.0));
+        v.push(Seg::Cubic { c1: (rt - rt * K, 0.0), c2: (0.0, rt - rt * K), to: (0.0, rt) });
+    }
+    v
+}
+
 /// Corner radius for a shape `h` tall: a full capsule up to 56 px, then 28 px.
 pub fn corner_radius(h: f64) -> f64 {
     (h / 2.0).clamp(0.0, RADIUS_MAX)
@@ -119,7 +179,7 @@ pub fn choose_anchor(pos: (f64, f64), vel: (f64, f64), size: (f64, f64), area: R
 /// Size of the island's window: room for the widest shape, the squash and the tooltips.
 pub fn window_size() -> (f64, f64) {
     let squash = 1.0 + super::spring::MOTION.squash_max;
-    ((WIDTH_MAX * squash + 2.0 * PAD).ceil(), (PROMPTER_H * squash + 2.0 * PAD + TIP_ROOM).ceil())
+    ((WIDTH_MAX * squash + 2.0 * PAD).ceil(), (PROMPTER_H * squash + 2.0 * PAD + TIP_ROOM + DOCK_ROOM).ceil())
 }
 
 /// The window's frame for an island at `pos` (center x, top): centered on it, inside the
@@ -146,6 +206,45 @@ mod tests {
         assert_eq!(corner_radius(0.0), 0.0);
         assert_eq!(corner_radius(-4.0), 0.0);
         assert_eq!(corner_radius(50.0), 25.0);
+    }
+
+    fn end(s: &Seg) -> (f64, f64) {
+        match *s {
+            Seg::Move(x, y) | Seg::Line(x, y) => (x, y),
+            Seg::Cubic { to, .. } => to,
+        }
+    }
+
+    #[test]
+    fn floating_outline_is_a_closed_rounded_rect() {
+        let o = outline(148.0, 36.0, 18.0, 18.0, 0.0);
+        assert_eq!(o.first(), Some(&Seg::Move(0.0, 18.0)));
+        assert_eq!(end(o.last().unwrap()), (0.0, 18.0), "closes where it started");
+        for s in &o {
+            let (x, y) = end(s);
+            assert!((0.0..=148.0).contains(&x) && (0.0..=36.0).contains(&y), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn docked_outline_flares_into_ears_on_a_square_top() {
+        let o = outline(148.0, 80.0, 18.0, 18.0, EAR);
+        assert_eq!(o.first(), Some(&Seg::Move(-EAR, 0.0)), "starts at the left ear's tip");
+        assert_eq!(end(&o[1]), (0.0, EAR), "the ear meets the side");
+        assert!(o.iter().any(|s| end(s) == (148.0 + EAR, 0.0)), "the right ear's tip");
+        assert_eq!(end(o.last().unwrap()), (-EAR, 0.0), "the top edge runs straight back");
+        // Ears never longer than the side they meet.
+        let tiny = outline(40.0, 20.0, 0.0, 18.0, 30.0);
+        assert!(end(&tiny[1]).1 <= 20.0 - 10.0 + 1e-9);
+    }
+
+    #[test]
+    fn docking_straightens_the_top_then_grows_ears() {
+        assert_eq!(dock_corners(18.0, 0.0), (18.0, 0.0));
+        assert_eq!(dock_corners(18.0, 0.25), (9.0, 0.0));
+        assert_eq!(dock_corners(18.0, 0.5), (0.0, 0.0));
+        assert_eq!(dock_corners(18.0, 1.0), (0.0, EAR));
+        assert!(docks(Anchor::TopCenter) && !docks(Anchor::TopLeft) && !docks(Anchor::Free { cx: 0.0, top: 0.0 }));
     }
 
     #[test]

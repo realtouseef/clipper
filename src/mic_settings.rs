@@ -185,7 +185,7 @@ impl Render for MicSettings {
             .cursor_pointer()
             .bg(rgb(tk::BLACK))
             .text_color(rgb(tk::WHITE))
-            .child(if enabled { Icon::new(gpui_kit::assets::IconName::Mic).size(px(tk::ICON)) } else { mic_off_icon().size(px(tk::ICON)) })
+            .child(if enabled { crate::editor::icons::mic().size(px(tk::ICON)) } else { mic_off_icon().size(px(tk::ICON)) })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if enabled { "Turn the microphone off" } else { "Turn the microphone on" }).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.set_enabled(!enabled, cx)));
         let bars = self.history.iter().map(|&l| {

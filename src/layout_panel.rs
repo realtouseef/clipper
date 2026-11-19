@@ -113,9 +113,8 @@ impl Clipper {
     pub(crate) fn webcam_section(&self, cx: &mut Context<Self>) -> Div {
         let idle = matches!(self.stage, Stage::Idle);
         let on = self.webcam.enabled;
-        let toggle = Switch::new("webcam-on").cursor_pointer()
+        let toggle = Switch::new("webcam-on").cursor_pointer().large()
             .checked(on)
-            .small()
             .disabled(!idle)
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.webcam.enabled = *v;
@@ -126,9 +125,8 @@ impl Clipper {
                 this.recompute();
                 cx.notify();
             }));
-        let mirror = Switch::new("webcam-mirror").cursor_pointer()
+        let mirror = Switch::new("webcam-mirror").cursor_pointer().large()
             .checked(self.webcam.mirror)
-            .small()
             .label("Mirror")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.webcam.mirror = *v;
@@ -245,9 +243,8 @@ impl Clipper {
                             cx.notify();
                         }))
                 }));
-                let shadow = Switch::new("cam-shadow").cursor_pointer()
+                let shadow = Switch::new("cam-shadow").cursor_pointer().large()
                     .checked(self.layout.cam_shadow)
-                    .small()
                     .label("Shadow")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.layout.cam_shadow = *v;

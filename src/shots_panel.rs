@@ -229,7 +229,7 @@ impl Clipper {
             .gap_2()
             .child(
                 div().flex().items_center().justify_between().gap_3().child(div().flex_1().min_w_0().text_size(px(tk::T13)).child("Show the card for ⌘⇧3, ⌘⇧4 and ⌘⇧5")).child(
-                    Switch::new("shot-system").cursor_pointer().checked(s.detect_system).on_click(move |on: &bool, _, cx| {
+                    Switch::new("shot-system").cursor_pointer().large().checked(s.detect_system).on_click(move |on: &bool, _, cx| {
                         let on = *on;
                         let _ = this2.update(cx, |c, cx| {
                             c.shot.detect_system = on;
@@ -241,7 +241,7 @@ impl Clipper {
             )
             .child(note(&format!("Watching {}", crate::display_path(&screenshot::watch::system_dir()))));
         let cursor = div().flex().items_center().justify_between().child(div().text_size(px(tk::T13)).child("Show the mouse pointer")).child(
-            Switch::new("shot-cursor").cursor_pointer().checked(s.cursor).on_click(move |on: &bool, _, cx| {
+            Switch::new("shot-cursor").cursor_pointer().large().checked(s.cursor).on_click(move |on: &bool, _, cx| {
                 let on = *on;
                 let _ = this.update(cx, |c, cx| {
                     c.shot.cursor = on;

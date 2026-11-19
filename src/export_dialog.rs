@@ -257,7 +257,7 @@ impl Clipper {
                     .into_any_element(),
                 ))
                 .child(
-                    Switch::new("gif-loop").cursor_pointer().checked(o.gif_opts.looped).small().label("Loop forever").on_click(cx.listener(|this, v: &bool, _, cx| {
+                    Switch::new("gif-loop").cursor_pointer().large().checked(o.gif_opts.looped).label("Loop forever").on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.export_opts.gif_opts.looped = *v;
                         cx.notify();
                     })),
@@ -273,7 +273,7 @@ impl Clipper {
                 .child(field("Width", seg("webp-width", width_labels(), pos(&WIDTH_CHOICES, o.webp_opts.width), |o, i| o.webp_opts.width = WIDTH_CHOICES[i], cx).into_any_element()))
                 .child(self.knob(Knob::WebpQuality, "Quality", cx))
                 .child(
-                    Switch::new("webp-loop").cursor_pointer().checked(o.webp_opts.looped).small().label("Loop forever").on_click(cx.listener(|this, v: &bool, _, cx| {
+                    Switch::new("webp-loop").cursor_pointer().large().checked(o.webp_opts.looped).label("Loop forever").on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.export_opts.webp_opts.looped = *v;
                         cx.notify();
                     })),

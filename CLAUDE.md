@@ -22,7 +22,10 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
 - `src/ui.rs`: the shared components (`primary_button` = the one white pill per screen,
   `secondary_button`, `ghost_button`, `violet_button`, `card` + `spring_in`, `section` (a card),
   `pill_tabs`, `segmented`, `chip`, `swatch`, `popover`/`menu`, `toast_pill`, `dialog`,
-  `focusable` with the 2 px white focus ring).
+  `focusable` with the 2 px white focus ring, `danger_button`/`danger_icon_button`/
+  `danger_menu_item` for anything that deletes). Kit buttons go through `ui::sized` so their
+  icons draw at `tk::ICON` (22 px; Lucide at a 2.5 px stroke). Switches are `.large()`,
+  inputs `.large()`, sliders are `ui::slider` (a light track that fills lighter).
 - `src/studio.rs`: the recording screen (hero headline, true-aspect preview, Record pill,
   floating cards around it; docks into one column below 1200 px).
 - `src/home.rs`: the Library (start screen): scans recordings, exports and screenshots,
@@ -34,7 +37,8 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   `spring` (fixed-step springs, one `MOTION` config), `machine` (states, choreography),
   `layout` (shapes, snap points), `platform` (window flags behind a trait), `view` (the
   window). `src/teleprompter/`: scripts store and the scroll engine; `src/teleprompter_panel.rs`
-  is the Settings group and the glue to `Clipper`. Island colors: `tk::island`.
+  is the Settings group and the glue to `Clipper`. Island colors: `tk::island`. At the top-center snap the island docks: it hangs from the
+  top edge of the screen as a notch (flat top, concave ears, `layout::outline`), drawn as a path.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
   shared by canvas and export, `spline` arrow geometry, `merge` board layout; pure and

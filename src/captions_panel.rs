@@ -256,9 +256,8 @@ impl Clipper {
     // ---------- UI ----------
 
     pub(crate) fn captions_panel(&self, cx: &mut Context<Self>) -> Div {
-        let toggle = Switch::new("captions-on").cursor_pointer()
+        let toggle = Switch::new("captions-on").cursor_pointer().large()
             .checked(self.cap.enabled)
-            .small()
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.cap.enabled = *v;
                 this.cap_art = None;
@@ -348,13 +347,7 @@ impl Clipper {
                 .gap_2()
                 .child(div().text_size(px(tk::T11)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(tk::success())).child("Ready"))
                 .child(
-                    gpui_kit::component::button::Button::new(SharedString::from(format!("del-{}", m.id))).cursor_pointer()
-                        .ghost()
-                        .xsmall()
-                        .rounded_full()
-                        .icon(crate::editor::icons::trash())
-                        .text_color(rgb(tk::error()))
-                        .tooltip("Delete model")
+                    crate::ui::danger_icon_button(SharedString::from(format!("del-{}", m.id)), crate::editor::icons::trash(), "Delete model", cx)
                         .disabled(self.stt.is_some() && selected)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             m.delete();
@@ -463,9 +456,8 @@ impl Clipper {
         match &self.captions {
             Some(caps) if !caps.lines.is_empty() => {
                 d = d.child(self.caption_list(caps, cx));
-                let srt = Switch::new("captions-srt").cursor_pointer()
+                let srt = Switch::new("captions-srt").cursor_pointer().large()
                     .checked(self.cap.srt)
-                    .small()
                     .label("Also save .srt with the export")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.cap.srt = *v;
@@ -495,7 +487,7 @@ impl Clipper {
             let is_sel = selected == Some(i);
             let is_now = current == Some(i);
             let text: gpui_kit::AnyElement = match editing {
-                Some(state) => Input::new(&state).small().into_any_element(),
+                Some(state) => Input::new(&state).large().into_any_element(),
                 None => div()
                     .text_size(px(tk::T13))
                     .text_color(rgb(if is_now { tk::text() } else { tk::text() }))
@@ -528,7 +520,7 @@ impl Clipper {
                             cx.notify();
                         },
                     )))
-                    .child(button("cap-delete", "Delete", cx).xsmall().on_click(cx.listener(
+                    .child(crate::ui::danger_button("cap-delete", cx).label("Delete").xsmall().h(px(22.)).px(px(tk::S2)).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.edit_captions(|lines, _| {
                                 if i < lines.len() {
@@ -637,7 +629,7 @@ impl Clipper {
             )
         };
         let switch = |id: &'static str, label: &'static str, on: bool, f: fn(&mut CaptionStyle, bool), cx: &mut Context<Self>| {
-            Switch::new(id).cursor_pointer().checked(on).small().label(label).on_click(cx.listener(move |this, v: &bool, _, cx| {
+            Switch::new(id).cursor_pointer().large().checked(on).label(label).on_click(cx.listener(move |this, v: &bool, _, cx| {
                 f(&mut this.cap_style, *v);
                 cx.notify();
             }))

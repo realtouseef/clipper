@@ -636,7 +636,7 @@ impl BgPicker {
                 .items_center()
                 .justify_between()
                 .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).child("Animate"))
-                .child(Switch::new("animate").cursor_pointer().checked(animated).on_click(move |on: &bool, _, cx| {
+                .child(Switch::new("animate").cursor_pointer().large().checked(animated).on_click(move |on: &bool, _, cx| {
                     let on = *on;
                     let _ = this.update(cx, |p, cx| p.set_animated(on, cx));
                 }))
@@ -889,7 +889,7 @@ impl BgPicker {
                 .items_center()
                 .justify_between()
                 .child(div().text_size(px(tk::T13)).child("Freeze motion"))
-                .child(Switch::new("freeze").cursor_pointer().checked(a.frozen).on_click(move |on: &bool, _, cx| {
+                .child(Switch::new("freeze").cursor_pointer().large().checked(a.frozen).on_click(move |on: &bool, _, cx| {
                     let on = *on;
                     let _ = this.update(cx, |v, cx| v.edit_anim(cx, |a| a.frozen = on));
                 }))
@@ -1237,8 +1237,8 @@ impl BgPicker {
             let fav = library::global().lock().unwrap().is_favorite(&id);
             let (id2, id3, id4) = (id.clone(), id.clone(), id.clone());
             out.push(div().pt(px(ui::S2)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child("In your library").into_any_element());
-            out.push(Input::new(&self.rename).small().into_any_element());
-            out.push(Input::new(&self.tags).small().into_any_element());
+            out.push(Input::new(&self.rename).large().into_any_element());
+            out.push(Input::new(&self.tags).large().into_any_element());
             let mut row = div()
                 .flex()
                 .gap_2()

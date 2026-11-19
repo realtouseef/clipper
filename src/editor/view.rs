@@ -2814,7 +2814,7 @@ impl EditorView {
                 ui::secondary_button("copy")
                     .icon(icons::copy())
                     .when(!compact, |b| b.label("Copy"))
-                    .when(compact, |b| b.w(px(tk::CONTROL_H + 4.0)).px(px(0.)))
+                    .when(compact, |b| b.w(px(ui::ICON_BTN)).px(px(0.)))
                     .tooltip("Copy the image  ⌘C")
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))),
             )
@@ -2822,7 +2822,7 @@ impl EditorView {
                 ui::secondary_button("save")
                     .icon(icons::save())
                     .when(!compact, |b| b.label("Save as"))
-                    .when(compact, |b| b.w(px(tk::CONTROL_H + 4.0)).px(px(0.)))
+                    .when(compact, |b| b.w(px(ui::ICON_BTN)).px(px(0.)))
                     .tooltip(if compact { format!("Save as. {SAVE_NOTE}") } else { SAVE_NOTE.to_string() })
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(cx))),
             )
@@ -2844,7 +2844,7 @@ impl EditorView {
                         v.confirm_discard = false;
                         cx.notify();
                     })),
-                    ui::primary_button("discard-yes").label("Discard changes").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                    ui::danger_solid_button("discard-yes", cx).label("Discard changes").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                         v.confirm_discard = false;
                         v.discard_changes(cx);
                     })),

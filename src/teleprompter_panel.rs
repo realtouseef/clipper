@@ -8,7 +8,6 @@ use crate::teleprompter::{self, Align, scroll};
 use crate::theme as tk;
 use crate::{Clipper, Stage, field, hotkeys, island, note, ui};
 use gpui::PathPromptOptions;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
@@ -260,7 +259,7 @@ impl Clipper {
         }));
         let import = ui::secondary_button("tp-import").label("Import").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_script(cx)));
         let delete = active.map(|id| {
-            Button::new("tp-delete").cursor_pointer().ghost().small().rounded(px(tk::R_CONTROL)).icon(crate::editor::icons::trash()).tooltip("Delete script").on_click(
+            ui::danger_icon_button("tp-delete", crate::editor::icons::trash(), "Delete script", cx).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.prompter.remove(id);
                     let next = this.prompter.active;
@@ -282,9 +281,9 @@ impl Clipper {
                     .gap(px(tk::S2))
                     .child(div().flex().flex_wrap().gap(px(tk::S1 + 2.0)).children(chips).child(new_chip))
                     .when(active.is_some(), |d| {
-                        d.child(div().flex().items_center().gap(px(tk::S2)).child(div().flex_1().child(Input::new(&self.script_name).small())).children(delete))
+                        d.child(div().flex().items_center().gap(px(tk::S2)).child(div().flex_1().child(Input::new(&self.script_name).large())).children(delete))
                     })
-                    .child(Textarea::new(&self.script_input).small())
+                    .child(Textarea::new(&self.script_input).large())
                     .child(div().flex().items_center().justify_between().gap(px(tk::S2)).child(note(&summary).flex_1()).child(import)),
             ))
             .child(self.knob(Knob::PromptSpeed, "Speed", cx))
@@ -294,10 +293,8 @@ impl Clipper {
             .child(self.knob(Knob::PromptWidth, "Island width", cx))
             .child(field("Countdown", countdown))
             .child(
-                Switch::new("tp-scroll")
-                    .cursor_pointer()
+                Switch::new("tp-scroll").cursor_pointer().large()
                     .checked(s.start_with_recording)
-                    .small()
                     .label("Start scrolling with recording")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.prompter.settings.start_with_recording = *v;

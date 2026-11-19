@@ -924,11 +924,11 @@ impl Library {
         let group: SharedString = format!("card-{i}").into();
         let id = gpui_kit::ElementId::Name(format!("card:{}", it.path.display()).into());
         let action = |key: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| {
-            gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("{key}:{i}").into()))
+            ui::sized(gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("{key}:{i}").into())))
                 .cursor_pointer()
                 .rounded_full()
-                .size(px(tk::CONTROL_H + 4.0))
-                .icon(icon.size(px(tk::ICON)))
+                .size(px(ui::ICON_BTN))
+                .icon(icon)
                 .tooltip(tip)
                 .custom(
                     ButtonCustomVariant::new(cx)
@@ -954,10 +954,10 @@ impl Library {
             .group_hover(group.clone(), |s| s.opacity(1.0))
             .child(
                 div().absolute().top(px(tk::S3)).right(px(tk::S3)).child(
-                    gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("edit:{i}").into()))
+                    ui::sized(gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("edit:{i}").into())))
                         .cursor_pointer()
                         .rounded_full()
-                        .h(px(tk::CONTROL_H + 4.0))
+                        .h(px(ui::ICON_BTN))
                         .px(px(tk::S4))
                         .font_weight(FontWeight::SEMIBOLD)
                         .label(edit_label)
@@ -1067,7 +1067,7 @@ impl Library {
                         cx.reveal_path(&b.source());
                         cx.notify();
                     })))
-                    .child(ui::menu_item("m-delete", Some(icons::trash()), "Delete").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.delete(&c, cx))))
+                    .child(ui::danger_menu_item("m-delete", icons::trash(), "Delete").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.delete(&c, cx))))
                     .with_animation("card-menu", ui::enter(), |el, t| el.opacity(t)),
             )
     }
@@ -1093,7 +1093,7 @@ impl Library {
                     .flex_col()
                     .gap(px(tk::S3))
                     .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child("Rename"))
-                    .child(Input::new(&self.rename))
+                    .child(Input::new(&self.rename).large())
                     .child(
                         div()
                             .pt(px(tk::S2))

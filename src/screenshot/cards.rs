@@ -22,10 +22,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const W: f32 = 264.0;
-const CARD_W: f32 = 240.0;
-const IMAGE_H: f32 = 138.0;
-const ACTIONS_H: f32 = 44.0;
+const W: f32 = 324.0;
+const CARD_W: f32 = 300.0;
+const IMAGE_H: f32 = 170.0;
+const ACTIONS_H: f32 = 52.0;
 /// Image + action row + the shell's padding and border.
 const CARD_H: f32 = IMAGE_H + ACTIONS_H + 12.0;
 const GAP: f32 = 10.0;
@@ -312,7 +312,7 @@ impl Cards {
         let name = time_label(path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
         let copied = self.copied.as_ref().is_some_and(|(p, _)| *p == path);
         let icon_btn = |id: String, icon: gpui_kit::component::Icon, tip: &'static str| {
-            Button::new(gpui_kit::SharedString::from(id)).cursor_pointer().ghost().xsmall().rounded_full().icon(icon).tooltip(tip)
+            ui::icon_button(gpui_kit::SharedString::from(id), icon, tip).size(px(36.))
         };
         // Image on top, actions in their own row: readable whatever the screenshot shows.
         let image = div()
@@ -334,12 +334,12 @@ impl Cards {
             .border_t_1()
             .border_color(ui::hairline())
             .child(
-                Button::new(("edit", i)).cursor_pointer().primary().xsmall().rounded_full().px(px(ui::S3)).font_weight(FontWeight::SEMIBOLD).icon(icons::edit()).label("Edit").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                ui::sized(Button::new(("edit", i))).cursor_pointer().primary().rounded_full().h(px(36.)).px(px(ui::S3)).font_weight(FontWeight::SEMIBOLD).icon(icons::edit()).label("Edit").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.edit(p2.clone(), cx)
                 })),
             )
-            .child(div().flex_1().min_w_0().px(px(ui::S2)).text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(name))
+            .child(div().flex_1().min_w_0().px(px(ui::S2)).text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).truncate().child(name))
             .child(icon_btn(format!("copy-{i}"), if copied { icons::check() } else { icons::copy() }, if copied { "Copied" } else { "Copy  ⌘C" }).when(copied, |b| b.text_color(rgb(tk::success()))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.copy(p3.clone(), cx)
@@ -350,7 +350,7 @@ impl Cards {
             })))
             // Destructive: last.
             .child(
-                icon_btn(format!("delete-{i}"), icons::trash(), "Delete (undo for 5 s)").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                ui::danger_icon_button(gpui_kit::SharedString::from(format!("delete-{i}")), icons::trash(), "Delete (undo for 5 s)", cx).size(px(36.)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.delete(p5.clone(), cx)
                 })),
@@ -390,7 +390,7 @@ impl Render for Cards {
                     .bg(rgb(tk::surface()))
                     .border_1()
                     .border_color(ui::hairline())
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T13))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::text()))
                     .child(format!("+{hidden} more")),
@@ -430,7 +430,7 @@ impl Render for Cards {
                     .pr(px(ui::S4))
                     .items_start()
                     .child(div().mt(px(5.)).size(px(8.)).flex_none().rounded_full().bg(rgb(tk::error())))
-                    .child(div().text_size(px(tk::T11)).line_height(px(16.)).child(msg.clone()))
+                    .child(div().text_size(px(tk::T13)).line_height(px(18.)).child(msg.clone()))
                     .tooltip({
                         let m = msg.clone();
                         move |window, cx| Tooltip::new(m.clone()).build(window, cx)

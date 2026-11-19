@@ -251,12 +251,12 @@ pub const HEADER_H: f32 = 56.0;
 pub const PANEL_W: f32 = 320.0;
 /// Primary (and secondary) pill button height.
 pub const BUTTON_H: f32 = 44.0;
-pub const PILL_H: f32 = 56.0;
-pub const TOOL_BTN: f32 = 44.0;
-/// Icons: 20 px in buttons, toolbars and menus; 16 px inline in small controls (chips,
+pub const PILL_H: f32 = 58.0;
+pub const TOOL_BTN: f32 = 46.0;
+/// Icons: 22 px in buttons, toolbars and menus; 18 px inline in small controls (chips,
 /// segments, tags).
-pub const ICON: f32 = 20.0;
-pub const ICON_SM: f32 = 16.0;
+pub const ICON: f32 = 22.0;
+pub const ICON_SM: f32 = 18.0;
 pub const CONTROL_H: f32 = 32.0;
 /// Left inset of the header, clear of the traffic lights.
 pub const TRAFFIC_INSET: f32 = 84.0;
@@ -359,6 +359,17 @@ pub fn ink(alpha: f32) -> Hsla {
 }
 
 /// A color token at `alpha`.
+/// A slider's empty track: a light translucent gray over the card.
+pub fn slider_track() -> Hsla {
+    ink(0.09)
+}
+
+/// A slider's fill: lighter than the track (lighter still while dragged or hovered), like
+/// frosted glass filling up.
+pub fn slider_fill(active: bool) -> Hsla {
+    ink(if active { 0.24 } else { 0.18 })
+}
+
 pub fn alpha(hex: u32, a: f32) -> Hsla {
     let c: Hsla = rgb(hex).into();
     Hsla { a, ..c }

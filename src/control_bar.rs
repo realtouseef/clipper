@@ -133,7 +133,7 @@ impl Render for ControlBar {
 
         let clipper = self.clipper.clone();
         // Stop is the bar's only rec-red control.
-        let stop = Button::new("bar-stop")
+        let stop = crate::ui::sized(Button::new("bar-stop"))
             .cursor_pointer()
             .danger()
             .rounded_full()
@@ -150,7 +150,7 @@ impl Render for ControlBar {
         } else {
             "Mute microphone"
         };
-        let mute = icon_button("bar-mute", if s.muted { mic_off_icon() } else { Icon::new(gpui_kit::assets::IconName::Mic) }, cx)
+        let mute = icon_button("bar-mute", if s.muted { mic_off_icon() } else { crate::editor::icons::mic() }, cx)
             .tooltip(mic_tip)
             .disabled(!s.has_audio)
             .when(s.muted, |b| b.text_color(rgb(tk::error())))
@@ -215,7 +215,7 @@ impl Render for ControlBar {
 }
 
 fn icon_button(id: &'static str, icon: impl Into<Icon>, _: &App) -> Button {
-    Button::new(id).cursor_pointer().ghost().rounded_full().size(px(40.)).icon(icon.into())
+    crate::ui::sized(Button::new(id)).cursor_pointer().ghost().rounded_full().size(px(40.)).icon(icon.into())
 }
 
 /// Lucide `video` / `video-off` (ISC).
