@@ -48,8 +48,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Clipper</string>
-  <key>CFBundleDisplayName</key><string>Clipper</string>
+  <key>CFBundleName</key><string>Clippy</string>
+  <key>CFBundleDisplayName</key><string>Clippy</string>
   <key>CFBundleIdentifier</key><string>app.clipper.Clipper</string>
   <key>CFBundleExecutable</key><string>Clipper</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -59,8 +59,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Clipper records your microphone with your screen recordings.</string>
-  <key>NSCameraUsageDescription</key><string>Clipper records your webcam as its own track in screen recordings.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Clippy records your microphone with your screen recordings.</string>
+  <key>NSCameraUsageDescription</key><string>Clippy records your webcam as its own track in screen recordings.</string>
 </dict>
 </plist>
 PLIST
@@ -83,7 +83,7 @@ codesign --verify --deep --strict "$APP"
 mkdir -p dist/dmg
 cp -R "$APP" dist/dmg/
 ln -s /Applications dist/dmg/Applications
-hdiutil create -quiet -volname "Clipper $VERSION" -srcfolder dist/dmg -ov -format UDZO "$DMG"
+hdiutil create -quiet -volname "Clippy $VERSION" -srcfolder dist/dmg -ov -format UDZO "$DMG"
 rm -rf dist/dmg
 if [[ -n "$IDENTITY" ]]; then
   codesign --force --timestamp --sign "$IDENTITY" "$DMG"

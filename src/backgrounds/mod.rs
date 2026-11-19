@@ -175,7 +175,8 @@ pub enum Background {
 
 impl Default for Background {
     fn default() -> Self {
-        Background::Gradient(presets::builtin_gradient(0))
+        // The very dark neutral preset (Midnight, last in picker order).
+        Background::Gradient(presets::builtin_gradient(crate::style::GRADIENTS.len() - 1))
     }
 }
 

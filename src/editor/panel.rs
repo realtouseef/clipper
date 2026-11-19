@@ -5,7 +5,7 @@ use crate::theme as tk;
 use super::doc::*;
 use super::stickers;
 use super::view::{EditorView, Prop, RedactMode, RedactShape, Slot, Tool};
-use crate::ui::{self, S2, S4, hairline};
+use crate::ui::{self, S2, S4};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::ColorPicker;
@@ -21,16 +21,34 @@ pub fn row(label: &str, content: impl IntoElement) -> Div {
     ui::field(label.to_string(), None, content)
 }
 
-/// A sub-heading with a hairline above it.
-fn section(title: &str) -> Div {
-    div()
-        .pt(px(S4))
-        .border_t_1()
-        .border_color(hairline())
-        .text_size(px(tk::T13))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(tk::text()))
-        .child(title.to_string())
+thread_local! {
+    /// Where the panel's list breaks into its next card: (index in the list, title).
+    static BREAKS: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Starts a new card titled `title` at the end of `v` (the panel splits its list there).
+fn section(v: &mut Vec<AnyElement>, title: &str) {
+    BREAKS.with(|b| b.borrow_mut().push((v.len(), title.to_string())));
+}
+
+/// Splits a tool's list at its section breaks into floating cards (the first one carries
+/// the panel's title).
+fn into_cards(head: Div, body: Vec<AnyElement>, breaks: Vec<(usize, String)>) -> Vec<Div> {
+    let mut cards = vec![ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(head)];
+    let mut next = breaks.into_iter().peekable();
+    for (i, el) in body.into_iter().enumerate() {
+        while next.peek().is_some_and(|(at, _)| *at <= i) {
+            let (_, title) = next.next().unwrap();
+            cards.push(ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(ui::heading(title)));
+        }
+        let last = cards.pop().unwrap();
+        cards.push(last.child(el));
+    }
+    // A break at the very end (nothing after it) still shows its title.
+    for (_, title) in next {
+        cards.push(ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(ui::heading(title)));
+    }
+    cards
 }
 
 fn hex(c: Rgba) -> u32 {
@@ -79,14 +97,14 @@ impl EditorView {
                     .size(px(26.))
                     .rounded(px(7.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { ui::hairline_strong() })
-                    .bg(rgb(tk::mist()))
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline_strong() })
+                    .bg(rgb(tk::surface()))
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("None").build(w, cx))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::ink_soft()))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(tk::text_soft()))
                     .cursor_pointer()
                     .child("∅")
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| v.set_color(slot, None, cx))),
@@ -102,7 +120,7 @@ impl EditorView {
                     .p(px(2.))
                     .rounded(px(8.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { gpui_kit::transparent_black() })
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { gpui_kit::transparent_black() })
                     .cursor_pointer()
                     .child(div().size_full().rounded(px(5.)).bg(rgb(hex(c))).border_1().border_color(ui::hairline()))
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
@@ -154,15 +172,13 @@ impl EditorView {
 
     pub(super) fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ctx = context(self);
-        let mut col = div().flex().flex_col().gap(px(S4 + 4.0)).px(px(S4 + 4.0)).py(px(S4 + 2.0));
         let locked = self.selected().is_some_and(|o| o.locked);
         let title = match (self.selected().is_some(), ctx) {
             (_, Tool::Background) => "Background".to_string(),
             (true, t) if locked => format!("{}, locked", t.label()),
             (_, t) => t.label().to_string(),
         };
-        col = col.child(
-            div()
+        let head = div()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -173,7 +189,7 @@ impl EditorView {
                             .id("back-to-bg")
                             .text_size(px(tk::T13))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(tk::ink_soft()))
+                            .text_color(rgb(tk::text_soft()))
                             .cursor_pointer()
                             .hover(|d| d.text_color(rgb(tk::text())))
                             .tab_index(0)
@@ -184,8 +200,8 @@ impl EditorView {
                                 v.set_tool(Tool::Select, w, cx);
                             })),
                     )
-                }),
-        );
+                });
+        BREAKS.with(|b| b.borrow_mut().clear());
         let body: Vec<AnyElement> = match ctx {
             Tool::Select => vec![Self::hint("Click an object to edit it. Drag the handles to resize or rotate.").into_any_element()],
             Tool::Arrow => self.arrow_panel(cx),
@@ -249,8 +265,12 @@ impl EditorView {
             Tool::Crop => self.crop_panel(cx),
             Tool::Background => self.background_panel(window, cx),
         };
-        col = col.children(body);
+        let breaks = BREAKS.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        // The context as a stack of floating cards: the tool or selection, its sections, then
+        // Arrange for a selected object.
+        let mut cards = into_cards(head, body, breaks);
         if let Some(o) = self.selected() {
+            let mut col = ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3));
             let locked = o.locked;
             let act = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| Button::new(id).cursor_pointer().ghost().small().icon(icon).tooltip(tip);
             col = col.child(
@@ -276,21 +296,21 @@ impl EditorView {
                 col = col.child(
                     ui::secondary_button("del")
                         .w_full()
-                        .text_color(rgb(tk::error_text()))
+                        .text_color(rgb(tk::error()))
                         .icon(super::icons::trash())
                         .label("Delete")
                         .tooltip("Delete  ⌫")
                         .on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("delete", w, cx))),
                 );
             }
+            cards.push(col);
         }
+        let col = div().flex().flex_col().gap(px(tk::S3)).pb(px(S2)).children(cards);
         div()
             .id("panel")
             .w(px(tk::PANEL_W))
             .flex_none()
             .h_full()
-            .rounded(px(tk::R_PANEL))
-            .bg(rgb(tk::mist()))
             .overflow_y_scrollbar()
             .child(col)
     }
@@ -409,8 +429,9 @@ impl EditorView {
         let tint = sb.as_ref().map_or(cd.src_fill, |s| s.fill.is_some());
         let dashed = sb.as_ref().map_or(cd.src_dashed, |s| s.dashed);
         let cut = c.as_ref().map_or(cd.cut, |c| c.cut);
-        let mut v = vec![
-            section("Callout").into_any_element(),
+        let mut v: Vec<AnyElement> = Vec::new();
+        section(&mut v, "Callout");
+        v.extend([
             row(
                 "Shape",
                 self.seg("c-shape", &[(CalloutShape::Rect, "Rounded rect"), (CalloutShape::Circle, "Circle")], shape, cx, |v, sh, _, cx| {
@@ -429,7 +450,7 @@ impl EditorView {
             self.slider(Prop::CalloutScale, "Zoom", cx).into_any_element(),
             row("Border", self.swatches(Slot::CalloutBorder, false, &super::view::palette(), cx)).into_any_element(),
             self.slider(Prop::CalloutWidth, "Border width", cx).into_any_element(),
-        ];
+        ]);
         if shape == CalloutShape::Rect {
             v.push(self.slider(Prop::CalloutRadius, "Corner radius", cx).into_any_element());
         }
@@ -450,7 +471,7 @@ impl EditorView {
             v.push(self.slider(Prop::CShadowOpacity, "Shadow opacity", cx).into_any_element());
             v.push(self.slider(Prop::CShadowOffset, "Shadow offset", cx).into_any_element());
         }
-        v.push(section("Source highlight").into_any_element());
+        section(&mut v, "Source highlight");
         v.push(
             self.switch("c-show", "Show source highlight", show, cx, |v, on, cx| {
                 v.edit_callout(cx, move |sb, _, d| {
@@ -489,7 +510,7 @@ impl EditorView {
             })
             .into_any_element(),
         );
-        v.push(section("Options").into_any_element());
+        section(&mut v, "Options");
         let connector = c.as_ref().map_or(cd.connector, |c| c.connector.is_some());
         v.push(
             self.switch("c-conn", "Auto connector", connector, cx, |v, on, cx| {
@@ -541,13 +562,13 @@ impl EditorView {
         let Some(board) = self.doc.board.clone() else {
             v.push(Self::hint("Add more pictures to merge them with this screenshot: stack them, put them side by side or place them freely. Drop files on the canvas or paste with ⌘V too.").into_any_element());
             v.push(add.into_any_element());
-            v.push(section("Presets").into_any_element());
+            section(&mut v, "Presets");
             v.push(presets.into_any_element());
             return v;
         };
         use super::merge::{BoardAlign, BoardLayout, Match};
         let n = self.doc.images().len();
-        v.push(section(&format!("Layout, {n} image{}", if n == 1 { "" } else { "s" })).into_any_element());
+        section(&mut v, &format!("Layout, {n} image{}", if n == 1 { "" } else { "s" }));
         v.push(
             self.seg("b-layout", &[(BoardLayout::Vertical, "Vertical"), (BoardLayout::Horizontal, "Side by side"), (BoardLayout::Free, "Free")], board.layout, cx, |v, l, _, cx| {
                 v.doc_action(
@@ -625,7 +646,7 @@ impl EditorView {
             v.push(Self::hint("Drag the images anywhere on the canvas.").into_any_element());
         }
         v.push(add.into_any_element());
-        v.push(section("Canvas").into_any_element());
+        section(&mut v, "Canvas");
         let (cw, ch) = self.doc.size;
         self.sync_custom_inputs(cw, ch, window, cx);
         let fixed = board.canvas.is_some();
@@ -680,7 +701,7 @@ impl EditorView {
                 .into_any_element(),
         );
         if let Some(Kind::Image(img)) = self.selected().map(|o| o.kind.clone()) {
-            v.push(section("Selected image").into_any_element());
+            section(&mut v, "Selected image");
             if img.low_res() {
                 v.push(
                     div()
@@ -688,8 +709,8 @@ impl EditorView {
                         .py_1()
                         .rounded(px(8.))
                         .bg(rgb(tk::warning_bg()))
-                        .text_size(px(tk::T12))
-                        .text_color(rgb(tk::warning_text()))
+                        .text_size(px(tk::T11))
+                        .text_color(rgb(tk::warning()))
                         .child(format!("Low resolution: shown at {:.1}× its pixels", img.scale()))
                         .into_any_element(),
                 );
@@ -710,7 +731,7 @@ impl EditorView {
             v.push(self.slider(Prop::TrimT, "Crop top", cx).into_any_element());
             v.push(self.slider(Prop::TrimB, "Crop bottom", cx).into_any_element());
         }
-        v.push(section("Presets").into_any_element());
+        section(&mut v, "Presets");
         v.push(presets.into_any_element());
         v
     }
@@ -812,8 +833,8 @@ impl EditorView {
                     .rounded(px(8.))
                     .text_size(px(tk::T24))
                     .cursor_pointer()
-                    .when(on, |d| d.bg(rgb(tk::raised())))
-                    .hover(|d| d.bg(rgb(tk::raised())))
+                    .when(on, |d| d.bg(rgb(tk::card())))
+                    .hover(|d| d.bg(rgb(tk::card())))
                     .child(s.clone())
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                         v.defaults.emoji = s.clone();
@@ -873,7 +894,7 @@ impl EditorView {
             let cat = category(&src);
             if cat != last_cat && stickers::CATEGORIES.contains(&cat) {
                 last_cat = cat;
-                grid = grid.child(div().w_full().pt_1().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(cat));
+                grid = grid.child(div().w_full().pt_1().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(cat));
             }
             let on = src == current;
             let thumb = self.thumbs.get(&src).cloned();
@@ -884,8 +905,8 @@ impl EditorView {
                     .p(px(6.))
                     .rounded(px(10.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { ui::hairline() })
-                    .bg(rgb(tk::raised()))
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
+                    .bg(rgb(tk::card()))
                     .cursor_pointer()
                     .children(thumb.map(|t| img(t).size_full().rounded(px(8.)).object_fit(ObjectFit::Contain)))
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
@@ -1081,7 +1102,7 @@ impl EditorView {
         }
         // The app's shared background picker (same library and presets as the recorder).
         v.push(self.bg_picker.clone().into_any_element());
-        v.push(section("Frame").into_any_element());
+        section(&mut v, "Frame");
         v.push(self.slider(Prop::Padding, "Padding", cx).into_any_element());
         v.push(self.slider(Prop::Corner, "Corner radius", cx).into_any_element());
         v.push(self.slider(Prop::ShadowBlur, "Shadow blur", cx).into_any_element());
@@ -1140,7 +1161,7 @@ impl EditorView {
             v.push(Self::hint("The screenshot is centered and fitted inside. Press Enter to apply.").into_any_element());
         }
         let (w, h) = self.doc.layout().canvas;
-        v.push(div().text_size(px(tk::T12)).font_features(ui::tnum()).text_color(rgb(tk::ink_soft())).child(format!("Output {w} × {h} px")).into_any_element());
+        v.push(div().text_size(px(tk::T11)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).child(format!("Output {w} × {h} px")).into_any_element());
         v
     }
 }

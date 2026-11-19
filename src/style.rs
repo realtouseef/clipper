@@ -25,10 +25,9 @@ const fn hex(v: u32) -> Color {
 /// Direction of a gradient preset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
-    /// CSS convention: 0 = bottom→top, 90 = left→right.
+    /// CSS convention: 0 = bottom→top, 90 = left→right. (The five presets are all linear;
+    /// radial gradients are made in the gradient editor.)
     Linear(f32),
-    /// Circle from (x, y) (fractions of the canvas) out to the farthest corner.
-    Radial(f32, f32),
 }
 
 /// A built-in gradient: color stops at positions 0..=1 along `shape`. `id` is the preset's

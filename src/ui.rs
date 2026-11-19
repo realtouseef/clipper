@@ -2,9 +2,11 @@
 //! field, tooltip, popover, toast, dialog and swatch. Every value comes from `theme` tokens;
 //! views compose these instead of styling raw divs.
 //!
-//! Rules carried here so views can't drift: selected = ink fill with paper text (or a 2 px
-//! ink underline), hover = mist, coral only through `coral_button` (Record, Export) and the
-//! recording dot, and one soft shadow for floating surfaces.
+//! Rules carried here so views can't drift: one white primary pill per screen
+//! (`primary_button`), outlined secondary pills, ghost buttons; selected = violet fill with
+//! white text (or violet wash with a violet edge for cards); floating cards are flat (color
+//! and a 1 px line), only popovers and the tool pill get the soft shadow; rec red only on
+//! the recording dot and Stop.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
@@ -20,7 +22,7 @@ pub const R_LG: f32 = tk::R_PANEL;
 
 /// Dividers and borders (stone).
 pub fn hairline() -> Hsla {
-    rgb(tk::stone()).into()
+    rgb(tk::line()).into()
 }
 
 /// A stronger edge (focused field, active control).
@@ -28,20 +30,21 @@ pub fn hairline_strong() -> Hsla {
     tk::ink(0.35)
 }
 
-/// Selected background for list rows and tools: the ink fill.
+/// Selected background for list rows and tools: the violet fill.
 pub fn accent_tint() -> Hsla {
     rgb(tk::selected()).into()
 }
+
 
 /// The one floating elevation.
 pub fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
     tk::float_shadow()
 }
 
-/// Keyboard focus ring: 2 px ink with a 2 px paper gap.
+/// Keyboard focus ring: 2 px white with a 2 px gap.
 pub fn focus_ring() -> Vec<gpui_kit::BoxShadow> {
     vec![
-        gpui_kit::BoxShadow { color: rgb(tk::paper()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
+        gpui_kit::BoxShadow { color: rgb(tk::void()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
         gpui_kit::BoxShadow { color: rgb(tk::text()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false },
     ]
 }
@@ -63,19 +66,29 @@ pub fn enter() -> gpui_kit::Animation {
 
 // ---------- text ----------
 
-/// A plain section heading (sentence case, no caps, no tracking).
+/// A section title: 18, bold, sentence case.
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).child(text.into())
+    div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).child(text.into())
+}
+
+/// The screen headline: 44, extra bold, tight leading.
+pub fn headline(text: impl Into<SharedString>, size: f32) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px((size * tk::HEADLINE_LEADING).round()))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(rgb(tk::text()))
+        .child(text.into())
 }
 
 /// Small label above a control.
 pub fn eyebrow(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(tk::T12)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::ink_soft())).child(text.into())
+    div().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(text.into())
 }
 
 /// Explanatory text under controls (kept to about 60 characters a line).
 pub fn hint(text: impl Into<SharedString>) -> Div {
-    div().max_w(px(60.0 * 6.2)).text_size(px(tk::T12)).line_height(px(18.)).text_color(rgb(tk::ink_soft())).child(text.into())
+    div().max_w(px(60.0 * 6.2)).text_size(px(tk::T11)).line_height(px(18.)).text_color(rgb(tk::text_soft())).child(text.into())
 }
 
 /// A labelled field: label (optionally with a value on the right) over its control.
@@ -90,20 +103,15 @@ pub fn field(label: impl Into<SharedString>, value: Option<String>, control: imp
                 .items_center()
                 .justify_between()
                 .child(eyebrow(label))
-                .children(value.map(|v| div().text_size(px(tk::T12)).text_color(rgb(tk::text())).child(v))),
+                .children(value.map(|v| div().text_size(px(tk::T11)).text_color(rgb(tk::text())).child(v))),
         )
         .child(control)
 }
 
-/// A panel section: heading, body, and a stone divider above every section but the first.
-pub fn section(title: impl Into<SharedString>, first: bool, body: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(S3))
-        .when(!first, |d| d.pt(px(S4)).border_t_1().border_color(hairline()))
-        .child(heading(title))
-        .child(body)
+/// A settings section as a floating card: its title, then its body. Panels are stacks of
+/// these (never boxes inside boxes).
+pub fn section(title: impl Into<SharedString>, _first: bool, body: impl IntoElement) -> Div {
+    card().p(px(S4)).flex().flex_col().gap(px(S3)).child(heading(title)).child(body)
 }
 
 /// A thin vertical divider between groups in a bar.
@@ -125,24 +133,55 @@ pub fn timecode(text: impl Into<SharedString>) -> Div {
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Coral pill: Record and Export only.
-pub fn coral_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer().danger().rounded_full().h(px(tk::CONTROL_H + 4.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
-}
-
-/// Ink pill: the confirm action of a dialog, "Suggest zooms".
+/// The primary action: a white pill with black text, 44 px. At most one per screen (Record,
+/// Export, a dialog's confirm).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer().primary().rounded_full().h(px(tk::CONTROL_H)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+    Button::new(id)
+        .cursor_pointer()
+        .primary()
+        .rounded_full()
+        .h(px(tk::BUTTON_H))
+        .px(px(S6))
+        .gap(px(S2))
+        .text_size(px(tk::T15))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// Mist pill: secondary actions.
+/// A violet pill: a highlighted action that isn't the screen's primary ("Suggest zooms").
+pub fn violet_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
+        .color(rgb(tk::violet()).into())
+        .foreground(rgb(tk::WHITE).into())
+        .hover(tk::alpha(tk::violet(), 0.88))
+        .active(tk::alpha(tk::violet(), 0.8));
+    Button::new(id).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 4.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// A secondary pill: transparent with a 1 px line edge and white text.
 pub fn secondary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer().secondary().rounded_full().h(px(tk::CONTROL_H)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::MEDIUM)
+    Button::new(id)
+        .cursor_pointer()
+        .secondary()
+        .rounded_full()
+        .h(px(tk::CONTROL_H + 4.0))
+        .px(px(S4))
+        .gap(px(S2))
+        .border_1()
+        .border_color(hairline())
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// No fill until hovered.
+/// No edge or fill: soft text, the raised fill on hover.
 pub fn ghost_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer().ghost().rounded_full().h(px(tk::CONTROL_H)).px(px(S3)).gap(px(S2)).font_weight(FontWeight::MEDIUM)
+    Button::new(id)
+        .cursor_pointer()
+        .ghost()
+        .rounded_full()
+        .h(px(tk::CONTROL_H + 4.0))
+        .px(px(S3))
+        .gap(px(S2))
+        .text_color(rgb(tk::text_soft()))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// A round icon-only button with a tooltip (label and shortcut).
@@ -152,7 +191,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: gpui_kit::component::Icon, ti
 
 // ---------- tabs, segmented, chips ----------
 
-/// One pill in a tab row or filter row: ink fill when selected, mist on hover.
+/// One pill in a tab row or filter row: violet fill when selected, raised on hover.
 pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     focusable(
         div()
@@ -168,7 +207,7 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
             .text_size(px(tk::T13))
             .font_weight(FontWeight::SEMIBOLD)
             .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-            .when(!selected, |d| d.text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::hover())))),
+            .when(!selected, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
     )
     .child(label.into())
 }
@@ -199,7 +238,7 @@ pub fn pill_tabs_fill(id: impl Into<ElementId>, items: Vec<(SharedString, bool, 
     row
 }
 
-/// A chip: a small pill, mist when off, ink when on.
+/// A chip: a small pill, card with an edge when off, violet when on.
 #[allow(dead_code)] // part of the shared set; not every window uses it
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     focusable(
@@ -211,19 +250,19 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
             .items_center()
             .rounded_full()
             .cursor_pointer()
-            .text_size(px(tk::T12))
+            .text_size(px(tk::T11))
             .font_weight(FontWeight::SEMIBOLD)
             .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-            .when(!selected, |d| d.bg(rgb(tk::mist())).text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::hover())))),
+            .when(!selected, |d| d.bg(rgb(tk::card())).border_1().border_color(hairline()).text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
     )
     .child(label.into())
 }
 
-/// A segmented control: equal segments in a mist track; the selected one is an ink pill.
+/// A segmented control: equal segments in a card track; the selected one is a violet pill.
 pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     let id: ElementId = id.into();
     let many = items.len() > 3;
-    let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::raised())).border_1().border_color(hairline());
+    let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::card())).border_1().border_color(hairline());
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
         track = track.child(
             focusable(
@@ -237,10 +276,10 @@ pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
                     .justify_center()
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(if many { tk::T12 } else { tk::T13 }))
+                    .text_size(px(if many { tk::T11 } else { tk::T13 }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                    .when(!selected, |d| d.text_color(rgb(tk::ink_soft())).hover(|d| d.bg(rgb(tk::hover())).text_color(rgb(tk::text())))),
+                    .when(!selected, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
             )
             .child(div().truncate().child(label))
             .on_click(move |e, w, cx| on(e, w, cx)),
@@ -254,9 +293,10 @@ pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
 /// Inset of the slider's position bar from the field's ends.
 pub const SLIDER_INSET: f32 = 12.0;
 
-/// A slider as one field: label on the left, value on the right, and a thin ink bar marking
-/// the position over a faint fill. Press anywhere and drag. `on_bounds` receives the field's
-/// bounds each frame; turn a pointer x into a fraction with `slider_fraction`.
+/// A slider as one field: label on the left and value on the right, over a thin track
+/// with a violet fill and a white knob (the track never crosses the text). Press anywhere
+/// and drag. `on_bounds` receives the field's bounds each frame; turn a pointer x into a
+/// fraction with `slider_fraction`.
 pub fn slider(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -266,55 +306,59 @@ pub fn slider(
     on_bounds: impl Fn(gpui_kit::Bounds<gpui_kit::Pixels>) + 'static,
 ) -> Stateful<Div> {
     let f = fraction.clamp(0.0, 1.0);
+    const KNOB: f32 = 12.0;
     div()
         .id(id)
         .relative()
-        .h(px(40.))
+        .h(px(SLIDER_H))
         .w_full()
         .rounded(px(R_CONTROL))
-        .bg(rgb(tk::raised()))
+        .bg(rgb(tk::card()))
         .border_1()
-        .border_color(if active { hairline_strong() } else { hairline() })
-        .overflow_hidden()
+        .border_color(if active { rgb(tk::violet()).into() } else { hairline() })
         .cursor_pointer()
+        .hover(|d| d.border_color(hairline_strong()))
         .child(gpui_kit::canvas(move |b, _, _| on_bounds(b), |_, _, _, _| {}).absolute().size_full())
         .child(
             div()
                 .absolute()
-                .left_0()
                 .top_0()
-                .bottom_0()
-                .w(gpui_kit::relative(f))
-                .rounded_l(px(R_CONTROL - 1.0))
-                .when(f > 0.98, |d| d.rounded_r(px(R_CONTROL - 1.0)))
-                .bg(tk::ink(if active { 0.10 } else { 0.06 })),
-        )
-        .child(
-            div().absolute().top_0().bottom_0().left(px(SLIDER_INSET)).right(px(SLIDER_INSET)).child(
-                div()
-                    .absolute()
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .left(gpui_kit::relative(f))
-                    .ml(px(-1.))
-                    .w(px(2.))
-                    .rounded_full()
-                    .bg(tk::ink(if active { 0.9 } else { 0.5 })),
-            ),
+                .left_0()
+                .right_0()
+                .h(px(SLIDER_H - 18.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(S3))
+                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(label.into()))
+                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
         )
         .child(
             div()
                 .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pl(px(S3))
-                .pr(px(S6))
-                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::ink_soft())).child(label.into()))
-                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
+                .left(px(SLIDER_INSET))
+                .right(px(SLIDER_INSET))
+                .bottom(px(10.))
+                .h(px(3.))
+                .rounded_full()
+                .bg(rgb(tk::pressed()))
+                .child(div().absolute().left_0().top_0().bottom_0().w(gpui_kit::relative(f)).rounded_full().bg(rgb(tk::violet())))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.5 - KNOB / 2.0))
+                        .left(gpui_kit::relative(f))
+                        .ml(px(-KNOB / 2.0))
+                        .size(px(KNOB))
+                        .rounded_full()
+                        .bg(rgb(tk::WHITE))
+                        .when(active, |d| d.border_2().border_color(rgb(tk::violet()))),
+                ),
         )
 }
+
+/// Slider field height.
+pub const SLIDER_H: f32 = 48.0;
 
 /// Pointer x → 0..=1 along a slider whose bounds are `b`.
 pub fn slider_fraction(b: gpui_kit::Bounds<gpui_kit::Pixels>, x: gpui_kit::Pixels) -> f32 {
@@ -327,17 +371,48 @@ pub fn slider_fraction(b: gpui_kit::Bounds<gpui_kit::Pixels>, x: gpui_kit::Pixel
 
 // ---------- input ----------
 
-/// The look of a text field shell (inputs, search): mist fill, 8 px radius, stone edge.
+/// The look of a text field shell (inputs, search): card fill, 12 px radius, line edge.
 #[allow(dead_code)] // part of the shared set; not every window uses it
 pub fn input_shell() -> Div {
-    div().h(px(tk::CONTROL_H + 4.0)).px(px(S3)).flex().items_center().gap(px(S2)).rounded(px(R_CONTROL)).bg(rgb(tk::mist())).border_1().border_color(hairline())
+    div().h(px(tk::CONTROL_H + 4.0)).px(px(S3)).flex().items_center().gap(px(S2)).rounded(px(R_CONTROL)).bg(rgb(tk::card())).border_1().border_color(hairline())
 }
 
 // ---------- floating surfaces ----------
 
-/// A floating surface: paper, 16 px radius, a stone edge and the one soft shadow.
+/// A floating card: card color, 20 px radius, a 1 px line, no shadow.
+pub fn card() -> Div {
+    div().rounded(px(R_PANEL)).bg(rgb(tk::card())).border_1().border_color(hairline()).text_color(rgb(tk::text()))
+}
+
+/// The spring-in of the `i`-th floating card when a screen opens (a plain fade under
+/// Reduce motion).
+pub fn card_in(i: usize) -> gpui_kit::Animation {
+    let delay = tk::CARD_STAGGER_MS * i as u64;
+    gpui_kit::Animation::new(tk::motion(tk::CARD_IN_MS + delay)).with_easing(move |t| {
+        let total = (tk::CARD_IN_MS + delay) as f32;
+        let start = delay as f32 / total;
+        spring_out(((t - start) / (1.0 - start)).clamp(0.0, 1.0))
+    })
+}
+
+/// A critically damped spring's step response (0 → 1, no overshoot past ~2 %).
+pub fn spring_out(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0) * 6.0;
+    (1.0 - (1.0 + x) * (-x).exp()).min(1.0) / (1.0 - 7.0 * (-6.0f32).exp())
+}
+
+/// Applies `card_in(i)`: rises 12 px and fades in (fade only under Reduce motion).
+pub fn spring_in(id: impl Into<ElementId>, i: usize, el: Div) -> gpui_kit::AnimationElement<Div> {
+    let reduced = tk::reduce_motion();
+    el.with_animation(id, card_in(i), move |el, t| {
+        let el = el.opacity(t.clamp(0.0, 1.0));
+        if reduced { el } else { el.mt(px((1.0 - t) * 12.0)) }
+    })
+}
+
+/// A floating surface over other content: card, 20 px radius, a line edge and the soft shadow.
 pub fn popover() -> Div {
-    div().rounded(px(R_PANEL)).bg(rgb(tk::paper())).border_1().border_color(hairline()).shadow(float_shadow()).text_color(rgb(tk::text()))
+    div().rounded(px(R_PANEL)).bg(rgb(tk::card())).border_1().border_color(hairline()).shadow(float_shadow()).text_color(rgb(tk::text()))
 }
 
 /// Kept for the call sites that wrap their body in a floating card.
@@ -350,25 +425,25 @@ pub fn menu_item(id: impl Into<ElementId>, icon: Option<gpui_kit::component::Ico
     focusable(
         div()
             .id(id)
-            .h(px(tk::CONTROL_H + 4.0))
+            .h(px(tk::BUTTON_H - 4.0))
             .px(px(S3))
             .flex()
             .items_center()
-            .gap(px(S2 + 2.0))
+            .gap(px(S3))
             .rounded(px(R_CONTROL))
             .cursor_pointer()
-            .text_size(px(tk::T13))
+            .text_size(px(tk::T15))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(tk::text()))
-            .hover(|d| d.bg(rgb(tk::mist()))),
+            .hover(|d| d.bg(rgb(tk::raised()))),
     )
-    .children(icon.map(|i| i.size(px(18.)).text_color(rgb(tk::ink_soft()))))
+    .children(icon.map(|i| i.size(px(tk::ICON)).text_color(rgb(tk::text_soft()))))
     .child(label.into())
 }
 
 /// A menu: a popover with rows.
 pub fn menu(width: f32) -> Div {
-    popover().w(px(width)).p(px(S1 + 2.0)).flex().flex_col().gap(px(2.))
+    popover().w(px(width)).p(px(S2)).flex().flex_col().gap(px(2.))
 }
 
 /// A keyboard shortcut chip.
@@ -379,10 +454,10 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .rounded(px(6.))
-        .bg(rgb(tk::mist()))
+        .bg(rgb(tk::raised()))
         .border_1()
         .border_color(hairline())
-        .text_size(px(tk::T12))
+        .text_size(px(tk::T11))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(tk::text()))
         .child(text.into())
@@ -393,7 +468,7 @@ pub fn shortcut(what: &'static str, keys: impl Into<SharedString>) -> Div {
     div().flex().items_center().justify_between().gap(px(S4)).child(div().text_size(px(tk::T13)).text_color(rgb(tk::text())).child(what)).child(kbd(keys))
 }
 
-/// A short notice pill (toasts): paper, pill radius, floating shadow.
+/// A short notice pill (toasts): card, pill radius, the soft shadow.
 pub fn toast_pill() -> Div {
     div()
         .flex()
@@ -403,7 +478,7 @@ pub fn toast_pill() -> Div {
         .pr(px(S2))
         .h(px(44.))
         .rounded_full()
-        .bg(rgb(tk::paper()))
+        .bg(rgb(tk::card()))
         .border_1()
         .border_color(hairline())
         .shadow(float_shadow())
@@ -427,9 +502,10 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
         .flex()
         .items_center()
         .justify_center()
-        .child(div().id("dialog-scrim").absolute().inset_0().bg(tk::scrim(0.32)).on_click(move |e, w, cx| on_dismiss(e, w, cx)))
+        .child(div().id("dialog-scrim").absolute().inset_0().bg(tk::scrim(0.6)).on_click(move |e, w, cx| on_dismiss(e, w, cx)))
         .child(
             popover()
+                .bg(rgb(tk::surface()))
                 .occlude()
                 .w(px(400.))
                 .p(px(S6))
@@ -437,7 +513,7 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
                 .flex_col()
                 .gap(px(S3))
                 .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child(title.into()))
-                .child(div().text_size(px(tk::T13)).line_height(px(20.)).text_color(rgb(tk::ink_soft())).child(body.into()))
+                .child(div().text_size(px(tk::T13)).line_height(px(20.)).text_color(rgb(tk::text_soft())).child(body.into()))
                 .child(div().pt(px(S3)).flex().justify_end().gap(px(S2)).children(actions))
                 .with_animation("dialog-in", enter(), |el, t| el.opacity(t)),
         )
@@ -445,8 +521,8 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
 
 // ---------- swatch ----------
 
-/// A color or gradient swatch: 8 px radius; selected gets a 2 px ink outline with a 2 px
-/// paper gap. `fill` is the swatch's own content (a color or a gradient image).
+/// A color or gradient swatch: 12 px radius; selected gets a 2 px violet outline with a 2 px
+/// gap. `fill` is the swatch's own content (a color or a gradient image).
 pub fn swatch(id: impl Into<ElementId>, selected: bool, fill: impl IntoElement) -> Stateful<Div> {
     focusable(
         div()
@@ -461,10 +537,10 @@ pub fn swatch(id: impl Into<ElementId>, selected: bool, fill: impl IntoElement) 
     .child(div().size_full().rounded(px(R_CONTROL)).overflow_hidden().border_1().border_color(tk::ink(0.08)).child(fill))
 }
 
-/// A skeleton placeholder: a flat mist rectangle (no shimmer).
+/// A skeleton placeholder: a flat raised rectangle (no shimmer).
 #[allow(dead_code)] // part of the shared set; not every window uses it
 pub fn skeleton() -> Div {
-    div().bg(rgb(tk::mist()))
+    div().bg(rgb(tk::raised()))
 }
 
 #[cfg(test)]
@@ -482,5 +558,17 @@ mod tests {
             last = v;
         }
         assert!(ease_out(0.5) > 0.9);
+    }
+
+    #[test]
+    fn card_spring_settles_without_overshoot() {
+        assert!(spring_out(0.0).abs() < 1e-6);
+        assert!((spring_out(1.0) - 1.0).abs() < 1e-4);
+        let mut last = 0.0;
+        for i in 0..=50 {
+            let v = spring_out(i as f32 / 50.0);
+            assert!(v >= last - 1e-6 && v <= 1.0 + 1e-6);
+            last = v;
+        }
     }
 }

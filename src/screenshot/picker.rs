@@ -104,10 +104,10 @@ impl Render for Picker {
                     .px_4()
                     .py_2()
                     .rounded_full()
-                    .bg(tk::alpha(tk::DARK.paper, 0.92))
+                    .bg(tk::alpha(tk::DARK.void, 0.92))
                     .text_size(px(tk::T13))
                     .font_family(tk::font())
-                    .text_color(rgb(tk::DARK.ink))
+                    .text_color(rgb(tk::DARK.text))
                     .child("Click a window to capture it. Press Esc to cancel."),
             );
         let Some(w) = &self.hover else { return root.child(hint) };
@@ -123,8 +123,8 @@ impl Render for Picker {
                 .h(px(w.h as f32))
                 .rounded(px(10.))
                 .border_2()
-                .border_color(rgb(tk::DARK.ink))
-                .bg(tk::alpha(tk::DARK.ink, 0.12))
+                .border_color(rgb(tk::DARK.violet))
+                .bg(tk::alpha(tk::DARK.violet, 0.16))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -137,10 +137,10 @@ impl Render for Picker {
                         .px_4()
                         .py_2()
                         .rounded(px(tk::R_PANEL))
-                        .bg(rgb(tk::DARK.ink))
-                        .text_color(rgb(tk::DARK.paper))
+                        .bg(rgb(tk::DARK.text))
+                        .text_color(rgb(tk::DARK.void))
                         .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).max_w(px(360.)).truncate().child(label))
-                        .child(div().text_size(px(tk::T12)).child(px_size)),
+                        .child(div().text_size(px(tk::T11)).child(px_size)),
                 ),
         )
         .child(hint)

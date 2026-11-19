@@ -116,13 +116,13 @@ impl Render for ControlBar {
         // The recording indicator: a steady coral dot while recording (no blinking), soft
         // ink while paused or starting.
         let _ = s.blink_on;
-        let dot = div().size(px(10.)).rounded_full().bg(rgb(if live { tk::coral() } else { tk::ink_soft() }));
+        let dot = div().size(px(10.)).rounded_full().bg(rgb(if live { tk::rec() } else { tk::text_soft() }));
         let time = div()
             .w(px(56.))
             .text_size(px(tk::T15))
             .font_weight(FontWeight::BOLD)
             .font_features(crate::ui::tnum())
-            .text_color(rgb(if live { tk::text() } else { tk::ink_soft() }))
+            .text_color(rgb(if live { tk::text() } else { tk::text_soft() }))
             .child(if s.starting { "0:00".to_string() } else { format!("{}:{:02}", s.secs / 60, s.secs % 60) });
 
         let clipper = self.clipper.clone();
@@ -132,7 +132,13 @@ impl Render for ControlBar {
             .on_click(move |_: &ClickEvent, _, cx| clipper.update(cx, |c, cx| c.toggle_pause(cx)));
 
         let clipper = self.clipper.clone();
-        let stop = icon_button("bar-stop", crate::editor::icons::stop(), cx)
+        // Stop is the bar's only rec-red control.
+        let stop = Button::new("bar-stop")
+            .cursor_pointer()
+            .danger()
+            .rounded_full()
+            .size(px(40.))
+            .icon(Icon::from(crate::editor::icons::stop()))
             .tooltip(format!("Stop  {}", s.stop_key))
             .on_click(move |_: &ClickEvent, _, cx| clipper.update(cx, |c, cx| c.stop_recording(cx)));
 
@@ -147,7 +153,7 @@ impl Render for ControlBar {
         let mute = icon_button("bar-mute", if s.muted { mic_off_icon() } else { Icon::new(gpui_kit::assets::IconName::Mic) }, cx)
             .tooltip(mic_tip)
             .disabled(!s.has_audio)
-            .when(s.muted, |b| b.text_color(rgb(tk::error_text())))
+            .when(s.muted, |b| b.text_color(rgb(tk::error())))
             .on_click(move |_: &ClickEvent, _, cx| clipper.update(cx, |c, cx| c.toggle_mute(cx)));
 
         let clipper = self.clipper.clone();
@@ -163,7 +169,7 @@ impl Render for ControlBar {
             icon_button("bar-webcam", icon, cx)
                 .tooltip(tip)
                 .disabled(s.starting || !s.has_webcam)
-                .when(!s.webcam_on, |b| b.text_color(rgb(tk::error_text())))
+                .when(!s.webcam_on, |b| b.text_color(rgb(tk::error())))
                 .on_click(move |_: &ClickEvent, _, cx| clipper.update(cx, |c, cx| c.toggle_webcam(cx)))
         });
 
@@ -176,7 +182,7 @@ impl Render for ControlBar {
                 .pl(px(tk::S4 + 2.0))
                 .pr(px(tk::S2))
                 .rounded_full()
-                .bg(rgb(tk::paper()))
+                .bg(rgb(tk::void()))
                 .border_1()
                 .border_color(crate::ui::hairline())
                 .shadow(crate::ui::float_shadow())

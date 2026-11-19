@@ -10,21 +10,31 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
 `editor::view::RenderState`, …), never a set of booleans. Debug builds print
 `state invariant broken: …` on stderr when `Stage` and its data disagree.
 
-- `src/theme.rs`: every design token. Light and dark palettes (paper, mist, ink, ink-soft,
-  stone, coral, success/warning/error) and the System/Light/Dark choice; type sizes
-  (`T12`..`T32`, Figtree bundled), radii (`R_STAGE` 24, `R_PANEL` 16, `R_CONTROL` 8, pills are
-  `rounded_full`), spacing (`S1`..`S6`), the one floating shadow, motion durations, and the
-  content swatches (`tk::content`). Views never hold a hex value or a raw size. Selected =
-  ink fill (`tk::selected()`) with paper text; coral only for Record, Export and the recording
-  indicator. Surfaces on the user's pixels (region selector, screen picker, video overlays)
-  use `tk::DARK` or `tk::scrim`.
-- `src/ui.rs`: the shared components (buttons incl. `coral_button`, `pill_tabs`, `segmented`,
-  `chip`, `swatch`, `popover`/`menu`, `toast_pill`, `dialog`, `focusable` with the focus ring).
+- `src/theme.rs`: every design token. Dark only this release (`LIGHT` is kept for later):
+  void, surface, card, raised, line, text, text-soft, text-faint, violet, violet-soft,
+  violet-wash, rec, success/warning/error. Neutrals carry no tint; violet is the one accent
+  (fills; violet-soft for violet text); rec red only on the recording dot and Stop. Type:
+  Manrope 500..800 (static instances bundled), sizes `T11`..`T44`, headline 44/800. Radii:
+  `R_STAGE` 28 (media, stage), `R_PANEL` 20 (floating cards), `R_CONTROL` 12 (inputs,
+  swatches); buttons, chips, tabs and the tool pill are `rounded_full`. Cards are flat (color
+  and a 1 px line); only popovers and the tool pill get the soft shadow. Views never hold a
+  hex value or a raw size.
+- `src/ui.rs`: the shared components (`primary_button` = the one white pill per screen,
+  `secondary_button`, `ghost_button`, `violet_button`, `card` + `spring_in`, `section` (a card),
+  `pill_tabs`, `segmented`, `chip`, `swatch`, `popover`/`menu`, `toast_pill`, `dialog`,
+  `focusable` with the 2 px white focus ring).
+- `src/studio.rs`: the recording screen (hero headline, true-aspect preview, Record pill,
+  floating cards around it; docks into one column below 1200 px).
 - `src/home.rs`: the Library (start screen): scans recordings, exports and screenshots,
   background thumbnails cached in `~/Library/Caches/Clipper/thumbs`, virtualized masonry.
 - `src/editing/`: trim/split/cut logic (pure, unit tested); everything downstream reads
   raw time through `EditList::source_to_output` / `output_to_source`.
 - `src/cutting.rs`: the edit list wired into the app (undo, derived preview data).
+- `src/island/`: the recording island (pill ⇄ teleprompter, never captured, never key):
+  `spring` (fixed-step springs, one `MOTION` config), `machine` (states, choreography),
+  `layout` (shapes, snap points), `platform` (window flags behind a trait), `view` (the
+  window). `src/teleprompter/`: scripts store and the scroll engine; `src/teleprompter_panel.rs`
+  is the Settings group and the glue to `Clipper`. Island colors: `tk::island`.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
   shared by canvas and export, `spline` arrow geometry, `merge` board layout; pure and
@@ -54,6 +64,13 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_BAR_CAPTURABLE=1` | Let screenshots capture the control bar and selector (normally hidden from capture). |
 | `CLIPPER_KEEP=<dir>` | Tests keep their rendered output. |
 | `CLIPPER_THEME=<light\|dark\|system>` | Override the saved appearance for this run. |
+| `CLIPPER_ISLAND=<preview\|cycle\|end>` | Open the teleprompter preview at launch (`cycle` keeps morphing through the states; `end` shows "Saved" and leaves). Adds a sample script when there's none. |
+| `CLIPPER_PROMPTER_FILE=<path>` | Use a scratch teleprompter store instead of the real one. |
+| `CLIPPER_ISLAND_TRACE=1` | Print one line per island frame (state, shape, opacity, frame time). |
+| `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
+| `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
+| `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
+| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]` | With `CLIPPER_SNAPSHOT`: scroll or click at window points before the capture (scroll areas, menus, dropdowns). |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and
 `preview/` next to the recording (the raw files are never modified).

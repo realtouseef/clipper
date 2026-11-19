@@ -11,14 +11,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BoxShadow, Bounds, EventEmitter, FontWeight, MouseButton, Pixels, SharedString, Window, anchored, canvas,
-    deferred, div, point, px, rgb,
+    Bounds, EventEmitter, FontWeight, MouseButton, Pixels, SharedString, Window, anchored, canvas,
+    deferred, div, px, rgb,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const TRIGGER_H: f32 = 34.0;
+const TRIGGER_H: f32 = tk::BUTTON_H;
 
 pub enum DropdownEvent {
     /// The user picked the item at this index.
@@ -100,46 +100,38 @@ impl Dropdown {
     fn menu(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.items.iter().enumerate().map(|(i, label)| {
             let selected = self.selected == Some(i);
+            // Rows like every other menu (`ui::menu_item`): 40 px, 15 px text, raised on hover.
             div()
                 .id(("item", i))
-                .h(px(32.))
-                .px_3()
+                .h(px(tk::BUTTON_H - 4.0))
+                .px(px(tk::S3))
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
-                .gap_2()
-                .rounded(px(10.))
-                .text_size(px(tk::T13))
-                .text_color(rgb(if selected { tk::text() } else { tk::text() }))
-                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                .gap(px(tk::S3))
+                .rounded(px(tk::R_CONTROL))
+                .text_size(px(tk::T15))
+                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(rgb(tk::text()))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(tk::hover())).text_color(rgb(tk::text())))
+                .hover(|s| s.bg(rgb(tk::raised())))
                 .child(div().min_w_0().truncate().child(label.clone()))
-                .when(selected, |d| d.child(Icon::new(IconName::Check).size_4().text_color(rgb(tk::selected()))))
+                .when(selected, |d| d.child(Icon::new(IconName::Check).size(px(tk::ICON_SM)).text_color(rgb(tk::violet_soft()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
         });
-        div()
+        // The shared popover look: card, 20 px radius, line edge, the soft shadow.
+        crate::ui::popover()
             .id("menu")
             .occlude()
-            .mt(px(6.))
+            .mt(px(tk::S2))
             .w(width)
-            .p(px(4.))
+            .p(px(tk::S2))
             .flex()
             .flex_col()
             .gap(px(2.))
-            .max_h(px(300.))
+            .max_h(px(320.))
             .overflow_y_scroll()
-            .rounded(px(14.))
-            .bg(rgb(tk::mist()))
-            .border_1()
-            .border_color(rgb(tk::pressed()))
-            .shadow(vec![BoxShadow {
-                color: tk::shadow(0.55),
-                offset: point(px(0.), px(12.)),
-                blur_radius: px(32.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .children(items)
     }
@@ -161,25 +153,25 @@ impl Render for Dropdown {
             .items_center()
             .justify_between()
             .gap_2()
-            .rounded(px(12.))
-            .bg(rgb(tk::raised()))
+            .rounded(px(tk::R_CONTROL))
+            .bg(rgb(tk::card()))
             .border_1()
-            .border_color(rgb(if open { tk::selected() } else { tk::raised() }))
-            .text_size(px(tk::T13))
+            .border_color(if open { rgb(tk::violet()).into() } else { crate::ui::hairline() })
+            .text_size(px(tk::T15))
             .when(disabled, |d| d.opacity(0.5))
-            .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(tk::hover()))))
+            .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(tk::raised()))))
             .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(if has_value { tk::text() } else { tk::ink_soft() }))
+                    .text_color(rgb(if has_value { tk::text() } else { tk::text_soft() }))
                     .child(label.unwrap_or_else(|| self.placeholder.clone())),
             )
             .child(
                 Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown })
-                    .size_4()
-                    .text_color(rgb(if open { tk::selected() } else { tk::ink_soft() })),
+                    .size(px(tk::ICON_SM))
+                    .text_color(rgb(if open { tk::violet_soft() } else { tk::text_soft() })),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));

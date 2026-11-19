@@ -13,18 +13,69 @@ pub enum Action {
     Stop,
     /// Always registered (not only while recording).
     Screenshot,
+    /// Teleprompter island (while recording or previewing): expand or collapse, play or
+    /// pause the script, faster, slower, back 5 s, back to the start.
+    IslandToggle,
+    ScrollToggle,
+    Faster,
+    Slower,
+    Rewind,
+    Restart,
+    /// Escape, only while the teleprompter preview is open (not configurable).
+    ClosePreview,
 }
 
 impl Action {
+    /// The island's keys.
+    const ISLAND: [Action; 6] = [Action::IslandToggle, Action::ScrollToggle, Action::Faster, Action::Slower, Action::Rewind, Action::Restart];
     /// Registered while recording.
-    const ALL: [Action; 2] = [Action::PauseResume, Action::Stop];
-    const EVERY: [Action; 3] = [Action::PauseResume, Action::Stop, Action::Screenshot];
+    const ALL: [Action; 8] = [
+        Action::PauseResume,
+        Action::Stop,
+        Action::IslandToggle,
+        Action::ScrollToggle,
+        Action::Faster,
+        Action::Slower,
+        Action::Rewind,
+        Action::Restart,
+    ];
+    /// Configurable (in hotkeys.conf).
+    const EVERY: [Action; 9] = [
+        Action::PauseResume,
+        Action::Stop,
+        Action::Screenshot,
+        Action::IslandToggle,
+        Action::ScrollToggle,
+        Action::Faster,
+        Action::Slower,
+        Action::Rewind,
+        Action::Restart,
+    ];
+    const ANY: [Action; 10] = [
+        Action::PauseResume,
+        Action::Stop,
+        Action::Screenshot,
+        Action::IslandToggle,
+        Action::ScrollToggle,
+        Action::Faster,
+        Action::Slower,
+        Action::Rewind,
+        Action::Restart,
+        Action::ClosePreview,
+    ];
 
     fn id(self) -> u32 {
         match self {
             Action::PauseResume => 1,
             Action::Stop => 2,
             Action::Screenshot => 3,
+            Action::IslandToggle => 4,
+            Action::ScrollToggle => 5,
+            Action::Faster => 6,
+            Action::Slower => 7,
+            Action::Rewind => 8,
+            Action::Restart => 9,
+            Action::ClosePreview => 10,
         }
     }
 
@@ -33,6 +84,13 @@ impl Action {
             Action::PauseResume => "pause",
             Action::Stop => "stop",
             Action::Screenshot => "screenshot",
+            Action::IslandToggle => "island",
+            Action::ScrollToggle => "scroll",
+            Action::Faster => "faster",
+            Action::Slower => "slower",
+            Action::Rewind => "rewind",
+            Action::Restart => "restart",
+            Action::ClosePreview => "close-preview",
         }
     }
 
@@ -41,9 +99,19 @@ impl Action {
             Action::PauseResume => "opt+shift+p",
             Action::Stop => "opt+shift+s",
             Action::Screenshot => "ctrl+shift+s",
+            Action::IslandToggle => "opt+shift+t",
+            Action::ScrollToggle => "opt+shift+space",
+            Action::Faster => "opt+shift+=",
+            Action::Slower => "opt+shift+-",
+            Action::Rewind => "opt+shift+r",
+            Action::Restart => "opt+shift+0",
+            Action::ClosePreview => "escape",
         }
     }
 }
+
+/// Escape, registered bare (only while the preview is open).
+const ESCAPE: Hotkey = Hotkey { code: 53, mods: 0, label: '⎋' };
 
 // Carbon modifier masks.
 const CMD: u32 = 1 << 8;
@@ -103,8 +171,11 @@ fn keycode(k: &str) -> Option<(u32, char)> {
         ('y', 16), ('z', 6),
     ];
     const DIGITS: [u32; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25];
-    if k == "space" {
-        return Some((49, '␣'));
+    match k {
+        "space" => return Some((49, '␣')),
+        "=" | "equal" | "plus" => return Some((24, '=')),
+        "-" | "minus" => return Some((27, '-')),
+        _ => {}
     }
     if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) {
         return F_KEYS.get(n.checked_sub(1)?).map(|&c| (c, 'F'));
@@ -131,14 +202,27 @@ pub struct Config {
     pub pause: Hotkey,
     pub stop: Hotkey,
     pub screenshot: Hotkey,
+    pub island: Hotkey,
+    pub scroll: Hotkey,
+    pub faster: Hotkey,
+    pub slower: Hotkey,
+    pub rewind: Hotkey,
+    pub restart: Hotkey,
 }
 
 impl Config {
-    fn get(&self, a: Action) -> Hotkey {
+    pub fn get(&self, a: Action) -> Hotkey {
         match a {
             Action::PauseResume => self.pause,
             Action::Stop => self.stop,
             Action::Screenshot => self.screenshot,
+            Action::IslandToggle => self.island,
+            Action::ScrollToggle => self.scroll,
+            Action::Faster => self.faster,
+            Action::Slower => self.slower,
+            Action::Rewind => self.rewind,
+            Action::Restart => self.restart,
+            Action::ClosePreview => ESCAPE,
         }
     }
 }
@@ -154,8 +238,8 @@ pub fn load() -> Config {
     let path = config_path();
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
         let mut s = String::from(
-            "# Clipper global hotkeys (pause and stop work while recording; screenshot always).\n\
-             # Modifiers: cmd, shift, opt, ctrl. Keys: a-z, 0-9, f1-f12, space.\n",
+            "# Clipper global hotkeys (pause, stop and the teleprompter keys work while recording;\n\
+             # screenshot always). Modifiers: cmd, shift, opt, ctrl. Keys: a-z, 0-9, f1-f12, space, =, -.\n",
         );
         for a in Action::EVERY {
             s.push_str(&format!("{} = {}\n", a.key(), a.default_combo()));
@@ -173,7 +257,17 @@ pub fn load() -> Config {
             .and_then(|(_, v)| Hotkey::parse(v))
             .unwrap_or_else(|| Hotkey::parse(a.default_combo()).unwrap())
     };
-    Config { pause: pick(Action::PauseResume), stop: pick(Action::Stop), screenshot: pick(Action::Screenshot) }
+    Config {
+        pause: pick(Action::PauseResume),
+        stop: pick(Action::Stop),
+        screenshot: pick(Action::Screenshot),
+        island: pick(Action::IslandToggle),
+        scroll: pick(Action::ScrollToggle),
+        faster: pick(Action::Faster),
+        slower: pick(Action::Slower),
+        rewind: pick(Action::Rewind),
+        restart: pick(Action::Restart),
+    }
 }
 
 // ---------- Carbon FFI ----------
@@ -262,6 +356,13 @@ pub fn register(config: &Config) -> (Registration, Vec<String>) {
     register_actions(config, &Action::ALL)
 }
 
+/// Registers the teleprompter keys and Escape while the preview is open.
+pub fn register_preview(config: &Config) -> (Registration, Vec<String>) {
+    let mut actions = Action::ISLAND.to_vec();
+    actions.push(Action::ClosePreview);
+    register_actions(config, &actions)
+}
+
 /// Registers the screenshot hotkey (kept for the app's lifetime).
 pub fn register_screenshot(config: &Config) -> (Registration, Vec<String>) {
     register_actions(config, &[Action::Screenshot])
@@ -305,7 +406,7 @@ impl Drop for Registration {
 /// Hotkey presses since the last call.
 pub fn take_pressed() -> Vec<Action> {
     let bits = PRESSED.swap(0, Ordering::SeqCst);
-    Action::EVERY.into_iter().filter(|a| bits & (1 << a.id()) != 0).collect()
+    Action::ANY.into_iter().filter(|a| bits & (1 << a.id()) != 0).collect()
 }
 
 #[cfg(test)]
@@ -319,5 +420,18 @@ mod tests {
         assert_eq!(Hotkey::parse("ctrl+5").unwrap().code, 23);
         assert!(Hotkey::parse("p").is_none());
         assert!(Hotkey::parse("cmd+pp").is_none());
+        assert_eq!(Hotkey::parse("opt+shift+=").unwrap().label(), "⌥⇧=");
+        assert_eq!(Hotkey::parse("opt+shift+space").unwrap().label(), "⌥⇧␣");
+    }
+
+    /// Every default parses, and no two actions share a combination.
+    #[test]
+    fn defaults_are_distinct() {
+        let combos: Vec<Hotkey> = Action::EVERY.iter().map(|a| Hotkey::parse(a.default_combo()).expect(a.key())).collect();
+        for (i, a) in combos.iter().enumerate() {
+            for b in &combos[i + 1..] {
+                assert_ne!((a.code, a.mods), (b.code, b.mods), "{} clashes", a.label());
+            }
+        }
     }
 }

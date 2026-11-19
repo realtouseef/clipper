@@ -10,10 +10,8 @@
 
 use crate::theme as tk;
 use crate::recorder::{self, DEFAULT_MIC, sessions_root};
-use gpui_kit::component::progress::Progress;
 use crate::dropdown::{Dropdown, DropdownEvent};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Sizable};
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{px, Entity, FontWeight, SharedString, Subscription, Task, Window, div, rgb};
 use std::io::{BufReader, Read};
@@ -23,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const SYSTEM_DEFAULT: &str = "System default";
+/// Bars in the waveform (one per meter tick, 50 ms).
+const WAVE_BARS: usize = 36;
 
 pub struct MicSettings {
     enabled: bool,
@@ -34,6 +34,8 @@ pub struct MicSettings {
     meter: Option<LevelMeter>,
     /// Displayed level, 0..=1 (peak with a short decay).
     level: f32,
+    /// Recent levels, oldest first (the waveform in the pill).
+    history: std::collections::VecDeque<f32>,
     /// Set by `render`; the meter stops when the section hasn't been drawn for a moment.
     last_render: Instant,
     refreshing: bool,
@@ -73,6 +75,7 @@ impl MicSettings {
             select,
             meter: None,
             level: 0.0,
+            history: std::collections::VecDeque::from(vec![0.0; WAVE_BARS]),
             last_render: Instant::now() - Duration::from_secs(1),
             refreshing: false,
             _ticker: ticker,
@@ -109,6 +112,10 @@ impl MicSettings {
         if let Some(m) = &self.meter {
             let peak = m.peak();
             self.level = peak.max(self.level * 0.8);
+        }
+        self.history.push_back(if self.enabled { self.level } else { 0.0 });
+        while self.history.len() > WAVE_BARS {
+            self.history.pop_front();
         }
         cx.notify();
     }
@@ -165,51 +172,69 @@ impl Render for MicSettings {
             None
         };
 
+        // A voice-message bubble: the mute button and the live waveform in a white pill.
+        let enabled = self.enabled;
+        let mute = div()
+            .id("mic-enabled")
+            .size(px(40.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(rgb(tk::BLACK))
+            .text_color(rgb(tk::WHITE))
+            .child(if enabled { Icon::new(gpui_kit::assets::IconName::Mic).size(px(tk::ICON)) } else { mic_off_icon().size(px(tk::ICON)) })
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if enabled { "Turn the microphone off" } else { "Turn the microphone on" }).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_enabled(!enabled, cx)));
+        let bars = self.history.iter().map(|&l| {
+            let h = 4.0 + 22.0 * l.clamp(0.0, 1.0);
+            div().w(px(3.)).h(px(h)).flex_none().rounded_full().bg(if enabled { tk::alpha(tk::BLACK, 0.85) } else { tk::alpha(tk::BLACK, 0.2) })
+        });
+        let pill = div()
+            .h(px(52.))
+            .w_full()
+            .rounded_full()
+            .bg(rgb(tk::WHITE))
+            .pl(px(6.))
+            .pr(px(tk::S4))
+            .flex()
+            .items_center()
+            .gap(px(tk::S3))
+            .child(mute)
+            .child(div().flex_1().min_w_0().h(px(28.)).overflow_hidden().flex().items_center().justify_end().gap(px(2.)).children(bars))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(tk::T11))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(tk::BLACK))
+                    .child(if enabled { "On" } else { "Off" }),
+            );
+        let _ = muted_fg;
         div()
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).child("Microphone"))
-                    .child(
-                        Switch::new("mic-enabled").cursor_pointer()
-                            .checked(self.enabled)
-                            .small()
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_enabled(*checked, cx))),
-                    ),
-            )
-            .child(
-                self.select.clone(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().flex_none().text_size(px(tk::T12)).text_color(muted_fg).child("Level"))
-                    .child(
-                        div().flex_1().child(
-                            Progress::new("mic-level")
-                                .value(if self.enabled { self.level * 100.0 } else { 0.0 })
-                                .color(rgb(if self.level > 0.95 { tk::error_text() } else { tk::selected() }))
-                                .accessibility_label("Microphone input level"),
-                        ),
-                    ),
-            )
-            .when_some(note, |d, note| d.child(div().text_size(px(tk::T12)).text_color(muted_fg).child(note)))
+            .child(pill)
+            .when(enabled, |d| d.child(self.select.clone()))
+            .when(enabled && self.level > 0.95, |d| d.child(div().text_size(px(tk::T11)).text_color(rgb(tk::warning())).child("Too loud: move back from the microphone.")))
+            .when_some(note, |d, note| d.child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(note)))
     }
+}
+
+/// Lucide `mic-off` (ISC).
+fn mic_off_icon() -> Icon {
+    Icon::default().data(include_bytes!("../assets/icons/editor/mic-off.svg"))
 }
 
 // ---------- level meter ----------
 
 /// Reads peak input levels from a separate ffmpeg process (avfoundation lets several
 /// readers share a mic).
-struct LevelMeter {
+pub(crate) struct LevelMeter {
     child: Child,
     /// Latest peak, 0..=1 (f32 bits).
     peak: Arc<AtomicU32>,
@@ -217,7 +242,7 @@ struct LevelMeter {
 }
 
 impl LevelMeter {
-    fn start(mic: &str) -> Self {
+    pub(crate) fn start(mic: &str) -> Self {
         let peak = Arc::new(AtomicU32::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         // ~20 readings a second at 48 kHz.
@@ -265,7 +290,7 @@ impl LevelMeter {
         Self { child, peak, failed }
     }
 
-    fn peak(&self) -> f32 {
+    pub(crate) fn peak(&self) -> f32 {
         f32::from_bits(self.peak.load(Ordering::Relaxed))
     }
 

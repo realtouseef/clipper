@@ -241,10 +241,10 @@ impl Render for Selector {
                         .px_4()
                         .py_2()
                         .rounded_full()
-                        .bg(tk::alpha(tk::DARK.paper, 0.92))
+                        .bg(tk::alpha(tk::DARK.void, 0.92))
                         .text_size(px(tk::T13))
                         .font_family(tk::font())
-                        .text_color(rgb(tk::DARK.ink))
+                        .text_color(rgb(tk::DARK.text))
                         .child("Drag to select the area to record. Press Esc to cancel."),
                 ),
             );
@@ -261,8 +261,8 @@ impl Render for Selector {
                 .size(px(HANDLE))
                 .rounded(px(3.))
                 .bg(rgb(tk::WHITE))
-                .border_1()
-                .border_color(rgb(tk::DARK.paper))
+                .border_2()
+                .border_color(rgb(tk::DARK.violet))
         });
         // Readout and buttons sit below the selection, or above it near the bottom edge.
         let below = y + h + 56.0 < vh;
@@ -281,10 +281,10 @@ impl Render for Selector {
                     .px_3()
                     .py_1p5()
                     .rounded_full()
-                    .bg(tk::alpha(tk::DARK.paper, 0.92))
-                    .text_size(px(tk::T12))
+                    .bg(tk::alpha(tk::DARK.void, 0.92))
+                    .text_size(px(tk::T11))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(tk::DARK.ink))
+                    .text_color(rgb(tk::DARK.text))
                     .child(label),
             )
             .child(
@@ -293,9 +293,9 @@ impl Render for Selector {
                     .px_3()
                     .py_1p5()
                     .rounded_full()
-                    .bg(tk::alpha(tk::DARK.paper, 0.92))
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::DARK.ink))
+                    .bg(tk::alpha(tk::DARK.void, 0.92))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(tk::DARK.text))
                     .cursor_pointer()
                     .child("Cancel")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -307,10 +307,10 @@ impl Render for Selector {
                     .px_3()
                     .py_1p5()
                     .rounded_full()
-                    .bg(rgb(tk::DARK.ink))
-                    .text_size(px(tk::T12))
+                    .bg(rgb(tk::DARK.text))
+                    .text_size(px(tk::T11))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(tk::DARK.paper))
+                    .text_color(rgb(tk::DARK.void))
                     .cursor_pointer()
                     .child("Confirm")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -329,7 +329,7 @@ impl Render for Selector {
                     .w(px(w + 2.0))
                     .h(px(h + 2.0))
                     .border_2()
-                    .border_color(rgb(tk::DARK.ink))
+                    .border_color(rgb(tk::DARK.violet))
                     .cursor_move(),
             )
             .children(handles)
@@ -346,8 +346,8 @@ impl Render for RegionBorder {
         // The window is the region grown by `BORDER_GAP`; the outline is in that margin, so
         // it stays outside the recorded area.
         div().size_full().p(px(BORDER_GAP - 3.0)).child(
-            // The recording indicator around the region: coral.
-            div().size_full().border_2().border_color(tk::alpha(tk::DARK.coral, 0.9)).rounded(px(4.)),
+            // The recording indicator around the region: rec red.
+            div().size_full().border_2().border_color(tk::alpha(tk::DARK.rec, 0.9)).rounded(px(4.)),
         )
     }
 }

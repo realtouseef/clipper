@@ -14,10 +14,9 @@ use super::{icons, spline, stickers, text};
 use crate::ui;
 use gpui_kit::AnimationExt;
 
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClickEvent, Entity, FocusHandle, FontWeight, Global, KeyDownEvent, MouseButton,
@@ -95,29 +94,6 @@ impl Tool {
             Tool::Redact => "b",
             Tool::Crop => "c",
             Tool::Background => "g",
-        }
-    }
-
-    /// The name under the toolbar icon.
-    pub fn short(self) -> &'static str {
-        match self {
-            Tool::Select => "Select",
-            Tool::Arrow => "Arrow",
-            Tool::Callout => "Callout",
-            Tool::Merge => "Merge",
-            Tool::Line => "Line",
-            Tool::Rect => "Rectangle",
-            Tool::RoundRect => "Rounded",
-            Tool::Ellipse => "Ellipse",
-            Tool::Text => "Text",
-            Tool::Highlight => "Highlight",
-            Tool::Step => "Steps",
-            Tool::Pen => "Pen",
-            Tool::Emoji => "Emoji",
-            Tool::Sticker => "Stickers",
-            Tool::Redact => "Redact",
-            Tool::Crop => "Crop",
-            Tool::Background => "Frame",
         }
     }
 
@@ -630,7 +606,8 @@ struct Open(HashMap<PathBuf, (AnyWindowHandle, gpui_kit::WeakEntity<EditorView>)
 impl Global for Open {}
 
 /// Merges 2–6 pictures into a new board document (`Merge_<time>` in `folder`, with copies
-/// of the pictures next to it) and opens it.
+/// of the pictures next to it) and opens it. (The CLIPPER_MERGE dev option.)
+#[cfg(debug_assertions)]
 pub fn open_merge(paths: &[PathBuf], folder: &std::path::Path, cx: &mut App) -> anyhow::Result<PathBuf> {
     let stamp = crate::recorder::stamp();
     std::fs::create_dir_all(folder)?;
@@ -2791,8 +2768,9 @@ impl EditorView {
 
     /// The editor header, the same structure as the video editor's: back to the Library,
     /// the editable name, undo/redo and zoom; then shortcuts, the panel toggle, the "…" menu,
-    /// Copy, Save and the coral Export.
+    /// Copy, Save as and the white Export. Narrow windows show Copy and Save as as icons.
     fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = f32::from(window.viewport_size().width) < 1280.0;
         let k = self.k(self.display_doc().layout().canvas);
         let pct = (k * window.scale_factor() * 100.0).round();
         let menu_btn = |id: &'static str, icon: Icon, tip: &'static str, which: HeaderMenu, cx: &mut Context<Self>| {
@@ -2812,7 +2790,7 @@ impl EditorView {
             .child(ui::icon_button("back", icons::back_arrow(), "Back to the Library").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.back_to_library(w, cx))))
             .child(
                 div()
-                    .w(px(220.))
+                    .w(px(if compact { 160. } else { 220. }))
                     .flex_none()
                     .child(gpui_kit::component::input::Input::new(&self.name_input).appearance(false).text_size(px(tk::T15)).font_weight(FontWeight::BOLD)),
             )
@@ -2832,9 +2810,23 @@ impl EditorView {
                 cx.notify();
             })))
             .child(menu_btn("more", icons::more(), "More", HeaderMenu::More, cx))
-            .child(ui::secondary_button("copy").icon(icons::copy()).label("Copy").tooltip("Copy the image  ⌘C").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))))
-            .child(ui::secondary_button("save").icon(icons::save()).label("Save").tooltip(SAVE_NOTE).on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(cx))))
-            .child(ui::coral_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+            .child(
+                ui::secondary_button("copy")
+                    .icon(icons::copy())
+                    .when(!compact, |b| b.label("Copy"))
+                    .when(compact, |b| b.w(px(tk::CONTROL_H + 4.0)).px(px(0.)))
+                    .tooltip("Copy the image  ⌘C")
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))),
+            )
+            .child(
+                ui::secondary_button("save")
+                    .icon(icons::save())
+                    .when(!compact, |b| b.label("Save as"))
+                    .when(compact, |b| b.w(px(tk::CONTROL_H + 4.0)).px(px(0.)))
+                    .tooltip(if compact { format!("Save as. {SAVE_NOTE}") } else { SAVE_NOTE.to_string() })
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(cx))),
+            )
+            .child(ui::primary_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                 v.export_open = !v.export_open;
                 v.header_menu = HeaderMenu::None;
                 cx.notify();
@@ -2949,7 +2941,7 @@ impl EditorView {
                 .rounded_full()
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                .when(!on, |d| d.text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::mist())))),
+                .when(!on, |d| d.text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::pressed())))),
         )
         .child(icon.size(px(tk::ICON)))
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
@@ -3008,7 +3000,7 @@ impl EditorView {
                         .rounded_full()
                         .cursor_pointer()
                         .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                        .when(!on, |d| d.hover(|d| d.bg(rgb(tk::mist())))),
+                        .when(!on, |d| d.hover(|d| d.bg(rgb(tk::pressed())))),
                 )
                 .child(icons::more().size(px(tk::ICON)))
                 .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("More tools").build(w, cx))
@@ -3038,7 +3030,7 @@ impl EditorView {
                     .left(px(left))
                     .p(px(PILL_PAD))
                     .rounded_full()
-                    .bg(rgb(tk::paper()))
+                    .bg(rgb(tk::void()))
                     .border_1()
                     .border_color(ui::hairline())
                     .shadow(ui::float_shadow())
@@ -3062,7 +3054,7 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .bg(rgb(tk::paper()))
+                    .bg(rgb(tk::raised()))
                     .border_1()
                     .border_color(ui::hairline())
                     .shadow(ui::float_shadow())
@@ -3105,7 +3097,7 @@ impl EditorView {
                     .py_1()
                     .rounded(px(6.))
                     .bg(rgb(tk::selected()))
-                    .text_size(px(tk::T12))
+                    .text_size(px(tk::T11))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::on_selected()))
                     .child(format!("{} × {}", c.w.round(), c.h.round()))
@@ -3142,9 +3134,9 @@ impl EditorView {
                                 .py(px(2.))
                                 .rounded_full()
                                 .bg(tk::alpha(tk::DARK.warning_bg, 0.9))
-                                .text_size(px(tk::T12))
+                                .text_size(px(tk::T11))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(tk::DARK.warning_text))
+                                .text_color(rgb(tk::DARK.warning))
                                 .child("Low resolution")
                                 .into_any_element(),
                         );
@@ -3178,7 +3170,7 @@ impl EditorView {
                     .h(px(br.y - tl.y + 4.0))
                     .border_1()
                     .when(editing, |d| d.border_dashed())
-                    .border_color(rgb(if o.locked { tk::ink_soft() } else { SELECT }))
+                    .border_color(rgb(if o.locked { tk::text_soft() } else { SELECT }))
                     .into_any_element(),
             );
             if o.locked {
@@ -3189,7 +3181,7 @@ impl EditorView {
                         .top(px(tl.y - 12.0))
                         .p_1()
                         .rounded_full()
-                        .bg(rgb(tk::raised()))
+                        .bg(rgb(tk::card()))
                         .child(icons::lock().xsmall())
                         .into_any_element(),
                 );
@@ -3335,7 +3327,7 @@ impl EditorView {
             })
             .child(ui::field("Scale", Some(format!("{} × {} px", w * k, h * k)), ui::segmented("scale", scales)))
             .child(ui::hint("Redactions are baked in and metadata is removed, so the file is safe to share."))
-            .child(ui::coral_button("export-go").w_full().icon(icons::export()).label("Export").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.export_as(cx))));
+            .child(ui::primary_button("export-go").w_full().icon(icons::export()).label("Export").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.export_as(cx))));
         div()
             .absolute()
             .top(px(tk::HEADER_H - 4.0))
@@ -3483,7 +3475,7 @@ impl Render for EditorView {
             let pill = ui::toast_pill()
                 .when(t.detail.is_some(), |d| d.h_auto().py(px(ui::S2)).rounded(px(tk::R_PANEL)))
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(if t.ok { tk::success() } else { tk::error() })))
-                .child(div().flex().flex_col().child(t.text.clone()).children(t.detail.map(|d| div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(d))))
+                .child(div().flex().flex_col().child(t.text.clone()).children(t.detail.map(|d| div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(d))))
                 .children(reveal.map(|path| ui::ghost_button("reveal").label("Show in folder").on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&path))))
                 .when(t.reveal.is_none(), |d| d.pr(px(ui::S4)));
             div().absolute().top(px(ui::S4)).left_0().right_0().flex().justify_center().child(
@@ -3497,7 +3489,9 @@ impl Render for EditorView {
             .min_w_0()
             .h_full()
             .rounded(px(tk::R_STAGE))
-            .bg(rgb(tk::mist()))
+            .bg(rgb(tk::void()))
+            .border_1()
+            .border_color(ui::hairline())
             .overflow_hidden()
             .child(canvas_el)
             .child(self.tool_pill(stage_w, cx))
@@ -3508,7 +3502,7 @@ impl Render for EditorView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(tk::paper()))
+            .bg(rgb(tk::void()))
             .text_color(rgb(tk::text()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))

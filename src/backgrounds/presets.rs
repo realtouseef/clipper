@@ -3,8 +3,10 @@
 //! (`assets/gradients/legacy.tsv`) that is only read to migrate a favorite that pointed at
 //! one (`legacy`); projects store a background's full stops, so they never needed it.
 
-use super::color::{self, Rgb};
-use super::{AnimStyle, Animated, Gradient, GradientKind, Stop};
+use super::color;
+#[cfg(any(test, debug_assertions))]
+use super::{AnimStyle, Animated, color::Rgb};
+use super::{Gradient, GradientKind, Stop};
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
@@ -32,10 +34,8 @@ pub fn gradients() -> &'static [Preset] {
 /// Preset `i` (see `style::GRADIENTS`).
 pub fn builtin_gradient(i: usize) -> Gradient {
     let g = &crate::style::GRADIENTS[i.min(crate::style::GRADIENTS.len() - 1)];
-    let kind = match g.shape {
-        crate::style::Shape::Linear(a) => GradientKind::Linear { angle: a },
-        crate::style::Shape::Radial(x, y) => GradientKind::Radial { cx: x, cy: y },
-    };
+    let crate::style::Shape::Linear(a) = g.shape;
+    let kind = GradientKind::Linear { angle: a };
     Gradient { kind, stops: g.stops.iter().map(|&(pos, color)| Stop { pos, color }).collect(), grain: 0.0 }
 }
 
@@ -69,22 +69,29 @@ pub fn legacy(id: &str) -> Option<(String, Gradient)> {
 }
 
 /// Any preset id, kept or removed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve(id: &str) -> Option<(String, Gradient)> {
     gradients().iter().find(|p| p.id == id).map(|p| (p.name.clone(), p.gradient.clone())).or_else(|| legacy(id))
 }
 
+#[cfg(any(test, debug_assertions))] // dev launch options and tests only
 #[derive(Clone, Debug)]
 pub struct AnimPreset {
+    // Identify the preset in test messages.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub id: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub name: &'static str,
     pub anim: Animated,
 }
 
+#[cfg(any(test, debug_assertions))] // dev launch options and tests only
 const fn hex(v: u32) -> Rgb {
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
-/// The animated presets (used for defaults and tests; the picker animates any gradient).
+/// The animated presets (dev launch options and tests; the picker animates any gradient).
+#[cfg(any(test, debug_assertions))] // dev launch options and tests only
 pub fn animated() -> &'static [AnimPreset] {
     static ALL: OnceLock<Vec<AnimPreset>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -147,6 +154,10 @@ mod tests {
     #[test]
     fn at_least_12_animated_presets() {
         assert!(animated().len() >= 12);
+        let mut ids: Vec<&str> = animated().iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), animated().len(), "animated preset ids are unique");
         for p in animated() {
             assert!((4.0..=20.0).contains(&p.anim.period) && p.anim.colors.len() >= 2, "{}", p.name);
         }

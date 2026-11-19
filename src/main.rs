@@ -22,6 +22,7 @@ mod formats;
 mod frames;
 mod home;
 mod hotkeys;
+mod island;
 mod knob;
 mod layout;
 mod layout_panel;
@@ -35,6 +36,9 @@ mod screenshot;
 mod selector;
 mod shots_panel;
 mod style;
+mod studio;
+mod teleprompter;
+mod teleprompter_panel;
 mod theme;
 mod timeline;
 mod ui;
@@ -81,6 +85,9 @@ const GAP: f32 = tk::S4;
 const HEADER_H: f32 = tk::HEADER_H;
 const PANEL_W: f32 = tk::PANEL_W;
 const R_MID: f32 = tk::R_CONTROL;
+
+/// The app's name, as people see it (folders and bundle ids keep "Clipper").
+pub const APP_NAME: &str = "Clippy";
 
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -304,6 +311,24 @@ struct Clipper {
     system_shots: Option<screenshot::watch::Watcher>,
     system_poll: Instant,
     shot_hotkey: Option<hotkeys::Registration>,
+    /// Teleprompter scripts and settings, and what's on disk (saved when they differ).
+    prompter: teleprompter::Store,
+    prompter_saved: teleprompter::Store,
+    /// Bumped when the active script's text changes (the island re-lays it out).
+    prompter_rev: u64,
+    /// The recording island (while recording, or the settings preview) and the preview's
+    /// hotkeys.
+    island: Option<(AnyWindowHandle, gpui_kit::Entity<island::view::Island>)>,
+    preview_keys: Option<hotkeys::Registration>,
+    /// The script editor and name field in Settings, and a script to load into them on the
+    /// next render (setting a value needs the window).
+    script_input: gpui_kit::Entity<gpui_kit::component::input::TextareaState>,
+    script_name: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    script_sync: bool,
+    /// The recording screen's "More settings" card is open.
+    studio_more: bool,
+    /// The Captions card's sample, drawn with the caption renderer: (style key, image, size).
+    cap_sample: Option<(String, Arc<gpui_kit::RenderImage>, f32, f32)>,
 
     _ticker: Task<()>,
     _job: Option<Task<()>>,
@@ -428,6 +453,28 @@ impl Clipper {
             cx.new(|cx| home::Library::new(weak, e, p, k, window, cx))
         };
         let name_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+        let prompter = teleprompter::Store::load();
+        let script_input = cx.new(|cx| {
+            gpui_kit::component::input::TextareaState::new(window, cx)
+                .auto_grow(6, 14)
+                .placeholder("Paste or import a script to use the teleprompter.")
+        });
+        subs.push(cx.subscribe(&script_input, |this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
+            if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                this.set_script_text(text, cx);
+            }
+        }));
+        let script_name = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Script name"));
+        subs.push(cx.subscribe(&script_name, |this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
+            if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                let name = input.read(cx).value().to_string();
+                if let Some(sc) = this.prompter.active_mut() {
+                    sc.name = name;
+                    cx.notify();
+                }
+            }
+        }));
         subs.push(cx.subscribe(&name_input, |this, _, ev: &gpui_kit::component::input::InputEvent, cx| {
             if matches!(ev, gpui_kit::component::input::InputEvent::PressEnter { .. } | gpui_kit::component::input::InputEvent::Blur) {
                 this.rename_project(cx);
@@ -491,7 +538,7 @@ impl Clipper {
                 1,
                 1,
                 {
-                    let m = tk::mist();
+                    let m = tk::surface();
                     image::Rgba([(m >> 16) as u8, (m >> 8) as u8, m as u8, 0xff])
                 },
             )),
@@ -534,6 +581,16 @@ impl Clipper {
             system_shots: None,
             system_poll: Instant::now(),
             shot_hotkey: None,
+            prompter_saved: prompter.clone(),
+            prompter,
+            prompter_rev: 0,
+            island: None,
+            preview_keys: None,
+            script_input,
+            script_name,
+            script_sync: true,
+            studio_more: false,
+            cap_sample: None,
             _ticker: ticker,
             _job: None,
             _subs: subs,
@@ -609,14 +666,25 @@ impl Clipper {
         if pressed.contains(&hotkeys::Action::Screenshot) {
             self.take_screenshot(false, cx);
         }
+        for &action in &pressed {
+            self.island_hotkey(action, cx);
+        }
+        if self.prompter != self.prompter_saved {
+            self.prompter.save();
+            self.prompter_saved = self.prompter.clone();
+        }
         match self.stage {
             Stage::Starting | Stage::Recording => {
                 for action in pressed {
                     match action {
                         hotkeys::Action::PauseResume => self.toggle_pause(cx),
                         hotkeys::Action::Stop => self.stop_recording(cx),
-                        hotkeys::Action::Screenshot => {}
+                        _ => {}
                     }
+                }
+                // Capture is live: the countdown's "go".
+                if self.recorder.as_ref().is_some_and(|r| !r.is_warming_up()) {
+                    self.island_send(island::machine::Event::Go, cx);
                 }
                 if let Some(Err(e)) = self.recorder.as_mut().map(|r| r.poll()) {
                     self.recorder = None;
@@ -793,6 +861,11 @@ impl Clipper {
         }
         self.hotkeys = Some(registration);
 
+        // The island counts down, then shows the script (or the pill) while recording.
+        self.close_island_now(cx);
+        let countdown = self.prompter.settings.countdown;
+        let (island_display, script, scroll) =
+            (self.source().display_id(), self.prompter.active_text().is_some(), self.prompter.settings.start_with_recording);
         let (main, this) = (self.main_window, cx.entity());
         let webcam_bar = self.webcam.enabled;
         let border = match self.source() {
@@ -808,6 +881,9 @@ impl Clipper {
             }
             let bar = control_bar::open(this.clone(), webcam_bar, cx);
             this.update(cx, |c, _| c.bar = bar);
+            let first = island::machine::Event::Start { secs: countdown };
+            let isl = island::view::open(this.clone(), island::view::Mode::Recording, island_display, first, script, scroll, cx);
+            this.update(cx, |c, _| c.island = isl);
         });
 
         let muted = self.muted;
@@ -817,8 +893,10 @@ impl Clipper {
         let cam_settings = self.webcam.clone();
         let source = self.source();
         self._job = Some(cx.spawn(async move |this, cx| {
-            // Let the minimize animation finish so it isn't recorded.
-            cx.background_executor().timer(Duration::from_millis(450)).await;
+            // Let the minimize animation finish so it isn't recorded, and the countdown run
+            // (capture takes a moment to spin up, so it starts just before "go").
+            let wait = (countdown as u64 * 1000).saturating_sub(300).max(450);
+            cx.background_executor().timer(Duration::from_millis(wait)).await;
             let result = cx.background_executor()
                 .spawn(async move {
                     let cam = cam_settings
@@ -867,6 +945,8 @@ impl Clipper {
     /// Closes the control bar, drops the hotkeys and brings the main window back.
     fn end_session(&mut self, cx: &mut Context<Self>) {
         self.hotkeys = None;
+        // Leaves at once unless `stop_recording` already set it to show "Saved".
+        self.island_end(false, cx);
         let (bar, main, border) = (self.bar.take(), self.main_window, self.region_border.take());
         let bubble = self.bubble.take();
         cx.defer(move |cx| {
@@ -903,9 +983,12 @@ impl Clipper {
                 self.recorder = None;
                 self.end_session(cx);
                 self.stage = Stage::Error(e.to_string());
+            } else {
+                self.island_send(island::machine::Event::Resume, cx);
             }
         } else {
             rec.pause();
+            self.island_send(island::machine::Event::Pause, cx);
         }
         cx.notify();
     }
@@ -950,6 +1033,8 @@ impl Clipper {
         if !matches!(self.stage, Stage::Starting | Stage::Recording) {
             return;
         }
+        // "Saved" (or, cancelled during the countdown, just gone).
+        self.island_end(true, cx);
         self.end_session(cx);
         let Some(recorder) = self.recorder.take() else {
             // Still starting: cancel.
@@ -1236,7 +1321,9 @@ impl Clipper {
             .min_w_0()
             .h_full()
             .rounded(px(R_CARD))
-            .bg(rgb(tk::mist()))
+            .bg(rgb(tk::void()))
+            .border_1()
+            .border_color(ui::hairline())
             .flex()
             .flex_col()
             .items_center()
@@ -1497,7 +1584,7 @@ impl Clipper {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .text_size(px(tk::T12))
+                    .text_size(px(tk::T11))
                     .text_color(rgb(tk::ON_VIDEO))
                     .when(spin, |d| d.child(Spinner::new().color(c(tk::ON_VIDEO))))
                     // The mascot greets you before the first recording.
@@ -1526,8 +1613,33 @@ impl Clipper {
                 })
                 .collect(),
         );
-        let body = match self.panel {
+        let body = self.panel_body(self.panel, false, cx);
+        // A stack of floating cards: the tab row, then the tab's sections.
+        div()
+            .w(px(PANEL_W))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(tk::S3))
+            .child(ui::card().flex_none().rounded_full().p(px(tk::S1 + 2.0)).child(tabs))
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(div().flex().flex_col().pb(px(tk::S6)).child(body)),
+            )
+    }
+
+    /// One settings tab's contents (the editor panel and the recording screen's cards).
+    /// `studio`: on the recording screen, whose Microphone card already shows the audio
+    /// settings (one view can't be drawn twice).
+    fn panel_body(&self, panel: Panel, studio: bool, cx: &mut Context<Self>) -> Div {
+        match panel {
             Panel::Layout => self.layout_panel(cx),
+            Panel::Scene if studio => ui::card().p(px(tk::S4)).child(self.frame_section(cx).child(self.knob(knob::Knob::ScreenZoom, "Screen zoom", cx))),
             Panel::Scene => div().flex().flex_col().gap(px(tk::S4)).child(section("Background", self.background_section(cx))).child(section("Frame", self.frame_section(cx))),
             Panel::Zoom => div()
                 .flex()
@@ -1542,8 +1654,8 @@ impl Clipper {
                 .flex_col()
                 .gap(px(tk::S4))
                 .child(section("Display", self.source_section(cx)))
-                .child(section("Appearance", self.appearance_picker(cx)))
-                .child(section("Audio", div().child(self.mic.clone())))
+                .when(!studio, |d| d.child(section("Audio", div().child(self.mic.clone()))))
+                .child(section("Teleprompter", self.teleprompter_section(cx)))
                 .child(section("Export", self.output_section(cx)))
                 .child(self.screenshot_panel(cx))
                 .child(section(
@@ -1555,25 +1667,7 @@ impl Clipper {
                         .child(ui::shortcut("Pause or resume", self.hotkey_config.pause.label()))
                         .child(ui::shortcut("Stop", self.hotkey_config.stop.label())),
                 )),
-        };
-        div()
-            .w(px(PANEL_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .rounded(px(tk::R_PANEL))
-            .overflow_hidden()
-            .bg(rgb(tk::mist()))
-            .child(div().flex_none().px(px(tk::S3)).pt(px(tk::S3)).pb(px(tk::S1)).child(tabs))
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(div().flex().flex_col().px(px(tk::S4)).pt(px(tk::S2)).pb(px(tk::S6)).child(body)),
-            )
+        }
     }
 
     fn source_section(&self, cx: &mut Context<Self>) -> Div {
@@ -1596,7 +1690,7 @@ impl Clipper {
                         .justify_between()
                         .text_size(px(tk::T13))
                         .child(name.clone())
-                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(dims.clone())),
+                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(dims.clone())),
                 )
         });
         div()
@@ -1671,9 +1765,9 @@ impl Clipper {
                 .p(px(2.))
                 .rounded(px(9.))
                 .border_2()
-                .border_color(rgb(if selected { tk::selected() } else { tk::mist() }))
+                .border_color(rgb(if selected { tk::selected() } else { tk::surface() }))
                 .cursor_pointer()
-                .child(div().size_full().rounded_full().border_1().border_color(rgb(tk::stone())).bg(rgb(v)))
+                .child(div().size_full().rounded_full().border_1().border_color(rgb(tk::line())).bg(rgb(v)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.style.click.color = hex_color(v);
                     cx.notify();
@@ -1735,9 +1829,9 @@ impl Clipper {
                     .flex()
                     .justify_between()
                     .gap_2()
-                    .text_size(px(tk::T12))
+                    .text_size(px(tk::T11))
                     .child(div().truncate().child(display_path(&self.out_dir)))
-                    .child(div().text_color(rgb(tk::ink_soft())).child("Change")),
+                    .child(div().text_color(rgb(tk::text_soft())).child("Change")),
             );
         div()
             .flex()
@@ -1794,7 +1888,7 @@ impl Clipper {
             .when(!matches!(self.stage, Stage::Starting | Stage::Recording), |d| {
                 d.child(ui::icon_button("back", icons::back_arrow(), "Back to the Library").disabled(!can_back).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back_to_library(cx))))
             })
-            .child(div().flex().flex_col().min_w_0().child(title).child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).truncate().child(meta)))
+            .child(div().flex().flex_col().min_w_0().child(title).child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(meta)))
             .when(reviewing, |d| {
                 d.child(ui::vdivider(20.).mx_1())
                     .child(ui::icon_button("h-undo", icons::undo(), "Undo  ⌘Z").disabled(!self.edit_history.can_undo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1919,29 +2013,9 @@ impl Clipper {
     }
 
     /// Auto / Light / Dark, in the Output tab.
-    fn appearance_picker(&self, cx: &mut Context<Self>) -> Div {
-        let now = theme::preference();
-        let items = theme::Appearance::ALL
-            .into_iter()
-            .map(|a| {
-                let on: ui::OnClick = Box::new(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    theme::set_preference(a, cx);
-                    cx.notify();
-                }));
-                (gpui_kit::SharedString::from(a.label()), a == now, on)
-            })
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(ui::segmented("appearance", items))
-            .child(note("Auto follows your Mac's light or dark setting."))
-    }
-
     /// What Record captures: the whole display or a region, right next to Record. In
     /// Region mode the region's size is shown; click it to pick a new one.
-    fn source_picker(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn source_picker(&self, cx: &mut Context<Self>) -> Div {
         let seg = |id: &'static str, icon: gpui_kit::component::Icon, label: &'static str, on: bool| {
             div()
                 .id(id)
@@ -1954,9 +2028,9 @@ impl Clipper {
                 .cursor_pointer()
                 .text_size(px(tk::T13))
                 .font_weight(FontWeight::MEDIUM)
-                .when(on, |d| d.bg(rgb(tk::text())).text_color(rgb(tk::paper())))
-                .when(!on, |d| d.text_color(rgb(tk::ink_soft())).hover(|d| d.bg(rgb(tk::hover())).text_color(rgb(tk::text()))))
-                .child(icon.size(px(15.)))
+                .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
+                .when(!on, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text()))))
+                .child(icon.size(px(tk::ICON_SM)))
                 .child(label)
         };
         let region_chip = self.region.filter(|_| self.use_region).map(|r| {
@@ -1968,15 +2042,15 @@ impl Clipper {
                 .items_center()
                 .gap_1p5()
                 .rounded_full()
-                .bg(rgb(tk::raised()))
+                .bg(rgb(tk::card()))
                 .border_1()
                 .border_color(ui::hairline())
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(tk::hover())))
-                .text_size(px(tk::T12))
+                .hover(|d| d.bg(rgb(tk::raised())))
+                .text_size(px(tk::T11))
                 .text_color(rgb(tk::text()))
                 .child(format!("{} × {}", r.w, r.h))
-                .child(editor::icons::edit().size(px(13.)).text_color(rgb(tk::ink_soft())))
+                .child(editor::icons::edit().size(px(tk::ICON_SM)).text_color(rgb(tk::text_soft())))
                 .tooltip(tip("Select a new region"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_selector(cx)))
         });
@@ -1989,7 +2063,7 @@ impl Clipper {
                     .flex()
                     .p(px(3.))
                     .rounded_full()
-                    .bg(rgb(tk::raised()))
+                    .bg(rgb(tk::card()))
                     .border_1()
                     .border_color(ui::hairline())
                     .child(seg("src-display", editor::icons::monitor(), "Full screen", !self.use_region).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -2016,7 +2090,7 @@ impl Clipper {
         let row = div().flex().items_center().gap(px(tk::S2));
         match &self.stage {
             Stage::Idle => row.child(self.source_picker(cx)).child(
-                ui::coral_button("record")
+                ui::primary_button("record")
                     .icon(icons::record())
                     .label("Record")
                     .tooltip("Record the screen")
@@ -2035,11 +2109,11 @@ impl Clipper {
                         .h(px(36.))
                         .px(px(tk::S3))
                         .rounded_full()
-                        .bg(rgb(tk::mist()))
+                        .bg(rgb(tk::surface()))
                         .text_size(px(tk::T13))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .when(starting, |d| d.child(Spinner::new().color(c(tk::ink_soft()))))
-                        .when(!starting, |d| d.child(dot(if paused { tk::ink_soft() } else { tk::coral() }, 10.)))
+                        .when(starting, |d| d.child(Spinner::new().color(c(tk::text_soft()))))
+                        .when(!starting, |d| d.child(dot(if paused { tk::text_soft() } else { tk::rec() }, 10.)))
                         .child(if starting { "Starting..." } else if paused { "Paused" } else { "Recording" })
                         .child(ui::timecode(format!("{}:{:02}", secs / 60, secs % 60))),
                 )
@@ -2047,8 +2121,8 @@ impl Clipper {
             }
             Stage::Processing => row
                 .text_size(px(tk::T13))
-                .text_color(rgb(tk::ink_soft()))
-                .child(Spinner::new().color(c(tk::ink_soft())))
+                .text_color(rgb(tk::text_soft()))
+                .child(Spinner::new().color(c(tk::text_soft())))
                 .child("Preparing the preview..."),
             Stage::Review => {
                 // After an export: where it went. The editor stays open for changes.
@@ -2060,15 +2134,15 @@ impl Clipper {
                         .items_center()
                         .gap(px(tk::S1 + 2.0))
                         .max_w(px(240.))
-                        .text_size(px(tk::T12))
-                        .text_color(rgb(tk::ink_soft()))
+                        .text_size(px(tk::T11))
+                        .text_color(rgb(tk::text_soft()))
                         .cursor_pointer()
-                        .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::CircleCheck).size_3p5().text_color(rgb(tk::success())))
+                        .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::CircleCheck).size(px(tk::ICON_SM)).text_color(rgb(tk::success())))
                         .child(div().truncate().child(format!("Exported {name}")))
                         .tooltip(tip("Show in folder"))
                         .on_click(move |_, _, cx| cx.reveal_path(&out))
                 });
-                row.children(saved).child(ui::coral_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_export(cx))))
+                row.children(saved).child(ui::primary_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_export(cx))))
             }
             Stage::Exporting => {
                 let p = self.export.run.as_ref().map_or(0.0, |r| r.job.progress.render.load(Ordering::Relaxed) as f32 / 10.0);
@@ -2090,6 +2164,9 @@ impl Render for Clipper {
         if let Some(n) = self.name_sync.take() {
             self.name_input.update(cx, |s, cx| s.set_value(n, window, cx));
         }
+        if std::mem::take(&mut self.script_sync) {
+            self.sync_script_inputs(window, cx);
+        }
         // Keep keyboard shortcuts working when nothing else has focus.
         if window.focused(cx).is_none() {
             if library {
@@ -2099,7 +2176,7 @@ impl Render for Clipper {
                 self.focus.focus(window, cx);
             }
         }
-        let root = div().size_full().relative().flex().flex_col().bg(rgb(tk::paper())).text_color(rgb(tk::text())).font_family(theme::font());
+        let root = div().size_full().relative().flex().flex_col().bg(rgb(tk::void())).text_color(rgb(tk::text())).font_family(theme::font());
         if library {
             return root.child(self.library.clone());
         }
@@ -2108,12 +2185,18 @@ impl Render for Clipper {
             _ => None,
         };
         let _ = cx.theme();
-        root.track_focus(&self.focus)
+        let root = root
+            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(Self::on_drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_drag_end))
-            .child(self.header(cx))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_drag_end));
+        // Before the first take: the hero recording screen (no timeline yet).
+        if matches!(self.stage, Stage::Idle) {
+            return root.child(self.studio(window, cx)).children(self.header_overlays(cx));
+        }
+        let has_take = self.recording.is_some();
+        root.child(self.header(cx))
             .child(
                 div()
                     .relative()
@@ -2137,13 +2220,14 @@ impl Render for Clipper {
                                         .flex()
                                         .flex_col()
                                         .gap(px(tk::S1))
-                                        .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::error_text())).child("The recording couldn't finish"))
+                                        .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::error())).child("The recording couldn't finish"))
                                         .child(note(&msg)),
                                 ),
                         )
                     }),
             )
-            .child(div().p(px(GAP)).child(self.timeline_pane(window, cx)))
+            .when(has_take, |d| d.child(div().p(px(GAP)).child(self.timeline_pane(window, cx))))
+            .when(!has_take, |d| d.child(div().h(px(GAP))))
             .children(self.export_dialog(cx))
             .children(self.header_overlays(cx))
     }
@@ -2196,6 +2280,109 @@ fn display_path(p: &Path) -> String {
 
 fn button(id: &'static str, label: &'static str, _: &App) -> Button {
     Button::new(id).cursor_pointer().secondary().rounded(px(R_MID)).label(label)
+}
+
+/// Dev (`--features snapshot`): `CLIPPER_SNAPSHOT=out.png` renders every window offscreen
+/// after `CLIPPER_SNAPSHOT_DELAY` ms (default 3000) and quits: the main window to `out.png`,
+/// others to `out-1.png`, `out-2.png`, ... No Screen Recording permission involved.
+#[cfg(feature = "snapshot")]
+fn snapshot(main: AnyWindowHandle, cx: &mut App) {
+    let Some(out) = std::env::var_os("CLIPPER_SNAPSHOT").map(PathBuf::from) else { return };
+    let delay = std::env::var("CLIPPER_SNAPSHOT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(3000u64);
+    cx.spawn(async move |cx| {
+        // A covered window gets no frames, so draw them here (animations play out).
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(delay) {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let _ = cx.update(|cx| {
+                for w in cx.windows() {
+                    let _ = w.update(cx, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                }
+            });
+        }
+        // CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;x,y,dy...]: wheel scrolls (points) into the main
+        // window before the capture, to check scroll areas.
+        if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_SCROLL") {
+            for one in spec.split(';') {
+                let v: Vec<f32> = one.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                if v.len() != 3 {
+                    continue;
+                }
+                for _ in 0..20 {
+                    let _ = cx.update(|cx| {
+                        let _ = main.update(cx, |_, window, cx| {
+                            let ev = gpui::ScrollEvent {
+                                position: point(px(v[0]), px(v[1])),
+                                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(v[2] / 20.0))),
+                                ..Default::default()
+                            };
+                            window.dispatch_event(gpui::PlatformInput::Scroll(ev), cx);
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    });
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+            }
+        }
+        // CLIPPER_SNAPSHOT_CLICK=x,y[;x,y...]: left clicks (points) in the main window.
+        if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_CLICK") {
+            for one in spec.split(';') {
+                let v: Vec<f32> = one.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                if v.len() != 2 {
+                    continue;
+                }
+                let at = point(px(v[0]), px(v[1]));
+                let _ = cx.update(|cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, ..Default::default() }), cx);
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }),
+                            cx,
+                        );
+                    });
+                });
+                for _ in 0..30 {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    let _ = cx.update(|cx| {
+                        for w in cx.windows() {
+                            let _ = w.update(cx, |_, window, cx| {
+                                window.refresh();
+                                window.draw(cx).clear(cx);
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        let _ = cx.update(|cx| {
+            let mut others = 0;
+            for w in cx.windows() {
+                let path = if w == main {
+                    out.clone()
+                } else {
+                    others += 1;
+                    out.with_file_name(format!("{}-{others}.png", out.file_stem().unwrap_or_default().to_string_lossy()))
+                };
+                match w.update(cx, |_, window, _| window.render_to_image()) {
+                    Ok(Ok(img)) => {
+                        let _ = img.save(&path);
+                        eprintln!("snapshot: {}", path.display());
+                    }
+                    other => eprintln!("snapshot failed for {}: {:?}", path.display(), other.err()),
+                }
+            }
+            cx.quit();
+        });
+    })
+    .detach();
 }
 
 /// Dev only: `CLIPPER_DEMO=1 cargo run` drives a scripted session (record, pause, mute +
@@ -2277,7 +2464,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Clipper".into()),
+                    title: Some(APP_NAME.into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(18.), px(19.))),
                 }),
@@ -2295,6 +2482,8 @@ fn main() {
         .expect("failed to open window");
         mascot::set_dock_icon(cx);
         let _ = main.1.update(cx, |c, cx| c.init_screenshots(cx));
+        #[cfg(feature = "snapshot")]
+        snapshot(main.0, cx);
         // Quit with the main window (not when the control bar closes).
         #[cfg(debug_assertions)]
         if std::env::var_os("CLIPPER_DEMO").is_some() {
@@ -2338,6 +2527,42 @@ fn main() {
                 }
                 if std::env::var_os("CLIPPER_CAPTIONS").is_some() {
                     c.cap.enabled = true;
+                }
+                // CLIPPER_ISLAND=preview|cycle: the teleprompter preview at launch (with a sample
+                // script when there's none; pair with CLIPPER_PROMPTER_FILE). `cycle` keeps
+                // morphing through the states, for the capture and frame-drop tests.
+                if let Ok(mode) = std::env::var("CLIPPER_ISLAND") {
+                    if c.prompter.active_text().is_none() {
+                        c.prompter.add("Sample", teleprompter::SAMPLE);
+                        c.prompter_rev += 1;
+                        c.script_sync = true;
+                    }
+                    c.toggle_preview(cx);
+                    // `end`: shows the script, then "Saved" and leaves (as when a recording stops).
+                    if mode == "end" {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(1500)).await;
+                            let _ = this.update(cx, |c, cx| {
+                                if let Some((_, e)) = &c.island {
+                                    e.update(cx, |i, cx| i.send(island::machine::Event::Stop, true, cx));
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    if mode == "cycle" {
+                        cx.spawn(async move |this, cx| {
+                            use island::machine::Event::*;
+                            let steps = [(Toggle, 1400), (Toggle, 1600), (Start { secs: 3 }, 3200), (Go, 1800), (Toggle, 1200), (Toggle, 1600)];
+                            for (event, ms) in steps.into_iter().cycle() {
+                                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                                if this.update(cx, |c, cx| c.island_send(event, cx)).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
                 }
                 // CLIPPER_OPEN=<session dir>: opens a saved recording in the editor (its raw,
                 // cursor track, webcam and captions).

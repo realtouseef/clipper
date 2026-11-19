@@ -44,7 +44,7 @@ impl Clipper {
 
     /// Two format cards (9:16 and 16:9) with the platforms they suit and the exact output
     /// size at the bottom, then the resolution.
-    fn format_section(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn format_section(&self, cx: &mut Context<Self>) -> Div {
         let res = self.layout.res;
         let cards = Ratio::ALL.map(|ratio| {
             let selected = self.layout.ratio == ratio;
@@ -59,12 +59,11 @@ impl Clipper {
                 .flex_col()
                 .gap_2()
                 .p_3()
-                .rounded(px(16.))
-                .bg(rgb(tk::raised()))
-                .border_2()
-                .border_color(rgb(if selected { tk::text() } else { tk::raised() }))
+                .rounded(px(tk::R_CONTROL))
+                .border_1()
+                .when(selected, |d| d.bg(tk::violet_wash()).border_color(rgb(tk::violet())))
+                .when(!selected, |d| d.bg(rgb(tk::card())).border_color(rgb(tk::line())).hover(|s| s.bg(rgb(tk::raised()))))
                 .cursor_pointer()
-                .when(!selected, |d| d.hover(|s| s.bg(rgb(tk::hover()))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_layout(|l| l.set_ratio(ratio), cx)))
                 .child(
                     div()
@@ -78,27 +77,19 @@ impl Clipper {
                                 .h(px(fh))
                                 .rounded(px(4.))
                                 .border_2()
-                                .border_color(rgb(if selected { tk::selected() } else { tk::ink_soft() })),
+                                .border_color(rgb(if selected { tk::selected() } else { tk::text_soft() })),
                         )
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child(ratio.title()))
-                                .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(ratio.label())),
+                                .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(ratio.label())),
                         ),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .whitespace_normal()
-                        .text_size(px(tk::T12))
-                        .text_color(rgb(tk::ink_soft()))
-                        .line_height(px(16.))
-                        .child(format!("For {}", ratio.platforms())),
-                )
-                .child(div().mt_auto().pt_1().border_t_1().border_color(rgb(tk::stone())).text_size(px(tk::T12)).font_weight(FontWeight::BOLD).text_color(
-                    rgb(if selected { tk::selected() } else { tk::text() }),
+                .tooltip(tip_owned(format!("For {}", ratio.platforms())))
+                .child(div().mt_auto().pt_1().border_t_1().border_color(rgb(tk::line())).text_size(px(tk::T11)).font_weight(FontWeight::BOLD).text_color(
+                    rgb(if selected { tk::violet_soft() } else { tk::text() }),
                 ).child(format!("{w} × {h}")))
         });
         let resolution = crate::ui::segmented(
@@ -115,11 +106,11 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().flex().flex_col().gap_2().children(cards))
+            .child(div().grid().grid_cols(2).gap_2().children(cards))
             .child(resolution)
     }
 
-    fn webcam_section(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn webcam_section(&self, cx: &mut Context<Self>) -> Div {
         let idle = matches!(self.stage, Stage::Idle);
         let on = self.webcam.enabled;
         let toggle = Switch::new("webcam-on").cursor_pointer()
@@ -145,23 +136,23 @@ impl Clipper {
                 this.load_cam_frames(cx);
                 cx.notify();
             }));
+        // A tiny round live preview next to the device picker.
         let preview = div()
-            .w_full()
-            .h(px(150.))
-            .rounded(px(16.))
-            .bg(rgb(tk::mist()))
+            .size(px(56.))
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(tk::surface()))
             .border_1()
-            .border_color(rgb(tk::stone()))
+            .border_color(rgb(tk::line()))
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(tk::T12))
-            .text_color(rgb(tk::ink_soft()))
+            .text_size(px(tk::T11))
+            .text_color(rgb(tk::text_soft()))
             .map(|d| match &self.live_frame {
-                Some(frame) => d.child(img(frame.frame.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(16.))),
-                None if self.live.failed() => d.child("Camera unavailable"),
-                None => d.child("Starting the camera..."),
+                Some(frame) => d.child(img(frame.frame.clone()).size_full().object_fit(ObjectFit::Cover).rounded_full()),
+                None => d.child(crate::editor::icons::camera().size(px(tk::ICON)).text_color(rgb(tk::text_soft()))),
             });
         let devices_note = if self.cam_devices.is_empty() { Some("No camera found.") } else { None };
         div()
@@ -177,9 +168,9 @@ impl Clipper {
                     .child(toggle),
             )
             .when(on, |d| {
-                d.child(self.cam_select.clone())
-                .child(mirror)
-                .when(idle, |d| d.child(preview))
+                d.child(div().flex().items_center().gap_3().when(idle, |d| d.child(preview)).child(div().flex_1().min_w_0().child(self.cam_select.clone())))
+                    .child(mirror)
+                    .when(idle && self.live.failed() && self.live_frame.is_none(), |d| d.child(note("Camera unavailable")))
             })
             .when_some(devices_note.filter(|_| on), |d, n| d.child(note(n)))
             .when_some(self.cam_notice.clone(), |d, n| d.child(note(&n)))
@@ -189,7 +180,7 @@ impl Clipper {
     }
 
     /// Thumbnail tiles of every placement valid for the current ratio.
-    fn placement_section(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn placement_section(&self, cx: &mut Context<Self>) -> Div {
         let ratio = self.layout.ratio;
         let current = self.layout.placement.for_ratio(ratio);
         let (tw, th) = if ratio == Ratio::Portrait { (30.0, 54.0) } else { (54.0, 30.0) };
@@ -202,11 +193,11 @@ impl Clipper {
                 .items_center()
                 .justify_center()
                 .rounded(px(12.))
-                .bg(rgb(tk::raised()))
+                .bg(rgb(tk::card()))
                 .border_2()
-                .border_color(rgb(if selected { tk::text() } else { tk::raised() }))
+                .border_color(rgb(if selected { tk::violet() } else { tk::card() }))
                 .cursor_pointer()
-                .when(!selected, |d| d.hover(|s| s.bg(rgb(tk::hover()))))
+                .when(!selected, |d| d.hover(|s| s.bg(rgb(tk::raised()))))
                 .tooltip(tip_owned(p.label()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     // A placement tile puts the webcam back in that corner.
@@ -234,7 +225,7 @@ impl Clipper {
     }
 
     /// Size, margin and border for a floating webcam; split share and swap for a split.
-    fn placement_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn placement_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
         match self.layout.placement.for_ratio(self.layout.ratio) {
             Placement::None => None,
             Placement::Float(..) => {
@@ -246,7 +237,7 @@ impl Clipper {
                         .p(px(2.))
                         .rounded(px(9.))
                         .border_2()
-                        .border_color(rgb(if selected { tk::text() } else { tk::mist() }))
+                        .border_color(rgb(if selected { tk::violet() } else { tk::surface() }))
                         .cursor_pointer()
                         .child(div().size_full().rounded(px(6.)).border_1().border_color(rgb(tk::pressed())).bg(rgb(v)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -296,9 +287,9 @@ impl Clipper {
 
 /// A mini canvas showing where the webcam goes.
 fn thumb(p: Placement, w: f32, h: f32, selected: bool, split: f32) -> Div {
-    let accent = rgb(if selected { tk::selected() } else { tk::ink_soft() });
+    let accent = rgb(if selected { tk::selected() } else { tk::text_soft() });
     let screen = rgb(tk::pressed());
-    let canvas = div().relative().w(px(w)).h(px(h)).rounded(px(5.)).bg(rgb(tk::mist())).border_1().border_color(rgb(tk::stone()));
+    let canvas = div().relative().w(px(w)).h(px(h)).rounded(px(5.)).bg(rgb(tk::surface())).border_1().border_color(rgb(tk::line()));
     let pad = 3.0;
     match p {
         Placement::None => canvas.child(

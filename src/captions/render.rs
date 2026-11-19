@@ -90,7 +90,7 @@ impl Default for CaptionStyle {
             position: Position::Bottom,
             area: Area::Canvas,
             highlight: true,
-            highlight_color: [0xa4, 0xf4, 0x7c],
+            highlight_color: [0xfa, 0xcc, 0x15],
             uppercase: false,
         }
     }
@@ -619,12 +619,13 @@ mod tests {
         let style = CaptionStyle { outline: 0.0, ..CaptionStyle::default() };
         let c = caption("one two");
         let p = render(&c, Some(0), &style, &frame, 1.0).unwrap();
-        // Left word green (highlighted), right word white.
+        // Left word in the highlight color, right word white.
         let (w, h) = p.image.dimensions();
         let count = |x0: u32, x1: u32, pred: &dyn Fn(&Rgba<u8>) -> bool| {
             (x0..x1).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|&(x, y)| pred(p.image.get_pixel(x, y))).count()
         };
-        let green = |q: &Rgba<u8>| q[3] > 200 && q[1] > 200 && q[0] < 200;
+        let hl = style.highlight_color;
+        let green = |q: &Rgba<u8>| q[3] > 200 && (0..3).all(|i| (q[i] as i32 - hl[i] as i32).abs() < 40) && q[2] < 200;
         let white = |q: &Rgba<u8>| q[3] > 200 && q[0] > 230 && q[1] > 230 && q[2] > 230;
         assert!(count(0, w / 2, &green) > 50 && count(0, w / 2, &white) < 10);
         assert!(count(w / 2, w, &white) > 50 && count(w / 2, w, &green) < 10);

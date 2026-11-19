@@ -267,7 +267,8 @@ impl Clipper {
                 }
                 cx.notify();
             }));
-        let head = div()
+        let head = crate::ui::card()
+            .p(px(tk::S4))
             .flex()
             .flex_col()
             .gap_2()
@@ -290,7 +291,7 @@ impl Clipper {
             body = body.child(section("Model", self.model_section(cx)));
         }
         body.when_some(self.cap_error.clone(), |d, e| {
-            d.child(div().p_3().rounded(px(12.)).bg(rgb(tk::raised())).text_size(px(tk::T12)).text_color(rgb(tk::error_text())).child(e))
+            d.child(div().p_3().rounded(px(12.)).bg(rgb(tk::card())).text_size(px(tk::T11)).text_color(rgb(tk::error())).child(e))
         })
     }
 
@@ -328,7 +329,7 @@ impl Clipper {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(70.)).child(Progress::new(("dl", m.size as usize)).value(pct).color(rgb(tk::selected()))))
-                    .child(div().w(px(30.)).text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(format!("{pct:.0}%")))
+                    .child(div().w(px(30.)).text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%")))
                     .child(
                         button("dl-cancel", "Cancel", cx)
                             .xsmall()
@@ -345,14 +346,14 @@ impl Clipper {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_size(px(tk::T12)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(tk::selected())).child("Ready"))
+                .child(div().text_size(px(tk::T11)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(tk::success())).child("Ready"))
                 .child(
                     gpui_kit::component::button::Button::new(SharedString::from(format!("del-{}", m.id))).cursor_pointer()
                         .ghost()
                         .xsmall()
                         .rounded_full()
                         .icon(crate::editor::icons::trash())
-                        .text_color(rgb(tk::error_text()))
+                        .text_color(rgb(tk::error()))
                         .tooltip("Delete model")
                         .disabled(self.stt.is_some() && selected)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -380,11 +381,11 @@ impl Clipper {
             .justify_between()
             .gap_2()
             .rounded(px(12.))
-            .bg(rgb(tk::raised()))
+            .bg(rgb(tk::card()))
             .border_1()
-            .border_color(rgb(if selected { tk::text() } else { tk::raised() }))
+            .border_color(rgb(if selected { tk::violet() } else { tk::card() }))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(tk::hover())))
+            .hover(|s| s.bg(rgb(tk::raised())))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.cap.model = m;
                 let i = MODELS.iter().position(|x| x.id == m.id);
@@ -407,15 +408,15 @@ impl Clipper {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).truncate().child(info))
+                            .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(info))
                             .when(recommended, |d| {
                                 d.child(
                                     div()
                                         .px(px(6.))
                                         .rounded_full()
                                         .bg(crate::ui::accent_tint())
-                                        .text_color(rgb(tk::selected()))
-                                        .text_size(px(tk::T12))
+                                        .text_color(rgb(tk::on_selected()))
+                                        .text_size(px(tk::T11))
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .child("Recommended"),
                                 )
@@ -437,7 +438,7 @@ impl Clipper {
                         .justify_between()
                         .text_size(px(tk::T13))
                         .child("Transcribing...")
-                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(format!("{pct:.0}%"))),
+                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%"))),
                 )
                 .child(Progress::new("stt").value(pct).color(rgb(tk::selected())))
                 .child(
@@ -546,9 +547,9 @@ impl Clipper {
                 .flex_col()
                 .gap_0p5()
                 .rounded(px(10.))
-                .bg(rgb(if is_sel { tk::pressed() } else if is_now { tk::hover() } else { tk::raised() }))
+                .bg(rgb(if is_sel { tk::pressed() } else if is_now { tk::raised() } else { tk::card() }))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(tk::hover())))
+                .hover(|s| s.bg(rgb(tk::raised())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     // Seek the preview to the caption and open it for typing.
                     if this.cap_edit.as_ref().is_some_and(|e| e.is(i)) {
@@ -564,8 +565,8 @@ impl Clipper {
                 }))
                 .child(
                     div()
-                        .text_size(px(tk::T12))
-                        .text_color(rgb(if is_now { tk::selected() } else { tk::ink_soft() }))
+                        .text_size(px(tk::T11))
+                        .text_color(rgb(if is_now { tk::violet_soft() } else { tk::text_soft() }))
                         .child(format!("{} – {}", captions::short_time(c.start), captions::short_time(c.end))),
                 )
                 .child(text)
@@ -579,8 +580,8 @@ impl Clipper {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::ink_soft()))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(tk::text_soft()))
                     .child(format!("{n} caption{}", if n == 1 { "" } else { "s" }))
                     .child("Click a caption to fix it. Enter saves."),
             )
@@ -610,9 +611,9 @@ impl Clipper {
                     .p(px(2.))
                     .rounded(px(9.))
                     .border_2()
-                    .border_color(rgb(if selected { tk::text() } else { tk::mist() }))
+                    .border_color(rgb(if selected { tk::violet() } else { tk::surface() }))
                     .cursor_pointer()
-                    .child(div().size_full().rounded(px(6.)).border_1().border_color(rgb(tk::stone())).bg(rgb(v)))
+                    .child(div().size_full().rounded(px(6.)).border_1().border_color(rgb(tk::line())).bg(rgb(v)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         set(&mut this.cap_style, hex_color(v));
                         cx.notify();
@@ -686,7 +687,7 @@ impl Clipper {
 }
 
 fn field(label: &'static str, control: impl IntoElement) -> Div {
-    div().flex().flex_col().gap_1().child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(label)).child(control)
+    div().flex().flex_col().gap_1().child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(label)).child(control)
 }
 
 fn row(label: &'static str, control: impl IntoElement) -> Div {

@@ -21,6 +21,8 @@ pub enum Appearance {
     Dark,
 }
 
+// Kept for the light theme's return (dark only this release, no picker).
+#[allow(dead_code)]
 impl Appearance {
     pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
 
@@ -49,107 +51,123 @@ impl Appearance {
     }
 }
 
-/// One theme's semantic colors (0xRRGGBB). Names follow the design spec: paper, mist, ink,
-/// ink-soft, stone and coral, plus a few derived tones for states.
+/// One theme's semantic colors (0xRRGGBB). Neutrals carry no hue; violet is the one accent;
+/// rec red is only the recording dot and Stop.
 #[derive(Debug)]
 pub struct Palette {
-    /// App canvas and header.
-    pub paper: u32,
-    /// Panels, rails, the stage and input fills.
-    pub mist: u32,
-    /// Controls sitting on mist (fields, tracks, inactive chips).
+    /// App background.
+    pub void: u32,
+    /// Panels, the timeline, dialogs.
+    pub surface: u32,
+    /// Floating cards and inputs.
+    pub card: u32,
+    /// Hover and selected neutral.
     pub raised: u32,
-    /// Hover on mist.
-    pub hover: u32,
+    /// Pressed fills.
     pub pressed: u32,
-    /// Primary text and the selected state (ink pill, ink underline).
-    pub ink: u32,
-    /// Secondary text; meets 4.5:1 on paper, mist and hover.
-    pub ink_soft: u32,
-    /// Borders and dividers.
-    pub stone: u32,
-    /// Record, Export and the recording indicator only.
-    pub coral: u32,
-    /// Coral behind a label (darker in light mode so white text keeps 4.5:1).
-    pub coral_fill: u32,
-    pub coral_hover: u32,
-    /// Text and icons on coral.
-    pub on_coral: u32,
+    /// 1 px borders.
+    pub line: u32,
+    pub text: u32,
+    pub text_soft: u32,
+    /// Placeholders and disabled text (not for anything that must be read).
+    pub text_faint: u32,
+    /// Selected fills, toggles on, primary highlights (white text on it).
+    pub violet: u32,
+    /// Violet text and icons on dark.
+    pub violet_soft: u32,
+    /// The recording dot and Stop, nothing else.
+    pub rec: u32,
     pub success: u32,
     pub warning: u32,
     pub error: u32,
-    /// Error as text (the error hue, shifted to keep 4.5:1).
-    pub error_text: u32,
-    /// Warning as text.
-    pub warning_text: u32,
     /// Soft fill behind warnings.
     pub warning_bg: u32,
     /// Zoom blocks on the timeline when not selected.
     pub zoom_bg: u32,
     pub zoom_line: u32,
-    /// Strength of the one floating shadow.
+    /// Strength of the soft shadow (popovers and the tool pill only).
     pub shadow: f32,
 }
 
 pub const DARK: Palette = Palette {
-    paper: 0x17131a,
-    mist: 0x231d27,
-    raised: 0x2c2530,
-    hover: 0x2e2733,
-    pressed: 0x3a323d,
-    ink: 0xf4f1f5,
-    ink_soft: 0xa79faa,
-    stone: 0x3a323d,
-    coral: 0xff5a72,
-    coral_fill: 0xff5a72,
-    coral_hover: 0xff7387,
-    on_coral: 0x17131a,
-    success: 0x1f9d6b,
-    warning: 0xe8a317,
-    error: 0xd92d3f,
-    error_text: 0xff8a95,
-    warning_text: 0xf0b941,
-    warning_bg: 0x3a2d14,
-    zoom_bg: 0x352d39,
-    zoom_line: 0x4f4553,
+    void: 0x000000,
+    surface: 0x0c0c0f,
+    card: 0x15151a,
+    raised: 0x1e1e25,
+    pressed: 0x26262e,
+    line: 0x26262e,
+    text: 0xffffff,
+    text_soft: 0xa1a1ad,
+    text_faint: 0x6b6b78,
+    violet: 0x6c4dff,
+    violet_soft: 0x9a88ff,
+    rec: 0xff3b4e,
+    success: 0x2ed47a,
+    warning: 0xffb020,
+    error: 0xff4d5e,
+    warning_bg: 0x2a1f08,
+    zoom_bg: 0x1f1838,
+    zoom_line: 0x3a2f73,
     shadow: 1.0,
 };
 
+/// Kept ready for a light theme later; this release shows `DARK` only.
 pub const LIGHT: Palette = Palette {
-    paper: 0xffffff,
-    mist: 0xf1f0ee,
-    raised: 0xffffff,
-    hover: 0xe6e4e1,
-    pressed: 0xdad7d3,
-    ink: 0x261d27,
-    ink_soft: 0x6b636c,
-    stone: 0xcfcbc7,
-    coral: 0xf23a55,
-    coral_fill: 0xdc2c48,
-    coral_hover: 0xc92640,
-    on_coral: 0xffffff,
-    success: 0x1f9d6b,
-    warning: 0xe8a317,
-    error: 0xd92d3f,
-    error_text: 0xb8202f,
-    warning_text: 0x8a5a00,
-    warning_bg: 0xfbefd2,
-    zoom_bg: 0xe4e0dc,
-    zoom_line: 0xbdb7b2,
+    void: 0xffffff,
+    surface: 0xf4f4f6,
+    card: 0xffffff,
+    raised: 0xebebef,
+    pressed: 0xdedee4,
+    line: 0xdedee4,
+    text: 0x0c0c0f,
+    text_soft: 0x5c5c66,
+    text_faint: 0x8e8e99,
+    violet: 0x6c4dff,
+    violet_soft: 0x5233e0,
+    rec: 0xe8283c,
+    success: 0x15924f,
+    warning: 0x9a6200,
+    error: 0xd1283a,
+    warning_bg: 0xfdf1d8,
+    zoom_bg: 0xe9e4ff,
+    zoom_line: 0xc2b6ff,
     shadow: 0.35,
 };
+
+/// Violet wash: the selected card background (violet at 16 %).
+pub fn violet_wash() -> Hsla {
+    alpha(palette().violet, 0.16)
+}
 
 /// Fixed colors that are not theme dependent: the selection handles drawn over the user's
 /// pixels, and plain white/black for marks that must read on any image.
 pub const WHITE: u32 = 0xffffff;
 pub const BLACK: u32 = 0x000000;
-/// Selection blue drawn on the user's image (handles, marquee); content-facing, not chrome.
-pub const SELECTION: u32 = 0x0a84ff;
+/// Selection handles and marquee drawn on the user's image: the violet accent.
+pub const SELECTION: u32 = 0x6c4dff;
 
 /// Snap guides drawn over the user's image in the editor (content-facing, not chrome).
 pub const GUIDE: u32 = 0xff2d92;
 /// Text over video frames (the preview's loading note).
 pub const ON_VIDEO: u32 = 0xc7c7cc;
+
+/// The recording island and teleprompter: true black with white text in every theme (it
+/// floats over any app). Text and dimmed text keep 7:1 on `BG`; rec red is only its
+/// recording dot; violet is its progress.
+pub mod island {
+    pub const BG: u32 = 0x000000;
+    pub const TEXT: u32 = 0xffffff;
+    pub const TEXT_DIM: u32 = 0xa1a1ad;
+    /// Progress bar and the hotkey ring on a control.
+    pub const ACCENT: u32 = 0x6c4dff;
+    /// Edge against black screens.
+    pub const LINE: u32 = 0x26262e;
+    /// Control fills (hover, pressed) on the island.
+    pub const HOVER: u32 = 0x1e1e25;
+    pub const PRESSED: u32 = 0x26262e;
+    /// Strongest shadow alpha under the expanded island.
+    pub const SHADOW: f32 = 0.45;
+}
 
 /// Swatches the user picks for their content (not interface colors). They live here so the
 /// views hold no hex values.
@@ -199,23 +217,27 @@ pub mod content {
 
 // ---------- type, radius, spacing, motion ----------
 
-/// Type scale (Figtree). Body text is 13 or 15; headings 18 to 32.
-pub const T12: f32 = 12.0;
+/// Type scale (Manrope). Captions 11 (500, text-soft), body 13 or 15 (500), section titles
+/// 18 (700), headings 24 and 32, the headline 44 (800, line height 1.05, tight tracking).
+pub const T11: f32 = 11.0;
 pub const T13: f32 = 13.0;
 pub const T15: f32 = 15.0;
 pub const T18: f32 = 18.0;
 pub const T24: f32 = 24.0;
 pub const T32: f32 = 32.0;
+pub const T44: f32 = 44.0;
+/// Headline line height (× size).
+pub const HEADLINE_LEADING: f32 = 1.05;
 
 /// The UI font, and the fallback when it can't load.
-pub const FONT: &str = "Figtree";
+pub const FONT: &str = "Manrope";
 pub const FONT_FALLBACK: &str = ".SystemUIFont";
 
-/// Radius hierarchy: stage and library cards, floating panels and dialogs, inputs and
-/// small controls. Pills use `rounded_full`.
-pub const R_STAGE: f32 = 24.0;
-pub const R_PANEL: f32 = 16.0;
-pub const R_CONTROL: f32 = 8.0;
+/// Radius hierarchy: media and the preview stage, floating cards, inputs and swatches.
+/// Buttons, chips, tabs and the tool bar are pills (`rounded_full`).
+pub const R_STAGE: f32 = 28.0;
+pub const R_PANEL: f32 = 20.0;
+pub const R_CONTROL: f32 = 12.0;
 
 /// Spacing on a 4 px base.
 pub const S1: f32 = 4.0;
@@ -227,9 +249,14 @@ pub const S6: f32 = 24.0;
 /// Fixed sizes of the shell.
 pub const HEADER_H: f32 = 56.0;
 pub const PANEL_W: f32 = 320.0;
+/// Primary (and secondary) pill button height.
+pub const BUTTON_H: f32 = 44.0;
 pub const PILL_H: f32 = 56.0;
 pub const TOOL_BTN: f32 = 44.0;
+/// Icons: 20 px in buttons, toolbars and menus; 16 px inline in small controls (chips,
+/// segments, tags).
 pub const ICON: f32 = 20.0;
+pub const ICON_SM: f32 = 16.0;
 pub const CONTROL_H: f32 = 32.0;
 /// Left inset of the header, clear of the traffic lights.
 pub const TRAFFIC_INSET: f32 = 84.0;
@@ -250,7 +277,11 @@ pub fn initial_size() -> gpui_kit::Size<gpui_kit::Pixels> {
     gpui_kit::size(px(1360.), px(860.))
 }
 
-/// Motion: only in answer to a user action.
+/// Motion: only in answer to a user action. Floating cards spring in when a screen opens
+/// (`CARD_IN_MS`, each `CARD_STAGGER_MS` after the one before).
+pub const CARD_IN_MS: u64 = 320;
+pub const CARD_STAGGER_MS: u64 = 40;
+#[allow(dead_code)]
 pub const LIFT_MS: u64 = 120;
 pub const PANEL_MS: u64 = 180;
 pub const TOAST_MS: u64 = 180;
@@ -265,6 +296,11 @@ pub fn reduce_motion() -> bool {
 }
 
 fn read_reduce_motion() {
+    // Dev: CLIPPER_REDUCE_MOTION=1 acts as if the system setting were on.
+    if cfg!(debug_assertions) && std::env::var_os("CLIPPER_REDUCE_MOTION").is_some() {
+        REDUCE_MOTION.store(true, Ordering::Relaxed);
+        return;
+    }
     std::thread::spawn(|| {
         let on = std::process::Command::new("defaults")
             .args(["read", "com.apple.universalaccess", "reduceMotion"])
@@ -291,39 +327,34 @@ pub fn palette() -> &'static Palette {
     if LIGHT_ON.load(Ordering::Relaxed) { &LIGHT } else { &DARK }
 }
 
+#[allow(dead_code)] // for the light theme's return
 pub fn is_light() -> bool {
     LIGHT_ON.load(Ordering::Relaxed)
 }
 
 macro_rules! tokens {
-    ($($name:ident),*) => { $( #[inline] pub fn $name() -> u32 { palette().$name } )* };
+    ($($name:ident),*) => { $( #[inline] #[allow(dead_code)] pub fn $name() -> u32 { palette().$name } )* };
 }
 tokens!(
-    paper, mist, raised, hover, pressed, ink_soft, stone, coral, coral_fill, coral_hover, on_coral,
-    success, warning, error, error_text, warning_text, warning_bg, zoom_bg, zoom_line
+    void, surface, card, raised, pressed, line, text, text_soft, text_faint, violet, violet_soft, rec,
+    success, warning, error, warning_bg, zoom_bg, zoom_line
 );
 
-/// Primary text (ink).
-#[inline]
-pub fn text() -> u32 {
-    palette().ink
-}
-
-/// The selected state: an ink fill (pill) or ink underline/outline.
+/// The selected state: a violet fill (white text on it).
 #[inline]
 pub fn selected() -> u32 {
-    palette().ink
+    palette().violet
 }
 
-/// Text and icons on the selected ink fill.
+/// Text and icons on the selected violet fill.
 #[inline]
 pub fn on_selected() -> u32 {
-    palette().paper
+    WHITE
 }
 
-/// Ink at `alpha`: hairlines, faint washes and scrims that follow the theme.
+/// Text color at `alpha`: hairlines and faint washes that follow the theme.
 pub fn ink(alpha: f32) -> Hsla {
-    let c: Hsla = rgb(palette().ink).into();
+    let c: Hsla = rgb(palette().text).into();
     Hsla { a: alpha, ..c }
 }
 
@@ -351,10 +382,6 @@ pub fn scrim(alpha: f32) -> Hsla {
     hsla(0., 0., 0., alpha)
 }
 
-/// Text on a dark scrim over the user's pixels.
-pub fn on_scrim() -> u32 {
-    WHITE
-}
 
 pub fn preference() -> Appearance {
     match PREF.load(Ordering::Relaxed) {
@@ -383,10 +410,14 @@ fn prefs_path() -> PathBuf {
 /// Startup: read the saved choice (`CLIPPER_THEME=light|dark|system` overrides it in debug
 /// builds) and apply it.
 pub fn init(cx: &mut App) {
-    let saved = std::fs::read_to_string(prefs_path()).map(|s| Appearance::parse(&s)).unwrap_or(Appearance::System);
+    // Dark only for this release (the saved choice is kept for when light returns);
+    // CLIPPER_THEME=light|system still switches it in debug builds.
+    let _saved = std::fs::read_to_string(prefs_path()).map(|s| Appearance::parse(&s)).unwrap_or(Appearance::System);
     #[cfg(debug_assertions)]
-    let saved = std::env::var("CLIPPER_THEME").map(|s| Appearance::parse(&s)).unwrap_or(saved);
-    store(saved);
+    let chosen = std::env::var("CLIPPER_THEME").map(|s| Appearance::parse(&s)).unwrap_or(Appearance::Dark);
+    #[cfg(not(debug_assertions))]
+    let chosen = Appearance::Dark;
+    store(chosen);
     read_reduce_motion();
     load_font(cx);
     apply(cx);
@@ -394,13 +425,14 @@ pub fn init(cx: &mut App) {
 
 static FONT_OK: AtomicBool = AtomicBool::new(false);
 
-/// Registers the bundled Figtree (SIL OFL 1.1, see Credits). If it can't load, the system
-/// sans is used.
+/// Registers the bundled Manrope at 500, 600, 700 and 800 (SIL OFL 1.1, see Credits;
+/// static instances of the variable font). If it can't load, the system sans is used.
 fn load_font(cx: &mut App) {
     let faces: Vec<std::borrow::Cow<'static, [u8]>> = vec![
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Figtree-Medium.ttf")),
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Figtree-SemiBold.ttf")),
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Figtree-Bold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-Medium.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-SemiBold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-Bold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-ExtraBold.ttf")),
     ];
     FONT_OK.store(cx.text_system().add_fonts(faces).is_ok(), Ordering::Relaxed);
 }
@@ -411,6 +443,7 @@ pub fn font() -> &'static str {
 }
 
 /// The user picked an appearance: save it and repaint.
+#[allow(dead_code)] // for the light theme's return
 pub fn set_preference(a: Appearance, cx: &mut App) {
     store(a);
     let path = prefs_path();
@@ -460,61 +493,60 @@ pub fn apply(cx: &mut App) {
         theme.font_size = px(T13);
         theme.focus_ring = true;
         let t = &mut theme.colors;
-        t.background = c(p.paper);
-        t.foreground = c(p.ink);
-        t.border = c(p.stone);
-        t.input = c(p.stone);
-        t.ring = c(p.ink);
-        t.muted = c(p.mist);
-        t.muted_foreground = c(p.ink_soft);
-        // Primary = the selected/confirm state: an ink pill with paper text. Coral is
-        // reserved for Record, Export and the recording dot (see `ui::coral_button`).
-        t.primary = c(p.ink);
-        t.primary_hover = alpha(p.ink, 0.88);
-        t.primary_active = alpha(p.ink, 0.8);
-        t.primary_foreground = c(p.paper);
-        t.secondary = c(p.mist);
-        t.secondary_hover = c(p.hover);
+        t.background = c(p.void);
+        t.foreground = c(p.text);
+        t.border = c(p.line);
+        t.input = c(p.line);
+        t.ring = c(WHITE);
+        t.muted = c(p.card);
+        t.muted_foreground = c(p.text_soft);
+        // Primary (switch on, progress, checkbox) = violet. Primary *buttons* are white pills.
+        t.primary = c(p.violet);
+        t.primary_hover = alpha(p.violet, 0.88);
+        t.primary_active = alpha(p.violet, 0.8);
+        t.primary_foreground = c(WHITE);
+        t.secondary = gpui_kit::transparent_black();
+        t.secondary_hover = c(p.raised);
         t.secondary_active = c(p.pressed);
-        t.secondary_foreground = c(p.ink);
-        t.accent = c(p.hover);
-        t.accent_foreground = c(p.ink);
-        t.popover = c(p.paper);
-        t.popover_foreground = c(p.ink);
-        t.list = c(p.paper);
-        t.list_hover = c(p.mist);
-        t.list_active = c(p.hover);
-        t.list_active_border = c(p.stone);
-        t.button_primary = c(p.ink);
-        t.button_primary_hover = alpha(p.ink, 0.88);
-        t.button_primary_active = alpha(p.ink, 0.8);
-        t.button_primary_foreground = c(p.paper);
-        t.button_secondary = c(p.mist);
-        t.button_secondary_hover = c(p.hover);
+        t.secondary_foreground = c(p.text);
+        t.accent = c(p.raised);
+        t.accent_foreground = c(p.text);
+        t.popover = c(p.card);
+        t.popover_foreground = c(p.text);
+        t.list = c(p.card);
+        t.list_hover = c(p.raised);
+        t.list_active = c(p.raised);
+        t.list_active_border = c(p.line);
+        t.button_primary = c(WHITE);
+        t.button_primary_hover = alpha(WHITE, 0.9);
+        t.button_primary_active = alpha(WHITE, 0.8);
+        t.button_primary_foreground = c(BLACK);
+        t.button_secondary = gpui_kit::transparent_black();
+        t.button_secondary_hover = c(p.raised);
         t.button_secondary_active = c(p.pressed);
-        t.button_secondary_foreground = c(p.ink);
-        // Danger = coral: Record, Export and destructive confirms only.
-        t.button_danger = c(p.coral_fill);
-        t.button_danger_hover = c(p.coral_hover);
-        t.button_danger_active = c(p.coral_hover);
-        t.button_danger_foreground = c(p.on_coral);
+        t.button_secondary_foreground = c(p.text);
+        // Danger = rec red: Stop and destructive confirms only.
+        t.button_danger = c(p.rec);
+        t.button_danger_hover = alpha(p.rec, 0.88);
+        t.button_danger_active = alpha(p.rec, 0.8);
+        t.button_danger_foreground = c(WHITE);
         t.danger = c(p.error);
-        t.danger_foreground = c(p.paper);
+        t.danger_foreground = c(WHITE);
         t.success = c(p.success);
         t.warning = c(p.warning);
-        t.slider_bar = c(p.ink);
-        t.slider_thumb = c(p.paper);
+        t.slider_bar = c(p.violet);
+        t.slider_thumb = c(WHITE);
         t.switch = c(p.pressed);
-        t.switch_thumb = c(p.paper);
-        t.progress_bar = c(p.ink);
-        t.tab_bar = c(p.mist);
-        t.tab_bar_segmented = c(p.mist);
-        t.tab = c(p.mist);
-        t.tab_active = c(p.ink);
-        t.tab_foreground = c(p.ink_soft);
-        t.tab_active_foreground = c(p.paper);
-        t.scrollbar_thumb = c(p.stone);
-        t.scrollbar_thumb_hover = c(p.ink_soft);
+        t.switch_thumb = c(WHITE);
+        t.progress_bar = c(p.violet);
+        t.tab_bar = c(p.card);
+        t.tab_bar_segmented = c(p.card);
+        t.tab = c(p.card);
+        t.tab_active = c(p.violet);
+        t.tab_foreground = c(p.text_soft);
+        t.tab_active_foreground = c(WHITE);
+        t.scrollbar_thumb = c(p.line);
+        t.scrollbar_thumb_hover = c(p.text_faint);
     });
     cx.refresh_windows();
 }
@@ -536,31 +568,60 @@ mod tests {
         (x + 0.05) / (y + 0.05)
     }
 
-    /// WCAG AA in both themes: text 4.5:1 on every surface it sits on, labels on the ink
-    /// and coral fills 4.5:1, error/warning text 4.5:1 on paper.
+    /// WCAG AA: text and soft text 4.5:1 on every surface they sit on, white on the violet
+    /// fill and the rec red, violet-soft (violet text) and status colors 4.5:1 on dark.
     #[test]
-    fn both_themes_meet_contrast() {
-        for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
-            for surface in [p.paper, p.mist, p.raised, p.hover] {
-                assert!(ratio(p.ink, surface) >= 4.5, "{name}: ink on {surface:06x}");
-                assert!(ratio(p.ink_soft, surface) >= 4.5, "{name}: ink-soft on {surface:06x}: {:.2}", ratio(p.ink_soft, surface));
+    fn dark_theme_meets_contrast() {
+        let p = &DARK;
+        for surface in [p.void, p.surface, p.card, p.raised] {
+            assert!(ratio(p.text, surface) >= 4.5, "text on {surface:06x}");
+            assert!(ratio(p.text_soft, surface) >= 4.5, "text-soft on {surface:06x}: {:.2}", ratio(p.text_soft, surface));
+            assert!(ratio(p.violet_soft, surface) >= 4.5, "violet-soft on {surface:06x}: {:.2}", ratio(p.violet_soft, surface));
+            for t in [p.error, p.warning, p.success] {
+                assert!(ratio(t, surface) >= 4.5, "{t:06x} on {surface:06x}: {:.2}", ratio(t, surface));
             }
-            assert!(ratio(p.paper, p.ink) >= 4.5, "{name}: selected pill");
-            assert!(ratio(p.on_coral, p.coral_fill) >= 4.5, "{name}: label on coral {:.2}", ratio(p.on_coral, p.coral_fill));
-            assert!(ratio(p.on_coral, p.coral_hover) >= 4.5, "{name}: label on coral hover");
-            for t in [p.error_text, p.warning_text] {
-                assert!(ratio(t, p.paper) >= 4.5, "{name}: {t:06x} on paper: {:.2}", ratio(t, p.paper));
-                assert!(ratio(t, p.mist) >= 4.5, "{name}: {t:06x} on mist: {:.2}", ratio(t, p.mist));
-            }
-            assert!(ratio(p.coral, p.paper) >= 3.0, "{name}: recording dot on paper");
         }
+        assert!(ratio(WHITE, p.violet) >= 4.5, "white on violet {:.2}", ratio(WHITE, p.violet));
+        assert!(ratio(BLACK, WHITE) >= 4.5, "primary pill");
+        assert!(ratio(p.rec, p.void) >= 3.0, "recording dot");
+    }
+
+    /// Neutrals carry no hue: R, G and B within a few steps of each other (no plum, olive
+    /// or lime tint in the chrome).
+    #[test]
+    fn neutrals_are_untinted() {
+        let p = &DARK;
+        for c in [p.void, p.surface, p.card, p.raised, p.pressed, p.line, p.text, p.text_soft, p.text_faint] {
+            let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            assert!(hi - lo <= 14 && b >= r && b >= g, "{c:06x} is tinted");
+        }
+    }
+
+    /// The island holds 7:1 for its text, its dimmed text, and script lines at the lowest
+    /// dimmed-line opacity the settings allow.
+    #[test]
+    fn island_text_is_7_to_1() {
+        assert!(ratio(island::TEXT, island::BG) >= 7.0);
+        assert!(ratio(island::TEXT_DIM, island::BG) >= 7.0, "{:.2}", ratio(island::TEXT_DIM, island::BG));
+        let a = crate::teleprompter::DIM_MIN as f64;
+        let mix = |sh: u32| ((island::TEXT >> sh & 255) as f64 * a + (island::BG >> sh & 255) as f64 * (1.0 - a)).round() as u32;
+        let dimmed = mix(16) << 16 | mix(8) << 8 | mix(0);
+        assert!(ratio(dimmed, island::BG) >= 7.0, "dimmed lines {:.2}", ratio(dimmed, island::BG));
+        for c in [island::HOVER, island::PRESSED] {
+            assert!(ratio(island::TEXT, c) >= 7.0, "text on {c:06x}");
+        }
+        assert!(ratio(DARK.rec, island::BG) >= 3.0, "recording dot");
     }
 
     /// The spec's fixed hexes.
     #[test]
     fn palette_matches_the_spec() {
-        assert_eq!((LIGHT.paper, LIGHT.mist, LIGHT.ink, LIGHT.ink_soft, LIGHT.stone, LIGHT.coral), (0xffffff, 0xf1f0ee, 0x261d27, 0x6b636c, 0xcfcbc7, 0xf23a55));
-        assert_eq!((DARK.paper, DARK.mist, DARK.ink, DARK.ink_soft, DARK.stone, DARK.coral), (0x17131a, 0x231d27, 0xf4f1f5, 0xa79faa, 0x3a323d, 0xff5a72));
+        let p = &DARK;
+        assert_eq!((p.void, p.surface, p.card, p.raised, p.line), (0x000000, 0x0c0c0f, 0x15151a, 0x1e1e25, 0x26262e));
+        assert_eq!((p.text, p.text_soft, p.text_faint), (0xffffff, 0xa1a1ad, 0x6b6b78));
+        assert_eq!((p.violet, p.violet_soft, p.rec), (0x6c4dff, 0x9a88ff, 0xff3b4e));
+        assert_eq!((p.success, p.warning, p.error), (0x2ed47a, 0xffb020, 0xff4d5e));
     }
 
     #[test]

@@ -757,7 +757,14 @@ pub use crate::backgrounds::Background;
 /// shared background system (a different shape).
 fn lenient_background<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Background, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or_default())
+    Ok(serde_json::from_value(v).unwrap_or_else(|_| legacy_background()))
+}
+
+/// What an old project without a readable background has always rendered with (the first
+/// preset). New projects start on `Background::default()` instead; this keeps old files
+/// looking the same.
+fn legacy_background() -> Background {
+    Background::Gradient(crate::backgrounds::presets::builtin_gradient(0))
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -783,7 +790,7 @@ pub enum OutputSize {
 pub struct Frame {
     /// Off: the export is the cropped image alone.
     pub enabled: bool,
-    #[serde(deserialize_with = "lenient_background", default)]
+    #[serde(deserialize_with = "lenient_background", default = "legacy_background")]
     pub background: Background,
     /// Which moment of an animated background a still shows (seconds into its loop).
     #[serde(default)]
@@ -1214,6 +1221,7 @@ impl Document {
     }
 
     /// A merged canvas of `images` (path, size in pixels), arranged with `board`.
+    #[cfg(any(test, debug_assertions))] // the CLIPPER_MERGE dev option and tests
     pub fn new_board(images: &[(PathBuf, (u32, u32))], board: super::merge::Board) -> Self {
         let mut d = Document::new("", (1, 1));
         d.board = Some(board);
@@ -1493,6 +1501,35 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    /// A project saved with a gradient preset that no longer ships loads with exactly those
+    /// stops (projects embed the full gradient), and a project from before the shared
+    /// background system keeps the background it always rendered with, not the new default.
+    #[test]
+    fn old_backgrounds_load_unchanged() {
+        use crate::backgrounds::{Background, presets};
+        let (_, dawn) = presets::legacy("app:0").expect("a removed preset");
+        assert!(presets::gradients().iter().all(|p| p.gradient != dawn), "Dawn isn't a preset any more");
+        let mut v = serde_json::to_value(Frame::default()).unwrap();
+        v["background"] = serde_json::to_value(Background::Gradient(dawn.clone())).unwrap();
+        let back: Frame = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(back.background, Background::Gradient(dawn));
+        // Same pixels as the gradient itself.
+        let a = crate::backgrounds::render::render(&back.background, 64, 36, 0.0, true);
+        let b = crate::backgrounds::render::render(&Background::Gradient(presets::legacy("app:0").unwrap().1), 64, 36, 0.0, true);
+        assert!(a == b);
+
+        // No background field, or one in the old shape: the first preset, as before.
+        v.as_object_mut().unwrap().remove("background");
+        let missing: Frame = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(missing.background, Background::Gradient(presets::builtin_gradient(0)));
+        v["background"] = serde_json::json!({"Preset": 3});
+        let odd: Frame = serde_json::from_value(v).unwrap();
+        assert_eq!(odd.background, Background::Gradient(presets::builtin_gradient(0)));
+        // New projects start on the dark neutral preset.
+        assert_eq!(Frame::default().background, Background::Gradient(presets::builtin_gradient(4)));
+        assert_eq!(presets::gradients()[4].name, "Midnight");
+    }
+
     use super::*;
 
     const RED: Rgba = [255, 0, 0, 255];

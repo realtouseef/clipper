@@ -571,7 +571,8 @@ impl BgPicker {
                 }
             }
         };
-        let mut grid = div().grid().grid_cols(3).gap(px(ui::S2));
+        // Five large swatches, two per row, then Custom.
+        let mut grid = div().grid().grid_cols(2).gap(px(ui::S2));
         let mut any_selected = false;
         for p in presets::gradients() {
             let on = !self.custom_open && matches(&p.gradient);
@@ -587,7 +588,7 @@ impl BgPicker {
             _ => None,
         };
         grid = grid.child(
-            ui::swatch("gs-custom", custom_on, div().size_full().relative().bg(rgb(tk::raised())).children(custom_fill).child(
+            ui::swatch("gs-custom", custom_on, div().size_full().relative().bg(rgb(tk::card())).children(custom_fill).child(
                 div()
                     .absolute()
                     .inset_0()
@@ -596,10 +597,10 @@ impl BgPicker {
                     .items_center()
                     .justify_center()
                     .gap(px(2.))
-                    .text_size(px(tk::T12))
+                    .text_size(px(tk::T11))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(!custom_on || current.is_none(), |d| d.child(crate::editor::icons::plus().size(px(18.))).child("Custom"))
-                    .when(custom_on && current.is_some(), |d| d.child(div().px(px(ui::S2)).py(px(2.)).rounded_full().bg(rgb(tk::paper())).child("Custom"))),
+                    .when(!custom_on || current.is_none(), |d| d.child(crate::editor::icons::plus().size(px(tk::ICON))).child("Custom"))
+                    .when(custom_on && current.is_some(), |d| d.child(div().px(px(ui::S2)).py(px(2.)).rounded_full().bg(rgb(tk::void())).child("Custom"))),
             ))
             .h(px(SWATCH_H))
             .tooltip(|w, cx| Tooltip::new("Edit your own gradient").build(w, cx))
@@ -734,7 +735,7 @@ impl BgPicker {
                             .rounded(px(8.))
                             .bg(rgb(hex(*c)))
                             .border_2()
-                            .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { ui::hairline() })
+                            .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.stop = i;
@@ -752,7 +753,7 @@ impl BgPicker {
             .items_center()
             .gap_2()
             .when(!matches!(g.kind, GradientKind::Mesh { .. }) && g.stops.len() > 2, |d| {
-                d.child(Button::new("rm-stop").cursor_pointer().ghost().xsmall().text_color(rgb(tk::error_text())).label("Remove stop").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                d.child(Button::new("rm-stop").cursor_pointer().ghost().xsmall().text_color(rgb(tk::error())).label("Remove stop").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let i = this.stop;
                     this.edit_gradient(cx, |g| {
                         if g.stops.len() > 2 && i < g.stops.len() {
@@ -810,7 +811,7 @@ impl BgPicker {
                     .h(px(36.))
                     .rounded(px(5.))
                     .border_2()
-                    .border_color(rgb(if on { tk::text() } else { tk::stone() }))
+                    .border_color(rgb(if on { tk::violet() } else { tk::line() }))
                     .bg(rgb(hex(s.color)))
                     .shadow_md()
                     .cursor_pointer()
@@ -958,13 +959,13 @@ impl BgPicker {
                 .h(px(42.))
                 .rounded(px(9.))
                 .overflow_hidden()
-                .bg(rgb(tk::raised()))
+                .bg(rgb(tk::card()))
                 .border_2()
-                .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { ui::hairline() })
+                .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
                 .cursor_pointer()
                 .children(t.map(|t| img(t).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover)))
-                .when(fav, |d| d.child(div().absolute().top(px(1.)).right(px(3.)).text_size(px(tk::T12)).text_color(rgb(tk::content::FAVORITE)).child("★")))
-                .when_some(badge, |d, b| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(b)))
+                .when(fav, |d| d.child(div().absolute().top(px(1.)).right(px(3.)).text_size(px(tk::T11)).text_color(rgb(tk::content::FAVORITE)).child("★")))
+                .when_some(badge, |d, b| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(b)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let keep = match &this.bg {
                         Background::Image(i) => Some(i.clone()),
@@ -1038,8 +1039,8 @@ impl BgPicker {
             .border_1()
             .border_dashed()
             .border_color(ui::hairline_strong())
-            .text_size(px(tk::T12))
-            .text_color(rgb(tk::ink_soft()))
+            .text_size(px(tk::T11))
+            .text_color(rgb(tk::text_soft()))
             .cursor_pointer()
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(ui::accent_tint()).border_color(rgb(tk::selected())))
             .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text())).child("Import images"))
@@ -1059,7 +1060,7 @@ impl BgPicker {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).truncate().child(match (&watched, library::scanning()) {
+            .child(div().flex_1().min_w_0().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(match (&watched, library::scanning()) {
                 (Some(w), true) => format!("Adding images from {w}..."),
                 (Some(w), false) => format!("Watching {w}"),
                 (None, _) => "No watched folder".into(),
@@ -1103,7 +1104,7 @@ impl BgPicker {
 
         let mut out = vec![drop_zone.into_any_element(), watch.into_any_element()];
         if let Some(e) = &self.error {
-            out.push(div().text_size(px(tk::T12)).text_color(rgb(tk::error_text())).child(e.clone()).into_any_element());
+            out.push(div().text_size(px(tk::T11)).text_color(rgb(tk::error())).child(e.clone()).into_any_element());
         }
         if !recent.is_empty() {
             let mut row = div().flex().gap(px(6.));
@@ -1162,8 +1163,8 @@ impl BgPicker {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(tk::warning_bg())).text_size(px(tk::T12)).text_color(rgb(tk::warning_text())).child("Low resolution"))
-                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(format!("{} × {} px", size.0, size.1)))
+                        .child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(tk::warning_bg())).text_size(px(tk::T11)).text_color(rgb(tk::warning())).child("Low resolution"))
+                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{} × {} px", size.0, size.1)))
                         .into_any_element(),
                 );
             }
@@ -1197,7 +1198,7 @@ impl BgPicker {
                         .h(px(150.))
                         .rounded(px(10.))
                         .overflow_hidden()
-                        .bg(rgb(tk::raised()))
+                        .bg(rgb(tk::card()))
                         .cursor_pointer()
                         .children(t.map(|t| img(t).size_full().rounded(px(10.)).object_fit(ObjectFit::Fill)))
                         .child(gpui_kit::canvas(move |b, _, _| {
@@ -1265,7 +1266,7 @@ impl BgPicker {
                     .detach();
                 })));
             }
-            row = row.child(div().flex_1()).child(Button::new("del-img").cursor_pointer().ghost().small().text_color(rgb(tk::error_text())).label("Delete").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            row = row.child(div().flex_1()).child(Button::new("del-img").cursor_pointer().ghost().small().text_color(rgb(tk::error())).label("Delete").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 library::global().lock().unwrap().delete(&id4);
                 thumbs().lock().unwrap().remove(&format!("i:{id4}"));
                 this.selected_image = None;
@@ -1293,7 +1294,7 @@ impl BgPicker {
                     .p(px(3.))
                     .rounded(px(10.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::text())) } else { gpui_kit::transparent_black() })
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { gpui_kit::transparent_black() })
                     .cursor_pointer()
                     .child(div().size_full().rounded(px(7.)).bg(rgb(hex(c))).border_1().border_color(ui::hairline()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set(Background::Solid { color: c, grain }, cx))),
@@ -1379,7 +1380,7 @@ impl Render for BgPicker {
             .children(body)
             .child(
                 div().child(
-                    Button::new("credits").cursor_pointer().ghost().xsmall().rounded_full().text_color(rgb(tk::ink_soft())).label("Credits and licenses").on_click(|_: &ClickEvent, _, cx| crate::credits::open(cx)),
+                    Button::new("credits").cursor_pointer().ghost().xsmall().rounded_full().text_color(rgb(tk::text_soft())).label("Credits and licenses").on_click(|_: &ClickEvent, _, cx| crate::credits::open(cx)),
                 ),
             )
             .child(tracker)

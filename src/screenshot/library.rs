@@ -4,7 +4,6 @@
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 const PENDING: &str = ".pending-delete";
 
@@ -56,20 +55,6 @@ pub fn import(folder: &Path, src: &Path, stamp: &str) -> Result<PathBuf> {
     }
     img.to_rgba8().save(&path)?;
     Ok(path)
-}
-
-/// Newest originals first, at most `n`.
-pub fn recent(folder: &Path, n: usize) -> Vec<PathBuf> {
-    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| is_original(p))
-        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), p))
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    files.into_iter().take(n).map(|(_, p)| p).collect()
 }
 
 /// A delete that can still be undone: the original (and its project file) moved aside.
@@ -135,6 +120,21 @@ pub fn flush_pending(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
+
+    /// The originals in `folder`, newest first, at most `n` (what the folder lists).
+    fn recent(folder: &Path, n: usize) -> Vec<PathBuf> {
+        let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_original(p))
+            .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), p))
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        files.into_iter().take(n).map(|(_, p)| p).collect()
+    }
     use image::GenericImageView;
 
     /// Imported images become PNG copies in the library (listed as recent), and the user's

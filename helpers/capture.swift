@@ -78,6 +78,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     var finished = false
     var fps = 30
     var timer: DispatchSourceTimer?
+    /// Frames with new content from ScreenCaptureKit, and repeats written to keep the rate
+    /// (printed as "stats:" when the file is finalized, for frame-drop measurements).
+    var received = 0
+    var repeated = 0
 
     init(url: URL, width: Int, height: Int, fps: Int, mic: Bool) throws {
         try? FileManager.default.removeItem(at: url)
@@ -122,6 +126,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 SCFrameStatus(rawValue: raw) == .complete
             else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+            received += 1
             if !started {
                 guard writer.startWriting() else { fail("could not start writing: \(writer.error?.localizedDescription ?? "?")") }
                 writer.startSession(atSourceTime: pts)
@@ -182,6 +187,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             append(copy, pts)
             n += 1
         }
+        repeated += n
     }
 
     func append(_ sb: CMSampleBuffer, _ pts: CMTime) {
@@ -231,6 +237,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                let copy = self.retimed(last, now), self.video.isReadyForMoreMediaData {
                 self.video.append(copy)
             }
+            say("stats: received=\(self.received) repeated=\(self.repeated)")
             self.video.markAsFinished()
             self.audio?.markAsFinished()
             self.writer.finishWriting { done() }

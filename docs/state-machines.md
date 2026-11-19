@@ -28,6 +28,10 @@ struct) and add it here.
 | Video edit | `editing::EditList` + `editing::History` | kept segments; undo/redo stacks | Pure logic, unit tested. Saved as `edits.json` next to the recording. |
 | Frame decoding | `frames::FrameCache` | want list → decoded frames | Background worker; the UI lists the frames it wants, most urgent first. |
 | Region selector, editor drags | `selector::Drag`, `editor::view::Drag` | per-gesture enums | Already explicit. |
+| Recording island | `island::machine::State` | Hidden, Countdown{at, secs}, Compact, Teleprompter, Paused{expanded}, Ended{at} | Pure transition function `next(state, event, script, now)`; any event in any state, mid-animation included. Unit tested. |
+| Island content | `island::machine::Face` (`shown` in `island::view::Island`) | None, Countdown, Compact, Prompter, Saved | Lags the state while the shape morphs: `choreograph` fades the old content out (holding the shape while shrinking) and reveals the new one near its width. Unit tested. |
+| Island press | `island::view::Press` (in an `Option`) | none / pressed (moved: click or drag) | A drag ends in a snap point or a free spot (`layout::choose_anchor`), saved per display. |
+| Teleprompter scroll | `teleprompter::scroll::Scroller` | word position + playing | Advanced by the recording clock (stands still while paused); the layout maps words to pixels. Unit tested. |
 
 ## Independent on purpose (left as separate fields)
 

@@ -10,7 +10,7 @@ use crate::editor::icons;
 use crate::screenshot::library as shots;
 use crate::theme as tk;
 use crate::ui;
-use gpui_kit::component::Disableable;
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::{AnimationExt, Focusable};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -189,10 +189,16 @@ pub fn scan(sessions: &Path, exports: &Path, screenshots: &Path) -> Vec<Item> {
 
 // ---------- masonry ----------
 
+/// Search field height.
+const SEARCH_H: f32 = 48.0;
+/// Room under each card for its name and kind.
+const LABEL_H: f32 = 44.0;
+
 /// Card placement for a grid `width` wide: 2 to 6 columns, `gap` between, each card in the
-/// shortest column at its own aspect (clamped so a sliver or a banner stays usable).
-/// Returns (columns, rects as (x, y, w, h), total height).
-pub fn masonry(aspects: &[f32], width: f32, gap: f32) -> (usize, Vec<(f32, f32, f32, f32)>, f32) {
+/// shortest column at its own aspect (clamped so a sliver or a banner stays usable), with
+/// `label` px under each card for its name (as on Pinterest).
+/// Returns (columns, media rects as (x, y, w, h), total height).
+pub fn masonry(aspects: &[f32], width: f32, gap: f32, label: f32) -> (usize, Vec<(f32, f32, f32, f32)>, f32) {
     const MIN_CARD: f32 = 220.0;
     let cols = (((width + gap) / (MIN_CARD + gap)).floor() as usize).clamp(2, 6);
     let cw = ((width - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
@@ -203,7 +209,7 @@ pub fn masonry(aspects: &[f32], width: f32, gap: f32) -> (usize, Vec<(f32, f32, 
             let a = if a.is_finite() && a > 0.0 { a.clamp(0.4, 3.0) } else { 16.0 / 10.0 };
             let (c, &y) = heights.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap();
             let h = (cw / a).round();
-            heights[c] = y + h + gap;
+            heights[c] = y + h + label + gap;
             (c as f32 * (cw + gap), y, cw, h)
         })
         .collect();
@@ -688,7 +694,7 @@ impl Library {
         }
         let width = f32::from(self.scroll.bounds().size.width).max(400.0);
         let aspects: Vec<f32> = list.iter().map(|i| self.aspect(i)).collect();
-        let (_, rects, _) = masonry(&aspects, width, tk::S4);
+        let (_, rects, _) = masonry(&aspects, width, tk::S4, LABEL_H);
         let cur = self.cursor.unwrap_or(0).min(list.len() - 1);
         // Arrow keys move to the nearest card in that direction.
         let pick = |dx: f32, dy: f32| -> Option<usize> {
@@ -749,13 +755,9 @@ impl Library {
     // ---------- render pieces ----------
 
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = crate::theme::preference();
-        let (icon, next) = match now {
-            crate::theme::Appearance::System => (icons::sun_moon(), crate::theme::Appearance::Light),
-            crate::theme::Appearance::Light => (icons::sun(), crate::theme::Appearance::Dark),
-            crate::theme::Appearance::Dark => (icons::moon(), crate::theme::Appearance::System),
-        };
         let create_open = self.overlay == Overlay::Create;
+        // While the Library is empty its own "Record screen" is the one white pill.
+        let empty = self.scanned && self.items.is_empty();
         div()
             .h(px(tk::HEADER_H + 8.0))
             .flex_none()
@@ -765,41 +767,34 @@ impl Library {
             .pl(px(tk::TRAFFIC_INSET))
             .pr(px(tk::S6))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tk::S2))
-                    .child(img(crate::mascot::image(56)).h(px(26.)).w(px(26. * crate::mascot::aspect())))
-                    .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child("Clipper")),
+                div().flex_none().text_size(px(tk::T18)).font_weight(FontWeight::EXTRA_BOLD).child(crate::APP_NAME),
             )
             .child(
                 div().flex_1().flex().justify_center().child(
-                    div().w_full().max_w(px(520.)).child(
-                        Input::new(&self.query)
-                            .prefix(icons::search().size(px(18.)).text_color(rgb(tk::ink_soft())))
-                            .cleanable(true)
-                            .rounded_full()
-                            .h(px(40.))
-                            .bg(rgb(tk::mist()))
-                            .border_0(),
-                    ),
+                    // A big, easy search field (Pinterest's is the widest thing in its bar).
+                    div()
+                        .w_full()
+                        .max_w(px(640.))
+                        .h(px(SEARCH_H))
+                        .flex()
+                        .items_center()
+                        .gap(px(tk::S2))
+                        .pl(px(tk::S4))
+                        .pr(px(tk::S2))
+                        .rounded_full()
+                        .bg(rgb(tk::card()))
+                        .border_1()
+                        .border_color(ui::hairline())
+                        .child(icons::search().size(px(tk::ICON)).text_color(rgb(tk::text_soft())))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).cleanable(true).large().text_size(px(tk::T15)))),
                 ),
             )
             .child(
-                ui::icon_button("lib-theme", icon, format!("Appearance: {}", now.label())).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    crate::theme::set_preference(next, cx);
-                    cx.notify();
-                })),
-            )
-            .child(
                 div().relative().child(
-                    gpui_kit::component::button::Button::new("create")
-                        .cursor_pointer()
-                        .danger()
-                        .rounded_full()
-                        .size(px(44.))
-                        .icon(icons::plus().size(px(22.)))
+                    // The screen's one white pill: Create, with its menu.
+                    if empty { ui::secondary_button("create").h(px(tk::BUTTON_H)).px(px(tk::S6)) } else { ui::primary_button("create") }
+                        .icon(icons::plus().size(px(tk::ICON)))
+                        .label("Create")
                         .tooltip("Create")
                         .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                             l.overlay = if create_open { Overlay::None } else { Overlay::Create };
@@ -827,27 +822,61 @@ impl Library {
 
     fn create_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shot_key = self.shot_key.clone();
+        // Each choice says what it makes, in one line under its name.
+        let row = |id: &'static str, icon: gpui_kit::component::Icon, title: &'static str, detail: String| {
+            ui::focusable(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(tk::S3))
+                    .p(px(tk::S2))
+                    .rounded(px(tk::R_CONTROL + 4.0))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(tk::raised()))),
+            )
+            .child(
+                div()
+                    .size(px(tk::BUTTON_H))
+                    .flex_none()
+                    .rounded(px(tk::R_CONTROL))
+                    .bg(rgb(tk::raised()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon.size(px(tk::ICON)).text_color(rgb(tk::text()))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_size(px(tk::T15)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).child(title))
+                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(detail)),
+            )
+        };
         div()
             .absolute()
-            .top(px(tk::HEADER_H + 4.0))
+            .top(px(tk::HEADER_H + tk::S2))
             .right(px(tk::S6))
             .occlude()
             .child(
-                ui::menu(232.)
-                    .child(ui::menu_item("c-record", Some(icons::record()), "Record screen").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                ui::popover()
+                    .w(px(360.))
+                    .p(px(tk::S2))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().px(px(tk::S2)).pt(px(tk::S2)).pb(px(tk::S1)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text_soft())).child("Create"))
+                    .child(row("c-record", icons::record(), "Record screen", "With your webcam, captions and zooms".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
                         l.overlay = Overlay::None;
                         l.with_clipper(cx, |c, cx| c.show_studio(cx));
                     })))
-                    .child(
-                        ui::menu_item("c-shot", Some(icons::camera()), "Take screenshot")
-                            .child(div().flex_1())
-                            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child(shot_key))
-                            .on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                                l.overlay = Overlay::None;
-                                l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx));
-                            })),
-                    )
-                    .child(ui::menu_item("c-import", Some(icons::import()), "Import").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                    .child(row("c-shot", icons::camera(), "Take screenshot", format!("A region, a window or the full screen ({shot_key})")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                        l.overlay = Overlay::None;
+                        l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx));
+                    })))
+                    .child(row("c-import", icons::import(), "Import", "Edit images from your Mac".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
                         l.overlay = Overlay::None;
                         l.with_clipper(cx, |c, cx| c.choose_images(cx));
                     })))
@@ -862,18 +891,17 @@ impl Library {
                 .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child("No matches"))
                 .child(ui::hint("Try another name, or pick All above."));
         }
-        col.child(img(crate::mascot::image(160)).h(px(72.)).w(px(72. * crate::mascot::aspect())))
-            .child(div().text_size(px(tk::T24)).font_weight(FontWeight::BOLD).child("Nothing here yet"))
-            .child(ui::hint("Record your screen or take a screenshot to get started."))
+        col.child(ui::headline("Make your first vertical demo", tk::T44).text_center())
+            .child(div().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child("Record your screen, or take a screenshot to edit."))
             .child(
                 div()
-                    .pt(px(tk::S2))
+                    .pt(px(tk::S4))
                     .flex()
                     .gap(px(tk::S2))
-                    .child(ui::coral_button("empty-record").icon(icons::record()).label("Record screen").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                    .child(ui::primary_button("empty-record").child(div().size(px(10.)).rounded_full().bg(rgb(tk::rec()))).child("Record screen").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
                         l.with_clipper(cx, |c, cx| c.show_studio(cx));
                     })))
-                    .child(ui::secondary_button("empty-shot").icon(icons::camera()).label("Take screenshot").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                    .child(ui::secondary_button("empty-shot").h(px(tk::BUTTON_H)).px(px(tk::S6)).icon(icons::camera()).label("Take screenshot").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
                         l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx));
                     }))),
             )
@@ -899,8 +927,8 @@ impl Library {
             gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("{key}:{i}").into()))
                 .cursor_pointer()
                 .rounded_full()
-                .size(px(34.))
-                .icon(icon.size(px(18.)))
+                .size(px(tk::CONTROL_H + 4.0))
+                .icon(icon.size(px(tk::ICON)))
                 .tooltip(tip)
                 .custom(
                     ButtonCustomVariant::new(cx)
@@ -911,29 +939,49 @@ impl Library {
                 )
         };
         let (a, b, c, d) = (it.clone(), it.clone(), it.clone(), it.clone());
-        let edit_tip = match it.kind {
+        let edit_label = match it.kind {
             Kind::Export => "Open",
             _ => "Edit",
         };
+        // Pinterest-style hover: the picture dims, the main action is a white pill at the
+        // top right, the rest are round buttons at the bottom right.
         let overlay = div()
             .absolute()
             .inset_0()
-            .flex()
-            .flex_col()
-            .justify_end()
+            .rounded(px(tk::R_STAGE))
+            .bg(tk::scrim(0.32))
             .opacity(if selected || menu_open { 1.0 } else { 0.0 })
             .group_hover(group.clone(), |s| s.opacity(1.0))
             .child(
+                div().absolute().top(px(tk::S3)).right(px(tk::S3)).child(
+                    gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("edit:{i}").into()))
+                        .cursor_pointer()
+                        .rounded_full()
+                        .h(px(tk::CONTROL_H + 4.0))
+                        .px(px(tk::S4))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .label(edit_label)
+                        .tooltip(if it.kind == Kind::Export { "Open in its app" } else { "Edit  Return" })
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(tk::alpha(tk::WHITE, 0.95))
+                                .foreground(gpui_kit::rgb(tk::BLACK).into())
+                                .hover(tk::alpha(tk::WHITE, 1.0))
+                                .active(tk::alpha(tk::WHITE, 0.8)),
+                        )
+                        .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            l.open(&a, false, cx);
+                        })),
+                ),
+            )
+            .child(
                 div()
                     .absolute()
-                    .top(px(tk::S3))
+                    .bottom(px(tk::S3))
                     .right(px(tk::S3))
                     .flex()
-                    .gap(px(tk::S1 + 2.0))
-                    .child(action("edit", if it.kind == Kind::Export { icons::image() } else { icons::edit() }, edit_tip).on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        l.open(&a, false, cx);
-                    })))
+                    .gap(px(tk::S2))
                     .child(action("copy", icons::copy(), "Copy  ⌘C").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         l.copy(&b, cx);
@@ -949,22 +997,12 @@ impl Library {
                         l.overlay = if l.overlay == Overlay::Menu(d.path.clone()) { Overlay::None } else { Overlay::Menu(d.path.clone()) };
                         cx.notify();
                     }))),
-            )
-            .child(
-                div()
-                    .h(px(76.0f32.min(h)))
-                    .px(px(tk::S4))
-                    .pb(px(tk::S3))
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    // GPUI clips to a square box: the scrim rounds its own corners.
-                    .rounded_b(px(tk::R_STAGE))
-                    .bg(gpui_kit::linear_gradient(180., gpui_kit::linear_color_stop(tk::scrim(0.0), 0.), gpui_kit::linear_color_stop(tk::scrim(0.62), 1.)))
-                    .text_color(rgb(tk::on_scrim()))
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).truncate().child(it.name.clone()))
-                    .child(div().text_size(px(tk::T12)).font_features(ui::tnum()).opacity(0.85).child(meta)),
             );
+        let kind = match it.kind {
+            Kind::Video => "Recording",
+            Kind::Screenshot => "Screenshot",
+            Kind::Export => "Export",
+        };
         let open_item = it.clone();
         div()
             .id(id)
@@ -973,20 +1011,36 @@ impl Library {
             .left(px(x))
             .top(px(y))
             .w(px(w))
-            .h(px(h))
+            .h(px(h + LABEL_H))
             .tab_index(0)
-            .rounded(px(tk::R_STAGE))
-            .overflow_hidden()
-            .bg(rgb(tk::mist()))
             .cursor_pointer()
             .hover(move |s| s.top(px(y - tk::LIFT)))
+            .child(
+                div()
+                    .relative()
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(tk::R_STAGE))
+                    .overflow_hidden()
+                    .bg(rgb(tk::raised()))
+                    .when(selected, |d| d.shadow(ui::focus_ring()))
+                    .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_STAGE)).object_fit(ObjectFit::Cover)))
+                    .when(thumb.is_none() && matches!(self.thumbs.get(&it.path), Some(Slot::Failed)), |d| {
+                        d.flex().items_center().justify_center().child(if it.is_movie() { icons::film() } else { icons::image() }.size(px(28.)).text_color(rgb(tk::text_soft())))
+                    })
+                    .child(overlay),
+            )
+            // Name and kind under the picture.
+            .child(
+                div()
+                    .pt(px(tk::S2))
+                    .px(px(tk::S1))
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).truncate().child(it.name.clone()))
+                    .child(div().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(format!("{kind}, {meta}"))),
+            )
             .focus_visible(|s| s.shadow(ui::focus_ring()))
-            .when(selected, |d| d.shadow(ui::focus_ring()))
-            .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_STAGE)).object_fit(ObjectFit::Cover)))
-            .when(thumb.is_none() && matches!(self.thumbs.get(&it.path), Some(Slot::Failed)), |d| {
-                d.flex().items_center().justify_center().child(if it.is_movie() { icons::film() } else { icons::image() }.size(px(28.)).text_color(rgb(tk::ink_soft())))
-            })
-            .child(overlay)
             .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                 if l.overlay != Overlay::None {
                     l.overlay = Overlay::None;
@@ -998,15 +1052,15 @@ impl Library {
             .into_any_element()
     }
 
-    fn card_menu(&self, it: &Item, (x, y, w, _h): (f32, f32, f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
+    fn card_menu(&self, it: &Item, (x, y, w, h): (f32, f32, f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
         let (a, b, c) = (it.clone(), it.clone(), it.clone());
         div()
             .absolute()
-            .left(px(x + w - 200.0 - tk::S3))
-            .top(px(y + tk::S3 + 40.0))
+            .left(px(x + w - 220.0 - tk::S3).max(px(x)))
+            .top(px(y + h - tk::S1))
             .occlude()
             .child(
-                ui::menu(200.)
+                ui::menu(220.)
                     .child(ui::menu_item("m-rename", Some(icons::edit()), "Rename").on_click(cx.listener(move |l, _: &ClickEvent, window, cx| l.start_rename(&a, window, cx))))
                     .child(ui::menu_item("m-reveal", Some(icons::folder()), "Show in folder").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                         l.overlay = Overlay::None;
@@ -1114,7 +1168,7 @@ impl Render for Library {
             if h > 10.0 { h } else { f32::from(vp.height) }
         };
         let aspects: Vec<f32> = list.iter().map(|i| self.aspect(i)).collect();
-        let (_, rects, total) = masonry(&aspects, width, tk::S4);
+        let (_, rects, total) = masonry(&aspects, width, tk::S4, LABEL_H);
         let top = -f32::from(self.scroll.offset().y);
         let (lo, hi) = (top - view_h * 0.5, top + view_h * 1.5);
         let shown: Vec<usize> = (0..list.len()).filter(|&i| rects[i].1 + rects[i].3 >= lo && rects[i].1 <= hi).collect();
@@ -1163,7 +1217,7 @@ impl Render for Library {
             .relative()
             .flex()
             .flex_col()
-            .bg(rgb(tk::paper()))
+            .bg(rgb(tk::void()))
             .text_color(rgb(tk::text()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -1189,18 +1243,21 @@ mod tests {
     #[test]
     fn masonry_columns_follow_width_and_keep_aspect() {
         let a = vec![16.0 / 9.0, 9.0 / 16.0, 1.0, 16.0 / 9.0];
-        let (cols, rects, total) = masonry(&a, 1000.0, 16.0);
+        let (cols, rects, total) = masonry(&a, 1000.0, 16.0, 0.0);
         assert_eq!(cols, 4);
         for (r, &asp) in rects.iter().zip(&a) {
             assert!((r.2 / r.3 - asp).abs() < 0.02, "{r:?} vs {asp}");
         }
         assert!(total > 0.0);
-        assert_eq!(masonry(&a, 300.0, 16.0).0, 2, "never fewer than 2");
-        assert_eq!(masonry(&a, 5000.0, 16.0).0, 6, "never more than 6");
+        assert_eq!(masonry(&a, 300.0, 16.0, 0.0).0, 2, "never fewer than 2");
+        assert_eq!(masonry(&a, 5000.0, 16.0, 0.0).0, 6, "never more than 6");
         // Cards go to the shortest column, so columns stay even.
         let many = vec![1.0; 12];
-        let (_, r, _) = masonry(&many, 1000.0, 16.0);
+        let (_, r, _) = masonry(&many, 1000.0, 16.0, 0.0);
         assert_eq!(r[4].1, r[0].1 + r[0].3 + 16.0);
+        // The name under each card pushes the next one down.
+        let (_, r, _) = masonry(&many, 1000.0, 16.0, 44.0);
+        assert_eq!(r[4].1, r[0].1 + r[0].3 + 44.0 + 16.0);
     }
 
     #[test]
@@ -1208,7 +1265,7 @@ mod tests {
         let a: Vec<f32> = (0..1000).map(|i| if i % 3 == 0 { 9.0 / 16.0 } else { 16.0 / 9.0 }).collect();
         let t = std::time::Instant::now();
         for _ in 0..100 {
-            masonry(&a, 1400.0, 16.0);
+            masonry(&a, 1400.0, 16.0, 44.0);
         }
         assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
     }

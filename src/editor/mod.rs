@@ -61,9 +61,11 @@ pub mod icons {
         camera => "camera", emoji => "smile", monitor => "monitor", region => "square-dashed", zoom => "zoom-in", folder => "folder-open",
         forward => "layers-arrow-up", backward => "layers-arrow-down", image => "image",
         merge => "images", callout => "scan-search", add_image => "image-plus", check => "check",
-        sun => "sun", moon => "moon", sun_moon => "sun-moon",
         back_arrow => "arrow-left", more => "ellipsis", plus => "plus", search => "search", help => "circle-help",
         panel_right => "panel-right", collapse => "chevrons-down-up", expand => "chevrons-up-down", import => "import", record => "circle-dot",
         muted => "volume-x", film => "film", play => "play", pause => "pause", stop => "square-stop",
-        scissors => "scissors", sparkles => "wand-sparkles",     }
+        scissors => "scissors", sparkles => "wand-sparkles",
+        slower => "turtle", faster => "rabbit", text_smaller => "a-arrow-down", text_larger => "a-arrow-up",
+        minimize => "minimize-2",
+    }
 }

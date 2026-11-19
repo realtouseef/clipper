@@ -156,8 +156,8 @@ impl Render for CamBubble {
         }
 
         let label = |text: &'static str| {
-            div().size_full().flex().flex_col().items_center().justify_center().gap_2().text_size(px(tk::T12)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::ink_soft()))
-                .child(crate::editor::icons::camera().size(px(22.)))
+            div().size_full().flex().flex_col().items_center().justify_center().gap_2().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft()))
+                .child(crate::editor::icons::camera().size(px(tk::ICON)))
                 .child(text)
         };
         let content = match (&self.frame, on) {
@@ -174,7 +174,7 @@ impl Render for CamBubble {
                 .size(px(D))
                 .rounded_full()
                 .overflow_hidden()
-                .bg(rgb(tk::mist()))
+                .bg(rgb(tk::surface()))
                 .border_2()
                 .border_color(tk::alpha(tk::WHITE, if dragging { 0.5 } else { 0.22 }))
                 .shadow(vec![gpui_kit::BoxShadow {

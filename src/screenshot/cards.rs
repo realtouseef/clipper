@@ -321,7 +321,7 @@ impl Cards {
             .w_full()
             .overflow_hidden()
             .rounded_t(px(tk::R_PANEL - 1.0))
-            .bg(rgb(tk::mist()))
+            .bg(rgb(tk::surface()))
             .cursor_pointer()
             .children(c.thumb.clone().map(|t| img(t).size_full().rounded_t(px(tk::R_PANEL - 1.0)).object_fit(ObjectFit::Cover)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p1.clone(), cx)));
@@ -339,7 +339,7 @@ impl Cards {
                     this.edit(p2.clone(), cx)
                 })),
             )
-            .child(div().flex_1().min_w_0().px(px(ui::S2)).text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).truncate().child(name))
+            .child(div().flex_1().min_w_0().px(px(ui::S2)).text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(name))
             .child(icon_btn(format!("copy-{i}"), if copied { icons::check() } else { icons::copy() }, if copied { "Copied" } else { "Copy  ⌘C" }).when(copied, |b| b.text_color(rgb(tk::success()))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.copy(p3.clone(), cx)
@@ -387,10 +387,10 @@ impl Render for Cards {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .bg(rgb(tk::mist()))
+                    .bg(rgb(tk::surface()))
                     .border_1()
                     .border_color(ui::hairline())
-                    .text_size(px(tk::T12))
+                    .text_size(px(tk::T11))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::text()))
                     .child(format!("+{hidden} more")),
@@ -430,7 +430,7 @@ impl Render for Cards {
                     .pr(px(ui::S4))
                     .items_start()
                     .child(div().mt(px(5.)).size(px(8.)).flex_none().rounded_full().bg(rgb(tk::error())))
-                    .child(div().text_size(px(tk::T12)).line_height(px(16.)).child(msg.clone()))
+                    .child(div().text_size(px(tk::T11)).line_height(px(16.)).child(msg.clone()))
                     .tooltip({
                         let m = msg.clone();
                         move |window, cx| Tooltip::new(m.clone()).build(window, cx)

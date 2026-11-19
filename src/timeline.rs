@@ -448,12 +448,12 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap(px(ROW_GAP))
-            .text_size(px(tk::T12))
+            .text_size(px(tk::T11))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(tk::ink_soft()))
+            .text_color(rgb(tk::text_soft()))
             .child(div().h(px(RULER_H)))
             .child(label("Video", VIDEO_H).when(mute, |d| {
-                d.child(div().id("muted").child(crate::editor::icons::muted().size(px(14.))).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No microphone audio").build(w, cx)))
+                d.child(div().id("muted").child(crate::editor::icons::muted().size(px(tk::ICON_SM))).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No microphone audio").build(w, cx)))
             }))
             .when(caps.is_some(), |d| d.child(label("Captions", CAP_H)))
             .child(label("Zoom", ZOOM_H));
@@ -480,10 +480,10 @@ impl Clipper {
                     .flex()
                     .items_end()
                     .gap_1()
-                    .text_size(px(tk::T12 - 1.0))
+                    .text_size(px(tk::T11 - 1.0))
                     .font_features(crate::ui::tnum())
-                    .text_color(rgb(tk::ink_soft()))
-                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(tk::stone())))
+                    .text_color(rgb(tk::text_soft()))
+                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(tk::line())))
                     .child(if step < 1.0 { clock(t) } else { format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0).round() as u32 % 60) })
             }));
 
@@ -508,7 +508,7 @@ impl Clipper {
                     .w(px(inner))
                     .h_full()
                     .rounded(px(8.))
-                    .bg(rgb(tk::raised()))
+                    .bg(rgb(tk::card()))
                     .overflow_hidden()
                     .cursor_pointer();
                 if let Some(p) = self.preview.as_ref().filter(|p| !p.frames.is_empty()) {
@@ -555,7 +555,7 @@ impl Clipper {
                         .w(px(10.))
                         .when(end, |d| d.right_0().rounded_r(px(8.)))
                         .when(!end, |d| d.left_0().rounded_l(px(8.)))
-                        .bg(rgb(tk::paper()))
+                        .bg(rgb(tk::void()))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -592,8 +592,8 @@ impl Clipper {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::ink_soft()))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(tk::text_soft()))
                     .child(hint),
             );
         }
@@ -665,7 +665,7 @@ impl Clipper {
                         .px_1()
                         .flex()
                         .items_center()
-                        .text_size(px(tk::T12 - 1.0))
+                        .text_size(px(tk::T11 - 1.0))
                         .text_color(rgb(tk::text()))
                         .child(div().truncate().child(c.text.replace('\n', " ")))
                 })
@@ -682,7 +682,7 @@ impl Clipper {
             .w_full()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(tk::stone()))
+            .border_color(rgb(tk::line()))
             .border_dashed()
             .on_mouse_down(
                 MouseButton::Left,
@@ -696,7 +696,7 @@ impl Clipper {
                 }),
             )
             .when(editing && self.zooms.is_empty(), |d| {
-                d.flex().items_center().justify_center().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).child("Double-click to add a zoom, or press Z")
+                d.flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child("Double-click to add a zoom, or press Z")
             });
         if editing {
             for (i, r) in self.zooms.iter().enumerate() {
@@ -738,7 +738,7 @@ impl Clipper {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(tk::T12))
+                            .text_size(px(tk::T11))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if selected { tk::on_selected() } else { tk::text() }))
                             .child(div().truncate().px_2().child(text))
@@ -779,7 +779,7 @@ impl Clipper {
                 .left(px(x - 1.0))
                 .w(px(2.))
                 .bg(rgb(tk::text()))
-                .child(div().absolute().top(px(-2.)).left(px(-5.)).size(px(12.)).rounded_full().bg(rgb(tk::text())).border_2().border_color(rgb(tk::paper())))
+                .child(div().absolute().top(px(-2.)).left(px(-5.)).size(px(12.)).rounded_full().bg(rgb(tk::text())).border_2().border_color(rgb(tk::void())))
         });
 
         // A thin bar showing what part of the clip is in view while zoomed in.
@@ -828,7 +828,7 @@ impl Clipper {
             .pt_2()
             .pb_3()
             .rounded(px(tk::R_PANEL))
-            .bg(rgb(tk::mist()))
+            .bg(rgb(tk::surface()))
             .child(self.timeline_toolbar(cx))
             .when(!self.tl_collapsed, |d| d.child(div().flex().gap(px(GAP)).child(labels).child(track)))
     }
@@ -859,7 +859,7 @@ impl Clipper {
             .child(if editing { format!("{} / {}", clock_s(self.out_time()), clock_s(d)) } else { "0:00 / 0:00".into() });
         // How much the edit removed.
         let lengths = edited.then(|| {
-            div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).font_features(ui::tnum()).child(format!("{:.1} s removed", self.edit.removed(self.duration())))
+            div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).font_features(ui::tnum()).child(format!("{:.1} s removed", self.edit.removed(self.duration())))
         });
 
         let undo = small("undo", icons::undo(), "Undo  ⌘Z").disabled(!editing || !self.edit_history.can_undo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -899,8 +899,8 @@ impl Clipper {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::ink_soft()))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(tk::text_soft()))
                     .child("Undo all cuts?")
                     .child(ui::ghost_button("reset-no").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.confirm_reset = false;
@@ -938,7 +938,7 @@ impl Clipper {
                 this.add_zoom_at(this.playhead);
                 cx.notify();
             }));
-        let suggest = ui::primary_button("suggest-zooms")
+        let suggest = ui::violet_button("suggest-zooms", cx)
             .icon(icons::sparkles())
             .label("Suggest zooms")
             .tooltip("Add zooms around the clicks in the recording")
@@ -999,7 +999,7 @@ impl Clipper {
             .ghost()
             .xsmall()
             .rounded_full()
-            .text_color(rgb(tk::error_text()))
+            .text_color(rgb(tk::error()))
             .label(match self.zooms.len() {
                 1 => "Remove the zoom".to_string(),
                 n => format!("Remove all {n} zooms"),

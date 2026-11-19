@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "0.4.0"
+version = "0.6.3"
 edition = "2024"
 license = "MIT"
 
@@ -8,6 +8,8 @@ license = "MIT"
 anyhow = "1.0.104"
 gpui-kit = "0.9.0"
 gpui = { package = "gpui-pre", version = "=0.3.11" }
+# Only with the `snapshot` feature: GPUI's offscreen render of a window (dev screenshots).
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.11", optional = true, default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 smallvec = "1"
 raw-window-handle = "0.6"
@@ -28,6 +30,9 @@ trash = "5.3.0"
 libwebp-sys2 = "0.2"
 
 [features]
+# Dev: CLIPPER_SNAPSHOT=<png> renders the main window offscreen to a PNG and quits (no
+# Screen Recording permission needed). `cargo run --features snapshot`.
+snapshot = ["gpui/test-support", "dep:gpui-platform", "gpui-platform/test-support"]
 # Speech to text on the GPU (Metal) instead of the CPU.
 gpu = ["whisper-rs/metal"]
 

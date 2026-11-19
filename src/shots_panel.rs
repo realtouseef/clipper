@@ -255,7 +255,7 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::ink_soft())).truncate().child(folder.display().to_string()))
+            .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(folder.display().to_string()))
             .child(
                 div()
                     .flex()

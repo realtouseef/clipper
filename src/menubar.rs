@@ -145,7 +145,7 @@ pub fn install(shortcut: &str) {
             fb(image, sel(c"setTemplate:"), true);
             let button = send0(item, c"button");
             send1(button, c"setImage:", image);
-            send1(button, c"setToolTip:", nsstring("Clipper"));
+            send1(button, c"setToolTip:", nsstring(crate::APP_NAME));
         }
 
         let menu = send0(send0(class(c"NSMenu"), c"alloc"), c"init");
@@ -164,9 +164,9 @@ pub fn install(shortcut: &str) {
         add("Edit an image", Action::EditImage, "", 0);
         add("Record screen", Action::Record, "", 0);
         send1(menu, c"addItem:", send0(class(c"NSMenuItem"), c"separatorItem"));
-        add("Open Clipper", Action::Open, "", 0);
+        add("Open Clippy", Action::Open, "", 0);
         send1(menu, c"addItem:", send0(class(c"NSMenuItem"), c"separatorItem"));
-        add("Quit Clipper", Action::Quit, "q", 1 << 20);
+        add("Quit Clippy", Action::Quit, "q", 1 << 20);
         send1(item, c"setMenu:", menu);
 
         // Living in the menu bar with no window, macOS App Nap throttles Clipper's timers, so
