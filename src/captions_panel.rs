@@ -38,11 +38,80 @@ pub struct CaptionSettings {
 impl Default for CaptionSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             model: models::by_id(models::RECOMMENDED).unwrap(),
             language: 0,
             threads: transcribe::default_threads(),
             srt: false,
+        }
+    }
+}
+
+/// What's saved of `CaptionSettings` (the model by id).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SavedCaptions {
+    pub enabled: bool,
+    pub model: String,
+    pub language: String,
+    pub threads: usize,
+    pub srt: bool,
+}
+
+impl Default for SavedCaptions {
+    fn default() -> Self {
+        CaptionSettings::default().saved()
+    }
+}
+
+impl CaptionSettings {
+    pub fn path() -> std::path::PathBuf {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        std::path::PathBuf::from(home).join("Library/Application Support/Clipper/captions.json")
+    }
+
+    pub fn saved(&self) -> SavedCaptions {
+        SavedCaptions {
+            enabled: self.enabled,
+            model: self.model.id.to_string(),
+            language: LANGUAGES[self.language.min(LANGUAGES.len() - 1)].0.to_string(),
+            threads: self.threads,
+            srt: self.srt,
+        }
+    }
+
+    /// Settings from what was saved. With nothing saved yet: captions on, and the
+    /// recommended model, or a downloaded one if only another is on this Mac.
+    pub fn from_saved(s: Option<SavedCaptions>) -> Self {
+        let d = Self::default();
+        let Some(s) = s else {
+            let model = if d.model.installed() { d.model } else { MODELS.iter().find(|m| m.installed()).unwrap_or(d.model) };
+            return Self { model, ..d };
+        };
+        Self {
+            enabled: s.enabled,
+            model: models::by_id(&s.model).unwrap_or(d.model),
+            language: LANGUAGES.iter().position(|(code, _)| *code == s.language).unwrap_or(0),
+            threads: s.threads.clamp(1, transcribe::max_threads()),
+            srt: s.srt,
+        }
+    }
+
+    pub fn load() -> Self {
+        let saved = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok());
+        Self::from_saved(saved)
+    }
+
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&self.saved()) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
         }
     }
 }
@@ -55,8 +124,7 @@ pub struct CaptionDropdowns {
 }
 
 impl CaptionDropdowns {
-    pub fn new(cx: &mut Context<Clipper>, subs: &mut Vec<gpui_kit::Subscription>) -> Self {
-        let settings = CaptionSettings::default();
+    pub fn new(settings: &CaptionSettings, cx: &mut Context<Clipper>, subs: &mut Vec<gpui_kit::Subscription>) -> Self {
         let model = cx.new(|cx| {
             let mut d = Dropdown::new("caption-model", "Model");
             let items = MODELS.iter().map(|m| SharedString::from(m.name)).collect();
@@ -65,7 +133,7 @@ impl CaptionDropdowns {
         });
         let language = cx.new(|cx| {
             let mut d = Dropdown::new("caption-language", "Language");
-            d.set_items(LANGUAGES.iter().map(|(_, n)| SharedString::from(*n)).collect(), Some(0), cx);
+            d.set_items(LANGUAGES.iter().map(|(_, n)| SharedString::from(*n)).collect(), Some(settings.language), cx);
             d.set_disabled(settings.model.english_only, cx);
             d
         });
@@ -746,4 +814,24 @@ pub fn sample_caption(max_chars: usize) -> Caption {
         .map(|(i, w)| captions::Word { start: i as f64 * 0.4, end: i as f64 * 0.4 + 0.35, text: (*w).into() })
         .collect();
     Caption::from_words(words, max_chars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_settings_round_trip_and_default_on() {
+        assert!(CaptionSettings::default().enabled, "captions are on by default");
+        let other = MODELS.iter().find(|m| m.id != models::RECOMMENDED).unwrap();
+        let s = CaptionSettings { enabled: false, model: other, language: 2, threads: 1, srt: true };
+        let json = serde_json::to_string(&s.saved()).unwrap();
+        let back = CaptionSettings::from_saved(serde_json::from_str(&json).ok());
+        assert_eq!(back.saved(), s.saved());
+        assert_eq!(back.model.id, other.id);
+        // An unknown model falls back to the recommended one.
+        let mut bad = s.saved();
+        bad.model = "gone".into();
+        assert_eq!(CaptionSettings::from_saved(Some(bad)).model.id, models::RECOMMENDED);
+    }
 }

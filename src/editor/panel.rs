@@ -1084,11 +1084,13 @@ impl EditorView {
         let mut v = vec![self
             .switch("bg-on", "Show a background and frame", f.enabled, cx, |v, on, cx| v.doc_action(|d| d.frame.enabled = on, cx))
             .into_any_element()];
+        // The app's shared background picker (same library and presets as the recorder).
+        // Always here: picking one turns the background on, no switch needed first.
         if !f.enabled {
-            v.push(Self::hint("Turn on to add padding, a background, rounded corners, a shadow or a window frame.").into_any_element());
+            v.push(Self::hint("Pick a background to add it, with padding, rounded corners and a shadow.").into_any_element());
+            v.push(self.bg_picker.clone().into_any_element());
             return v;
         }
-        // The app's shared background picker (same library and presets as the recorder).
         v.push(self.bg_picker.clone().into_any_element());
         section(&mut v, "Frame");
         v.push(self.slider(Prop::Padding, "Padding", cx).into_any_element());

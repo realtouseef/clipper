@@ -74,8 +74,17 @@ pub fn save_export_dir(dir: &Path) {
 }
 
 /// `<name>_<YYYYMMDD-HHMMSS>.<ext>` in `dir`, never overwriting an existing file.
+/// A name typed for an export, safe as a file name: no slashes or colons, no leading dot,
+/// trimmed, at most 120 characters. Empty when nothing usable is left.
+pub fn clean_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if matches!(c, '/' | ':' | '\\' | '\0') || c.is_control() { '-' } else { c }).collect();
+    s.trim().trim_start_matches('.').trim().chars().take(120).collect::<String>().trim_end().to_string()
+}
+
+/// `<name>_<stamp>.<ext>` in `dir` (just `<name>.<ext>` with an empty stamp), with `-2`,
+/// `-3`... when taken.
 pub fn output_path(dir: &Path, name: &str, stamp: &str, ext: &str) -> PathBuf {
-    let base = format!("{name}_{stamp}");
+    let base = if stamp.is_empty() { name.to_string() } else { format!("{name}_{stamp}") };
     let mut out = dir.join(format!("{base}.{ext}"));
     let mut n = 2;
     while out.exists() {

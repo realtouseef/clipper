@@ -245,6 +245,37 @@ pub fn sessions_root() -> PathBuf {
     PathBuf::from(home).join("Movies").join("Clipper")
 }
 
+/// Where recordings live until they're exported: Clipper's own folder, never the save
+/// folder (which only gets what the user exports). The Library lists them as drafts.
+pub fn working_root() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Library/Application Support/Clipper/recordings")
+}
+
+/// Moves recordings from where older versions kept them (`~/Movies/Clipper/.sessions`, inside
+/// the save folder) to `working_root`. Runs once at launch; a no-op afterwards.
+pub fn migrate_recordings() {
+    move_recordings(&sessions_root().join(".sessions"), &working_root());
+}
+
+fn move_recordings(old: &Path, new: &Path) {
+    if !old.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new);
+    for e in std::fs::read_dir(old).into_iter().flatten().flatten() {
+        let to = new.join(e.file_name());
+        if !to.exists() {
+            if let Err(err) = std::fs::rename(e.path(), &to) {
+                eprintln!("Clipper: couldn't move {} to {}: {err}", e.path().display(), to.display());
+            }
+        }
+    }
+    // Gone once empty (a .DS_Store doesn't count).
+    let _ = std::fs::remove_file(old.join(".DS_Store"));
+    let _ = std::fs::remove_dir(old);
+}
+
 pub fn stamp() -> String {
     let out = Command::new("date").arg("+%Y%m%d-%H%M%S").output();
     out.ok()
@@ -287,7 +318,7 @@ impl Recorder {
             }
             m => m,
         };
-        let dir = sessions_root().join(".sessions").join(stamp());
+        let dir = working_root().join(stamp());
         std::fs::create_dir_all(&dir)?;
         let mut r = Self {
             source,
@@ -669,6 +700,26 @@ pub fn probe(path: &Path) -> Result<(u32, u32, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_move_out_of_the_save_folder() {
+        let root = std::env::temp_dir().join(format!("clipper-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("Movies/.sessions"), root.join("Support/recordings"));
+        std::fs::create_dir_all(old.join("20261126-101010")).unwrap();
+        std::fs::write(old.join("20261126-101010/raw.mp4"), b"x").unwrap();
+        std::fs::write(old.join(".DS_Store"), b"").unwrap();
+        // One already there by that name stays put (never overwritten).
+        std::fs::create_dir_all(new.join("20261126-121212")).unwrap();
+        std::fs::create_dir_all(old.join("20261126-121212")).unwrap();
+        move_recordings(&old, &new);
+        assert!(new.join("20261126-101010/raw.mp4").exists());
+        assert!(old.join("20261126-121212").exists() && !old.join("20261126-101010").exists());
+        std::fs::remove_dir_all(old.join("20261126-121212")).unwrap();
+        move_recordings(&old, &new);
+        assert!(!old.exists(), "the old folder goes once empty");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn parses_host_clock_input_start() {

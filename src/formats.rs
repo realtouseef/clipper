@@ -85,7 +85,7 @@ pub struct Options {
     pub webp_opts: WebpOptions,
     /// Warn when a GIF or WebP is estimated above this.
     pub limit_mb: f32,
-    /// File name prefix: `<name>_<timestamp>.<ext>`.
+    /// The file name the user typed (`<name>.<ext>`); empty gives `clip_<timestamp>.<ext>`.
     pub name: String,
 }
 
@@ -98,7 +98,7 @@ impl Default for Options {
             gif_opts: GifOptions::default(),
             webp_opts: WebpOptions::default(),
             limit_mb: 10.0,
-            name: "clip".into(),
+            name: String::new(),
         }
     }
 }
@@ -283,8 +283,11 @@ impl ExportJob {
         let (p, c) = (progress.clone(), cancel.clone());
         let handle = std::thread::spawn(move || -> Result<Vec<PathBuf>> {
             std::fs::create_dir_all(&out_dir).with_context(|| format!("Could not create {}", out_dir.display()))?;
-            let stamp = crate::recorder::stamp();
-            let name = if opts.name.trim().is_empty() { "clip".to_string() } else { opts.name.trim().to_string() };
+            // A typed name is the file name as is; otherwise `clip_<date-time>`.
+            let (name, stamp) = match export::clean_name(&opts.name) {
+                n if n.is_empty() => ("clip".to_string(), crate::recorder::stamp()),
+                n => (n, String::new()),
+            };
             let mut saved = Vec::new();
             let duration = input.rec.duration;
             // One compositor render: the MP4 itself, or a master for GIF/WebP.
@@ -464,13 +467,18 @@ mod tests {
         std::fs::write(&a, b"x").unwrap();
         let b = export::output_path(&dir, "demo", "20261107-120000", "gif");
         assert_eq!(b.file_name().unwrap(), "demo_20261107-120000-2.gif");
+        // A typed name is used as is (no stamp), cleaned of path characters.
+        let n = export::clean_name("  ../Launch: v2/final  ");
+        assert_eq!(n, "-Launch- v2-final");
+        assert_eq!(export::output_path(&dir, &n, "", "mp4").file_name().unwrap(), "-Launch- v2-final.mp4");
+        assert_eq!(export::clean_name(" .. "), "");
         assert_eq!(size_label(2_500_000), "2.5 MB");
         assert_eq!(size_label(12_400_000), "12 MB");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// One recording exported as MP4, GIF and WebP in a single run: named
-    /// `<name>_<stamp>.<ext>`, the estimate in the right range, and the same frame (with the
+    /// One recording exported as MP4, GIF and WebP in a single run: named `<name>.<ext>`
+    /// after the typed name, the estimate in the right range, and the same frame (with the
     /// caption and click ripple) in all three.
     #[test]
     fn exports_all_formats_identically() {
@@ -514,7 +522,7 @@ mod tests {
         assert_eq!(saved.len(), 3);
         for (p, ext) in saved.iter().zip(["mp4", "gif", "webp"]) {
             let name = p.file_name().unwrap().to_string_lossy().to_string();
-            assert!(name.starts_with("demo_") && name.ends_with(ext), "{name}");
+            assert_eq!(name, format!("demo.{ext}"), "a typed name is the file name");
         }
         // Estimates within a factor of 3 of the real size.
         let real = |p: &PathBuf| std::fs::metadata(p).unwrap().len() as f64;

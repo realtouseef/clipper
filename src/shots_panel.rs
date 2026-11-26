@@ -28,7 +28,7 @@ impl Clipper {
         }
         self.shot_hotkey = Some(registration);
         library::flush_pending(&self.shot.folder);
-        crate::home::flush_pending(&[&crate::recorder::sessions_root().join(".sessions"), &self.out_dir, &self.shot.folder]);
+        crate::home::flush_pending(&[&crate::recorder::working_root(), &self.out_dir, &self.shot.folder]);
         crate::menubar::install(&self.hotkey_config.screenshot.label());
         self.system_shots = Some(crate::screenshot::watch::Watcher::new());
         crate::editor::text::warm_up();

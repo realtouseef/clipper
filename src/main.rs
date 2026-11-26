@@ -198,6 +198,8 @@ struct Clipper {
     /// Auto captions: settings, style, the transcript, and the model download / transcription
     /// running in the background.
     cap: captions_panel::CaptionSettings,
+    /// What's on disk of `cap` (saved when they differ).
+    cap_saved: captions_panel::SavedCaptions,
     cap_style: captions::render::CaptionStyle,
     captions: Option<captions::Captions>,
     download: Option<models::Download>,
@@ -212,6 +214,8 @@ struct Clipper {
     /// Export dialog (formats, estimates, the running export) and its options.
     export: export_dialog::ExportDialog,
     export_opts: formats::Options,
+    /// The export's file name, if the user types one (blank: `clip_<date-time>`).
+    export_name: gpui_kit::Entity<gpui_kit::component::input::InputState>,
     /// Clicks of the current recording (for the preview's ripples).
     clicks: Vec<clicks::Click>,
     /// Record a region of a display instead of the whole display, and that region.
@@ -314,6 +318,9 @@ struct Clipper {
     /// Teleprompter scripts and settings, and what's on disk (saved when they differ).
     prompter: teleprompter::Store,
     prompter_saved: teleprompter::Store,
+    /// The teleprompter is used for this session's recordings. Off at every launch, so a
+    /// script saved long ago never pops up uninvited; switched on from its card.
+    prompter_on: bool,
     /// Bumped when the active script's text changes (the island re-lays it out).
     prompter_rev: u64,
     /// The recording island (while recording, or the settings preview) and the preview's
@@ -420,7 +427,8 @@ impl Clipper {
         let style = Style::default();
         let motion = ZoomMotion::default();
         let mut subs = Vec::new();
-        let cap_dropdowns = captions_panel::CaptionDropdowns::new(cx, &mut subs);
+        let cap = captions_panel::CaptionSettings::load();
+        let cap_dropdowns = captions_panel::CaptionDropdowns::new(&cap, cx, &mut subs);
         let bg_picker = bg_picker::new_picker(style.bg.clone(), true, None, window, cx);
         subs.push(cx.subscribe(&bg_picker, |this, _, ev: &bg_picker::PickerEvent, cx| {
             if let bg_picker::PickerEvent::Changed(bg) = ev {
@@ -457,7 +465,7 @@ impl Clipper {
         let script_input = cx.new(|cx| {
             gpui_kit::component::input::TextareaState::new(window, cx)
                 .auto_grow(6, 14)
-                .placeholder("Paste or import a script to use the teleprompter.")
+                .placeholder("Paste your script here")
         });
         subs.push(cx.subscribe(&script_input, |this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
             if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
@@ -510,11 +518,13 @@ impl Clipper {
             clicks: Vec::new(),
             export: export_dialog::ExportDialog::default(),
             export_opts: formats::Options::default(),
+            export_name: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("clip_YYYYMMDD-HHMMSS")),
             use_region: false,
             region: region::load_last(),
             selector: None,
             region_border: None,
-            cap: captions_panel::CaptionSettings::default(),
+            cap_saved: cap.saved(),
+            cap,
             cap_style: captions::render::CaptionStyle::default(),
             captions: None,
             download: None,
@@ -583,6 +593,7 @@ impl Clipper {
             shot_hotkey: None,
             prompter_saved: prompter.clone(),
             prompter,
+            prompter_on: false,
             prompter_rev: 0,
             island: None,
             preview_keys: None,
@@ -668,6 +679,11 @@ impl Clipper {
         }
         for &action in &pressed {
             self.island_hotkey(action, cx);
+        }
+        let cap = self.cap.saved();
+        if cap != self.cap_saved {
+            self.cap.save();
+            self.cap_saved = cap;
         }
         if self.prompter != self.prompter_saved {
             self.prompter.save();
@@ -865,7 +881,7 @@ impl Clipper {
         self.close_island_now(cx);
         let countdown = self.prompter.settings.countdown;
         let (island_display, script, scroll) =
-            (self.source().display_id(), self.prompter.active_text().is_some(), self.prompter.settings.start_with_recording);
+            (self.source().display_id(), self.prompter_script().is_some(), self.prompter.settings.start_with_recording);
         let (main, this) = (self.main_window, cx.entity());
         let webcam_bar = self.webcam.enabled;
         let border = match self.source() {
@@ -1655,7 +1671,8 @@ impl Clipper {
                 .gap(px(tk::S4))
                 .child(section("Display", self.source_section(cx)))
                 .when(!studio, |d| d.child(section("Audio", div().child(self.mic.clone()))))
-                .child(section("Teleprompter", self.teleprompter_section(cx)))
+                // The recording screen has its own Teleprompter card (one script editor per window).
+                .when(!studio, |d| d.child(section("Teleprompter", self.teleprompter_body(cx))))
                 .child(section("Export", self.output_section(cx)))
                 .child(self.screenshot_panel(cx))
                 .child(section(
@@ -2277,8 +2294,9 @@ fn display_path(p: &Path) -> String {
 
 // ---------- GPUI Kit components, styled for Clipper ----------
 
+/// A secondary pill sized by the caller (`.small()`, `.xsmall()`): a line edge, white text.
 fn button(id: &'static str, label: &'static str, _: &App) -> Button {
-    Button::new(id).cursor_pointer().secondary().rounded(px(R_MID)).label(label)
+    Button::new(id).cursor_pointer().secondary().rounded_full().border_1().border_color(ui::hairline()).font_weight(FontWeight::SEMIBOLD).label(label)
 }
 
 /// Dev (`--features snapshot`): `CLIPPER_SNAPSHOT=out.png` renders every window offscreen
@@ -2450,6 +2468,9 @@ fn main() {
         }
         return;
     }
+    // Recordings stay in Clipper's own folder until exported (older versions kept them in
+    // the save folder).
+    recorder::migrate_recordings();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // Clicking the Dock icon (or opening Clipper.app again) while it lives in the menu bar
     // brings the main window back, like the menu's Open Clipper.
@@ -2531,6 +2552,7 @@ fn main() {
                 // script when there's none; pair with CLIPPER_PROMPTER_FILE). `cycle` keeps
                 // morphing through the states, for the capture and frame-drop tests.
                 if let Ok(mode) = std::env::var("CLIPPER_ISLAND") {
+                    c.prompter_on = true;
                     if c.prompter.active_text().is_none() {
                         c.prompter.add("Sample", teleprompter::SAMPLE);
                         c.prompter_rev += 1;
@@ -2612,6 +2634,8 @@ fn main() {
                 if let Some(m) = std::env::var("CLIPPER_CAP_MODEL").ok().and_then(|id| models::by_id(&id)) {
                     c.cap.model = m;
                 }
+                // Dev overrides above aren't the user's choice: don't save them.
+                c.cap_saved = c.cap.saved();
                 if let Some(v) = std::env::var("CLIPPER_SPLIT").ok().and_then(|v| v.parse().ok()) {
                     c.layout.split = v;
                 }

@@ -17,6 +17,10 @@ import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
+// A background helper: inside Clipper.app it would otherwise take the app's identity and
+// show a second Clipper in the Dock.
+NSApplication.shared.setActivationPolicy(.prohibited)
+
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write("error: \(msg)\n".data(using: .utf8)!)
     exit(1)
@@ -72,8 +76,7 @@ if listWindows {
 }
 
 guard let outPath else { fail("--out is required") }
-// Single-window filters need a window server connection.
-_ = NSApplication.shared
+// Single-window filters need a window server connection (made at launch, above).
 
 func write(_ image: CGImage, to path: String) {
     let url = URL(fileURLWithPath: path) as CFURL

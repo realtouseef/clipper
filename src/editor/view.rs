@@ -776,9 +776,16 @@ impl EditorView {
         let portrait = doc.size.1 > doc.size.0;
         let bg_picker = crate::bg_picker::new_picker(doc.frame.background.clone(), portrait, Some(doc.frame.moment), window, cx);
         subs.push(cx.subscribe(&bg_picker, |this: &mut Self, _, ev: &crate::bg_picker::PickerEvent, cx| match ev {
+            // Picking a background shows it: the frame turns on with it (one undo step).
             crate::bg_picker::PickerEvent::Changed(bg) => {
                 let bg = bg.clone();
-                this.doc_action(|d| d.frame.background = bg, cx);
+                this.doc_action(
+                    |d| {
+                        d.frame.background = bg;
+                        d.frame.enabled = true;
+                    },
+                    cx,
+                );
             }
             crate::bg_picker::PickerEvent::Moment(m) => {
                 let m = *m;
@@ -1443,7 +1450,13 @@ impl EditorView {
             }
             Slot::BgSolid => {
                 if let Some(c) = c {
-                    self.doc_action(|doc| doc.frame.background = Background::Solid { color: [c[0], c[1], c[2]], grain: 0.0 }, cx);
+                    self.doc_action(
+                        |doc| {
+                            doc.frame.background = Background::Solid { color: [c[0], c[1], c[2]], grain: 0.0 };
+                            doc.frame.enabled = true;
+                        },
+                        cx,
+                    );
                 }
                 return;
             }
@@ -1704,6 +1717,8 @@ impl EditorView {
         let task = cx.background_executor().spawn(async move {
             let img = render.await;
             let bytes = export::encode(&img, settings.format, settings.quality)?;
+            // Ours: the screenshot watcher mustn't offer it back as a new macOS screenshot.
+            crate::screenshot::watch::mark_own(&dest);
             std::fs::write(&dest, bytes)?;
             anyhow::Ok(dest)
         });

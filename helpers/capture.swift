@@ -18,11 +18,15 @@
 // webcam capture use, so all tracks line up.
 
 import AVFoundation
+import AppKit
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
 setvbuf(stderr, nil, _IONBF, 0)
+// A background helper: inside Clipper.app it would otherwise take the app's identity and
+// show a second Clipper in the Dock while recording.
+NSApplication.shared.setActivationPolicy(.prohibited)
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write("error: \(msg)\n".data(using: .utf8)!)

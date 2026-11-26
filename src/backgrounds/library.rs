@@ -354,11 +354,26 @@ impl Library {
         &self.data.gradients
     }
 
+    /// Saves a gradient to "Mine", unless the same one is already there or ships as a
+    /// preset (then that one's id comes back and nothing is added).
     pub fn save_gradient(&mut self, name: &str, gradient: Gradient) -> String {
+        if let Some(g) = self.data.gradients.iter().find(|g| g.gradient == gradient) {
+            return g.id.clone();
+        }
+        if let Some(p) = super::presets::gradients().iter().find(|p| p.gradient == gradient) {
+            return p.id.clone();
+        }
         let id = format!("mine:{:x}{}", now(), self.data.gradients.len());
         self.data.gradients.insert(0, SavedGradient { id: id.clone(), name: name.to_string(), gradient });
         self.save();
         id
+    }
+
+    /// Removes a gradient from "Mine" (and from favorites).
+    pub fn delete_gradient(&mut self, id: &str) {
+        self.data.gradients.retain(|g| g.id != id);
+        self.data.favorites.retain(|f| f != id);
+        self.save();
     }
 
     pub fn watched(&self) -> Option<&Path> {
@@ -490,8 +505,17 @@ mod tests {
         let crate::backgrounds::Background::Gradient(g) = bg else { panic!() };
         assert_eq!(crate::backgrounds::render::gradient(&g, 64, 48), crate::backgrounds::render::gradient(&dawn.gradient, 64, 48));
         // Saved to disk: reopening doesn't migrate twice.
-        let again = Library::open(dir.clone());
+        let mut again = Library::open(dir.clone());
         assert_eq!(again.saved_gradients().len(), 2);
+        // Saving a gradient that's already in Mine, or a preset, adds nothing.
+        assert_eq!(again.save_gradient("Custom 3", dawn.gradient.clone()), dawn.id);
+        let preset = crate::backgrounds::presets::gradients()[0].clone();
+        assert_eq!(again.save_gradient("Custom 4", preset.gradient.clone()), preset.id);
+        assert_eq!(again.saved_gradients().len(), 2);
+        let dawn_id = dawn.id.clone();
+        again.delete_gradient(&dawn_id);
+        assert_eq!(again.saved_gradients().len(), 1);
+        assert!(!again.is_favorite(&dawn_id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -28,6 +28,9 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   inputs `.large()`, sliders are `ui::slider` (a light track that fills lighter).
 - `src/studio.rs`: the recording screen (hero headline, true-aspect preview, Record pill,
   floating cards around it; docks into one column below 1200 px).
+- Recordings live in `~/Library/Application Support/Clipper/recordings` (`recorder::working_root`)
+  until exported; the save folder only gets exports. Older `~/Movies/Clipper/.sessions` are moved
+  there at launch.
 - `src/home.rs`: the Library (start screen): scans recordings, exports and screenshots,
   background thumbnails cached in `~/Library/Caches/Clipper/thumbs`, virtualized masonry.
 - `src/editing/`: trim/split/cut logic (pure, unit tested); everything downstream reads

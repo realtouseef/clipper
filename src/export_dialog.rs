@@ -5,7 +5,7 @@
 use crate::theme as tk;
 use crate::formats::{self, COLOR_CHOICES, Dither, Estimate, ExportJob, FPS_CHOICES, Options, Owned, WIDTH_CHOICES};
 use crate::knob::Knob;
-use crate::{Clipper, Stage, button, note};
+use crate::{Clipper, Stage, note};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
@@ -151,7 +151,8 @@ impl Clipper {
     }
 
     fn start_export(&mut self, cx: &mut Context<Self>) {
-        let opts = self.export_opts.clone();
+        let mut opts = self.export_opts.clone();
+        opts.name = self.export_name.read(cx).value().to_string();
         if !(opts.mp4 || opts.gif || opts.webp) {
             return;
         }
@@ -303,20 +304,33 @@ impl Clipper {
         let n = [o.mp4, o.gif, o.webp].iter().filter(|b| **b).count();
         let saved = (!d.saved.is_empty()).then(|| {
             let first = d.saved[0].clone();
+            // What was saved on the left, Show in Finder on the right.
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded(px(12.))
+                .items_center()
+                .gap(px(tk::S3))
+                .p(px(tk::S4))
+                .rounded(px(tk::R_CONTROL))
                 .bg(rgb(tk::card()))
-                .child(div().text_size(px(tk::T11)).text_color(rgb(tk::success())).child("Saved"))
-                .children(d.saved.iter().map(|p| {
-                    div().text_size(px(tk::T11)).truncate().child(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
-                }))
+                .border_1()
+                .border_color(crate::ui::hairline())
                 .child(
-                    button("export-reveal", "Show in Finder", cx)
-                        .small()
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(px(tk::T11)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::success())).child("Saved"))
+                        .children(d.saved.iter().map(|p| {
+                            div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).truncate().child(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                        })),
+                )
+                .child(
+                    crate::ui::secondary_button("export-reveal")
+                        .flex_none()
+                        .icon(crate::editor::icons::folder())
+                        .label("Show in Finder")
                         .on_click(move |_, _, _| {
                             let _ = std::process::Command::new("open").arg("-R").arg(&first).spawn();
                         }),
@@ -342,6 +356,11 @@ impl Clipper {
                     .child(div().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).child("Export"))
                     .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(crate::display_path(&self.out_dir))),
             )
+            .child(crate::ui::field(
+                "File name (optional)",
+                None,
+                gpui_kit::component::input::Input::new(&self.export_name).large().disabled(busy),
+            ))
             .child(format_row("fmt-mp4", "MP4", "H.264 with audio", o.mp4, est.and_then(|e| e.mp4), false, |o, v| o.mp4 = v, cx))
             .child(format_row("fmt-gif", "GIF", "no audio", o.gif, est.and_then(|e| e.gif), true, |o, v| o.gif = v, cx))
             .children(gif_opts)
@@ -373,21 +392,22 @@ impl Clipper {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_end()
-                    .gap_2()
+                    .gap(px(tk::S2))
                     .px_5()
                     .py_4()
                     .border_t_1()
                     .border_color(crate::ui::hairline())
                     .child(if busy {
-                        button("export-cancel", "Cancel export", cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        crate::ui::secondary_button("export-cancel").h(px(tk::BUTTON_H)).px(px(tk::S6)).label("Cancel export").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(r) = &this.export.run {
                                 r.job.cancel();
                             }
                             cx.notify();
                         }))
                     } else {
-                        button("export-close", "Close", cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        crate::ui::secondary_button("export-close").h(px(tk::BUTTON_H)).px(px(tk::S6)).label("Close").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.export.open = false;
                             this.export.estimating = None;
                             cx.notify();

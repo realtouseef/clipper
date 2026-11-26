@@ -227,7 +227,7 @@ impl Island {
     }
 
     fn has_script(&self, cx: &App) -> bool {
-        self.clipper.read(cx).prompter.active_text().is_some()
+        self.clipper.read(cx).prompter_script().is_some()
     }
 
     /// Applies an event. `script`: a script is loaded. (Callers inside `Clipper::update`
@@ -374,7 +374,7 @@ impl Island {
         if self.text.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let Some(text) = self.clipper.read(cx).prompter.active_text().map(str::to_string) else {
+        let Some(text) = self.clipper.read(cx).prompter_script().map(str::to_string) else {
             self.text = None;
             return;
         };

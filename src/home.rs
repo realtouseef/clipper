@@ -422,7 +422,7 @@ impl Library {
             toast: None,
             toast_seq: 0,
             focus: cx.focus_handle(),
-            folders: (crate::recorder::sessions_root().join(".sessions"), exports, screenshots),
+            folders: (crate::recorder::working_root(), exports, screenshots),
             shot_key,
             _scan: None,
             _subs: subs,

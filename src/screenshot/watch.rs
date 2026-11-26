@@ -33,11 +33,28 @@ pub fn system_dir() -> PathBuf {
     }
 }
 
-/// A macOS screenshot file (not a hidden temp file, not one of Clipper's own `Screenshot_…`).
+/// A macOS screenshot file: not a hidden temp file, and none of Clipper's own (its
+/// `Screenshot_…` captures, or an edited copy `…_edited_<time>.png`, which the image editor
+/// saves next to the original and so carries the original's "Screenshot …" name).
 pub fn is_system_screenshot(name: &str, prefixes: &[String]) -> bool {
     let lower = name.to_lowercase();
     let image = [".png", ".jpg", ".jpeg", ".heic", ".tiff"].iter().any(|e| lower.ends_with(e));
-    image && !name.starts_with('.') && !name.starts_with("Screenshot_") && prefixes.iter().any(|p| name.starts_with(p.as_str()))
+    let ours = name.starts_with("Screenshot_") || name.contains("_edited_");
+    image && !name.starts_with('.') && !ours && prefixes.iter().any(|p| name.starts_with(p.as_str()))
+}
+
+/// Files Clipper wrote itself this run (an editor export under any name): never reported.
+static OWN: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Records a file Clipper is about to write, so the watcher skips it.
+pub fn mark_own(path: &Path) {
+    if let Ok(mut own) = OWN.lock() {
+        own.get_or_insert_with(HashSet::new).insert(path.to_path_buf());
+    }
+}
+
+fn is_own(path: &Path) -> bool {
+    OWN.lock().is_ok_and(|own| own.as_ref().is_some_and(|s| s.contains(path)))
 }
 
 pub struct Watcher {
@@ -60,7 +77,7 @@ impl Watcher {
     /// Screenshots saved since the last call (macOS writes a hidden temp file and renames it,
     /// so a visible file is complete).
     pub fn poll(&mut self) -> Vec<PathBuf> {
-        let mut new: Vec<PathBuf> = list(&self.dir, &self.prefixes).into_iter().filter(|p| !self.seen.contains(p)).collect();
+        let mut new: Vec<PathBuf> = list(&self.dir, &self.prefixes).into_iter().filter(|p| !self.seen.contains(p) && !is_own(p)).collect();
         new.sort();
         self.seen.extend(new.iter().cloned());
         new
@@ -88,6 +105,8 @@ mod tests {
         assert!(is_system_screenshot("Screen Shot 2020-01-01 at 10.00.00.jpg", &p));
         assert!(!is_system_screenshot(".Screenshot 2026-11-08 at 12.46.51 AM.png", &p), "temp file");
         assert!(!is_system_screenshot("Screenshot_20261108-104455.png", &p), "Clipper's own");
+        assert!(!is_system_screenshot("Screenshot 2026-11-08 at 12.46.51\u{202f}AM_edited_20261126-101010.png", &p), "an edited copy");
+        assert!(!is_system_screenshot("Screenshot 2026-11-08 at 12.46.51 AM_edited_20261126-101010-2.png", &p), "an edited copy");
         assert!(!is_system_screenshot("Screen Recording 2026-11-08.mov", &p));
         assert!(!is_system_screenshot("holiday.png", &p));
 

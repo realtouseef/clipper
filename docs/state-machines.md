@@ -42,6 +42,7 @@ struct) and add it here.
 | `playing` and `audio_restart` | `audio_restart` is a one-shot "restart audio at the playhead on the next tick" signal, not a phase. |
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `confirm_reset` | A single "asked, waiting for the second click" flag. |
+| `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off. |
 | Menu bar presence (`menubar::window_hidden`) | A global fact read by the camera, microphone meter and animation code to stay off while the window is closed. |
 | Selections (`selected` zoom, `edit_sel` segment, `cap_selected`) | Different lists; clearing one doesn't imply the others. |
 

@@ -531,7 +531,7 @@ impl BgPicker {
     /// A gradient swatch: a large rendered preview, ink outline when selected.
     fn grad_swatch(&self, id: &str, name: String, g: &Gradient, on: bool, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> AnyElement {
         let t = thumb(&format!("g:{id}:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144)));
-        ui::swatch(SharedString::from(format!("gs-{id}")), on, div().size_full().children(t.map(|t| img(t).size_full().object_fit(ObjectFit::Cover))))
+        ui::swatch(SharedString::from(format!("gs-{id}")), on, div().size_full().children(t.map(|t| img(t).size_full().rounded(px(ui::SWATCH_FILL_R)).object_fit(ObjectFit::Cover))))
             .h(px(SWATCH_H))
             .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
@@ -584,7 +584,7 @@ impl BgPicker {
         // Custom: the current gradient when it's none of the swatches, else a plus.
         let custom_on = self.custom_open || (current.is_some() && !any_selected && !mine_selected);
         let custom_fill = match (&current, custom_on) {
-            (Some(g), true) => thumb(&format!("custom:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144))).map(|t| img(t).size_full().object_fit(ObjectFit::Cover).into_any_element()),
+            (Some(g), true) => thumb(&format!("custom:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144))).map(|t| img(t).size_full().rounded(px(ui::SWATCH_FILL_R)).object_fit(ObjectFit::Cover).into_any_element()),
             _ => None,
         };
         grid = grid.child(
@@ -623,7 +623,39 @@ impl BgPicker {
             let mut mg = div().grid().grid_cols(3).gap(px(ui::S2));
             for g in &mine {
                 let on = !self.custom_open && matches(&g.gradient);
-                mg = mg.child(self.grad_swatch(&g.id, g.name.clone(), &g.gradient, on, cx, pick(g.gradient.clone())));
+                let id = g.id.clone();
+                let group = SharedString::from(format!("mine-{}", g.id));
+                // A trash button over the swatch on hover removes it from Mine.
+                let delete = div()
+                    .id(SharedString::from(format!("gdel-{}", g.id)))
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(tk::scrim(0.7))
+                    .cursor_pointer()
+                    .opacity(0.0)
+                    .group_hover(group.clone(), |d| d.opacity(1.0))
+                    .hover(|d| d.bg(rgb(tk::error())))
+                    .child(crate::editor::icons::trash().size(px(14.)).text_color(rgb(tk::WHITE)))
+                    .tooltip(|w, cx| Tooltip::new("Remove from Mine").build(w, cx))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        library::global().lock().unwrap().delete_gradient(&id);
+                        cx.notify();
+                    }));
+                mg = mg.child(
+                    div()
+                        .id(SharedString::from(format!("gwrap-{}", g.id)))
+                        .group(group)
+                        .relative()
+                        .child(self.grad_swatch(&g.id, g.name.clone(), &g.gradient, on, cx, pick(g.gradient.clone())))
+                        .child(delete),
+                );
             }
             out.push(ui::field("Mine", None, mg).into_any_element());
         }
@@ -1292,7 +1324,8 @@ impl BgPicker {
                     .id(("solid", i))
                     .size(px(34.))
                     .p(px(3.))
-                    .rounded(px(10.))
+                    // Concentric with the color: its 7 px radius plus the 3 px gap and 2 px ring.
+                    .rounded(px(12.))
                     .border_2()
                     .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { gpui_kit::transparent_black() })
                     .cursor_pointer()

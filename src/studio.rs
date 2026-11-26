@@ -1,8 +1,8 @@
 //! The recording screen (idle, before the first take): a hero composition. A top bar (app
 //! name, the Full screen / Region choice, help), a big headline, the live preview at the
 //! output's true aspect ratio, one white Record pill, and floating cards around the preview:
-//! Format and Scene and Microphone on the left, Webcam and Captions and More settings on the
-//! right. Below 1200 px wide the cards dock into one scrollable column on the right.
+//! Format, Scene and Microphone on the left, Webcam, Captions, Teleprompter and More settings
+//! on the right. Below 1200 px wide the cards dock into one scrollable column on the right.
 //!
 //! Every card reuses the section builders the editor's panel uses, so nothing is lost.
 
@@ -83,7 +83,7 @@ impl Clipper {
 
         let body = if wide {
             let left = vec![self.format_card(cx), self.scene_card(cx), self.mic_card()];
-            let right = vec![self.webcam_card(cx), self.captions_card(window, cx), self.more_card(cx)];
+            let right = vec![self.webcam_card(cx), self.captions_card(window, cx), self.teleprompter_card(cx), self.more_card(cx)];
             div()
                 .flex_1()
                 .min_h_0()
@@ -100,6 +100,7 @@ impl Clipper {
                 self.scene_card(cx),
                 self.mic_card(),
                 self.captions_card(window, cx),
+                self.teleprompter_card(cx),
                 self.more_card(cx),
             ];
             div().flex_1().min_h_0().flex().gap(px(GAP)).px(px(GAP)).child(hero).child(column("studio-dock", DOCK_W, 0, cards))
@@ -154,6 +155,11 @@ impl Clipper {
 
     fn mic_card(&self) -> Div {
         card("Microphone").child(self.mic.clone())
+    }
+
+    /// The teleprompter in plain sight: a switch, then the script and its settings when on.
+    fn teleprompter_card(&self, cx: &mut Context<Self>) -> Div {
+        card("Teleprompter").child(self.teleprompter_body(cx))
     }
 
     fn scene_card(&self, cx: &mut Context<Self>) -> Div {

@@ -580,8 +580,13 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
 
 // ---------- swatch ----------
 
+/// Corner radius for an image inside a `swatch` (inside its 1 px edge). Images aren't
+/// clipped by a parent's rounded corners, so they round themselves to this.
+pub const SWATCH_FILL_R: f32 = R_CONTROL - 1.0;
+
 /// A color or gradient swatch: 12 px radius; selected gets a 2 px violet outline with a 2 px
-/// gap. `fill` is the swatch's own content (a color or a gradient image).
+/// gap, concentric with the swatch. `fill` is the swatch's own content (a color, or an image
+/// rounded to `SWATCH_FILL_R`).
 pub fn swatch(id: impl Into<ElementId>, selected: bool, fill: impl IntoElement) -> Stateful<Div> {
     focusable(
         div()

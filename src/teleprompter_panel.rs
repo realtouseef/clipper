@@ -15,6 +15,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Div, EntityId, SharedString, Window, div, px};
 
 impl Clipper {
+    /// The script the island shows: the active one, while the teleprompter is switched on.
+    pub(crate) fn prompter_script(&self) -> Option<&str> {
+        if self.prompter_on { self.prompter.active_text() } else { None }
+    }
+
     /// What the island reads each frame.
     pub(crate) fn island_feed(&self, cx: &App) -> Feed {
         let rec = self.recorder.as_ref();
@@ -30,7 +35,7 @@ impl Clipper {
 
     /// Passes a recording event to the island.
     pub(crate) fn island_send(&mut self, event: Event, cx: &mut Context<Self>) {
-        let script = self.prompter.active_text().is_some();
+        let script = self.prompter_script().is_some();
         if let Some((_, e)) = &self.island {
             e.update(cx, |i, cx| i.send(event, script, cx));
         }
@@ -62,7 +67,7 @@ impl Clipper {
             A::Slower => self.prompter_wpm_step(-1, cx),
             _ => {}
         }
-        let (script, wpm) = (self.prompter.active_text().is_some(), self.prompter.settings.wpm);
+        let (script, wpm) = (self.prompter_script().is_some(), self.prompter.settings.wpm);
         e.update(cx, |i, cx| i.hotkey(action, script, wpm, cx));
     }
 
@@ -119,6 +124,34 @@ impl Clipper {
         self.script_name.update(cx, |s, cx| s.set_value(name, window, cx));
     }
 
+    /// Switches the teleprompter on or off for this session (the island re-reads the script).
+    pub(crate) fn set_prompter_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.prompter_on == on {
+            return;
+        }
+        self.prompter_on = on;
+        self.prompter_rev += 1;
+        if !on {
+            self.close_preview(cx);
+        }
+        cx.notify();
+    }
+
+    /// The teleprompter on/off switch, then (when on) its settings. The same body for the
+    /// recording screen's card and the editor's Output tab.
+    pub(crate) fn teleprompter_body(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.prompter_on;
+        let toggle = Switch::new("tp-on").cursor_pointer().large().checked(on).on_click(cx.listener(|this, v: &bool, _, cx| this.set_prompter_on(*v, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tk::S3))
+            // Label left, switch right, like the Webcam card.
+            .child(div().flex().items_center().justify_between().gap(px(tk::S3)).child(div().text_size(px(tk::T13)).font_weight(gpui_kit::FontWeight::MEDIUM).child("Use while recording")).child(toggle))
+            .when(!on, |d| d.child(note("Your script scrolls above every app while you record, never in the video. Off each time Clipper opens.")))
+            .when(on, |d| d.child(self.teleprompter_section(cx)))
+    }
+
     fn select_script(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         self.prompter.active = id;
         self.prompter_rev += 1;
@@ -156,7 +189,9 @@ impl Clipper {
                 return;
             }
         }
-        let script = self.prompter.active_text().is_some();
+        // Previewing is asking for the teleprompter.
+        self.set_prompter_on(true, cx);
+        let script = self.prompter_script().is_some();
         if let Some((_, e)) = &self.island {
             // Still leaving: come back.
             e.update(cx, |i, cx| i.send(Event::Preview, script, cx));
@@ -208,7 +243,7 @@ impl Clipper {
         }));
         let words = store.active().map_or(0, |sc| scroll::count_words(&sc.text));
         let summary = if words == 0 {
-            "Paste or import a script to use the teleprompter.".to_string()
+            "No script yet.".to_string()
         } else {
             format!(
                 "{words} {} · about {} at {:.0} wpm",
@@ -250,7 +285,7 @@ impl Clipper {
             .w_full()
             .disabled(!idle && !previewing)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_preview(cx)));
-        let reset = ui::secondary_button("tp-reset").label("Reset position").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let reset = ui::ghost_button("tp-reset").label("Reset position").w_full().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             island::reset_anchors();
             if let Some((_, e)) = &this.island {
                 e.update(cx, |i, cx| i.reset_position(cx));
@@ -284,7 +319,7 @@ impl Clipper {
                         d.child(div().flex().items_center().gap(px(tk::S2)).child(div().flex_1().child(Input::new(&self.script_name).large())).children(delete))
                     })
                     .child(Textarea::new(&self.script_input).large())
-                    .child(div().flex().items_center().justify_between().gap(px(tk::S2)).child(note(&summary).flex_1()).child(import)),
+                    .child(div().flex().items_center().justify_between().gap(px(tk::S2)).child(note(&summary).flex_1().min_w_0()).child(import.flex_none())),
             ))
             .child(self.knob(Knob::PromptSpeed, "Speed", cx))
             .child(self.knob(Knob::PromptSize, "Text size", cx))
@@ -301,7 +336,8 @@ impl Clipper {
                         cx.notify();
                     })),
             )
-            .child(div().flex().gap(px(tk::S2)).child(div().flex_1().child(preview)).child(reset))
+            // Stacked: side by side the two labels don't fit a 300 px card.
+            .child(div().flex().flex_col().gap(px(tk::S2)).child(preview).child(reset))
             .child(note(&format!(
                 "Shown above every app while you record, never in the recording. Drag it to a corner or anywhere. \
                  {} expand or collapse, {} play or pause, {} / {} faster or slower, {} back 5 s, {} start over.",
