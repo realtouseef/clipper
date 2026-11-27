@@ -19,7 +19,7 @@ struct) and add it here.
 | Library overlay | `home::Overlay` | None, Create, Menu(path), Rename(path) | One menu or dialog over the grid at a time. |
 | Library thumbnail | `home::Slot` (per item) | Loading, Ready, Failed | At most 4 in flight; Ready ones far from view are released. |
 | Library delete | `home::Deleted` (in an `Option`) | none / waiting out the 5 s undo | A new delete finishes the previous one. |
-| Pointer gesture (main window) | `timeline::Gesture` | None, Seek, Zoom, Trim, Cam, Knob | One gesture at a time. `Trim` carries the edit from before the drag, which becomes a single undo step on release (`finish_gesture`). `holds_playback()` pauses preview playback and audio. |
+| Pointer gesture (main window) | `timeline::Gesture` | None, Seek, Zoom, Blur, BlurBox, Trim, Cam, Knob | One gesture at a time. `Blur` drags a blur box's span on the timeline, `BlurBox` moves it, or resizes it by a corner (both axes) or an edge (one axis), on the preview (`redact::BoxDrag`, `redact::Grip`); both save `redactions.json` on release. `Trim` carries the edit from before the drag, which becomes a single undo step on release (`finish_gesture`). `holds_playback()` pauses preview playback and audio. |
 | Idle webcam preview | `webcam::LivePreview` | Off, Running(Live), Failed | `Failed` sticks (no retry loop against a denied camera) until the device or switch changes (`restart_live`). Stopped whenever the window is closed. |
 | Recording webcam bubble | `cam_bubble::Feed` | Waiting{until}, Running{live, since} | Retries a failed or frozen feed; waits after the webcam is switched back on. |
 | Caption being typed | `captions_panel::CaptionEdit` (in an `Option`) | none / editing line i | The text field and the subscription that saves it on Enter or blur live and die together. |
@@ -42,9 +42,9 @@ struct) and add it here.
 | `playing` and `audio_restart` | `audio_restart` is a one-shot "restart audio at the playhead on the next tick" signal, not a phase. |
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `confirm_reset` | A single "asked, waiting for the second click" flag. |
-| `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off. |
+| `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off; a recording opens the island (and its countdown) only when that is `Some`. |
 | Menu bar presence (`menubar::window_hidden`) | A global fact read by the camera, microphone meter and animation code to stay off while the window is closed. |
-| Selections (`selected` zoom, `edit_sel` segment, `cap_selected`) | Different lists; clearing one doesn't imply the others. |
+| Selections (`selected` zoom, `blur_sel` blur box, `edit_sel` segment, `cap_selected`) | Different lists; clearing one doesn't imply the others. Selecting a blur box clears the zoom and segment selections (`select_blur`), and the other way round. |
 
 ## Checking
 

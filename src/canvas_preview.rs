@@ -259,10 +259,25 @@ pub enum CamShow {
     Frame(crate::webcam::CamImage),
 }
 
+/// A box hiding part of the screen (see `redact`): where it sits on the recorded screen
+/// (x, y, w, h in video px) and what it shows there.
+pub struct RedactLayer {
+    pub rect: (f32, f32, f32, f32),
+    pub fill: RedactFill,
+}
+
+pub enum RedactFill {
+    /// A blurred or pixelated patch of the frame, stretched over the box.
+    Image(Arc<RenderImage>),
+    Color(gpui::Rgba),
+}
+
 /// The composited canvas for one moment.
 /// `frame` is a full-screen preview frame (any resolution, scaled to `rec` size); `crop` is the
 /// camera window (x, y, w, h) in video pixels; `cursor` is the cursor position in video pixels;
-/// `webcam` is what to show in the layout's webcam spot at this moment.
+/// `webcam` is what to show in the layout's webcam spot at this moment; `redactions` cover
+/// parts of the screen (under the corners, cursor and webcam, like the export).
+#[allow(clippy::too_many_arguments)]
 pub fn canvas_preview(
     art: &CanvasArt,
     frame: Arc<RenderImage>,
@@ -274,6 +289,7 @@ pub fn canvas_preview(
     ripples: &[(crate::clicks::Click, f32)],
     click: crate::clicks::ClickStyle,
     anim: Option<(Arc<RenderImage>, &[(Arc<RenderImage>, (f32, f32, f32, f32))])>,
+    redactions: Vec<RedactLayer>,
 ) -> Div {
     let (show_cam, webcam) = match webcam {
         CamShow::Hidden => (false, None),
@@ -377,7 +393,15 @@ pub fn canvas_preview(
                     -(y as f32) * ky,
                     rec.width as f32 * kx,
                     rec.height as f32 * ky,
-                )),
+                ))
+                .children(redactions.into_iter().map(|r| {
+                    let (rx, ry, rw, rh) = r.rect;
+                    let (l, t, w, h) = ((rx - x as f32) * kx, (ry - y as f32) * ky, rw * kx, rh * ky);
+                    match r.fill {
+                        RedactFill::Image(img) => layer(img, l, t, w, h).into_any_element(),
+                        RedactFill::Color(c) => div().absolute().left(px(l)).top(px(t)).w(px(w)).h(px(h)).bg(c).into_any_element(),
+                    }
+                })),
         )
         .when_some(split.zip(webcam.as_ref()), |d, (cam, image)| d.child(split_video(cam, image)))
         .when(anim.is_none(), |d| d.child(stage_layer(art.corners.clone(), art.size)))

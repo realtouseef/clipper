@@ -6,6 +6,7 @@
 
 use crate::theme as tk;
 use crate::editing::{self, remap};
+use crate::redact::{self, BoxDrag, SpanDrag};
 use crate::zoom::{self, DEPTHS, ZoomRegion};
 use crate::{Clipper, Stage, field, note, section};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -39,15 +40,6 @@ const OUTER: f32 = tk::S4;
 
 const DEPTH_LABELS: [&str; 5] = ["1.25×", "1.5×", "2×", "2.5×", "3×"];
 
-/// How a zoom block is being dragged.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ZoomDrag {
-    /// Moving it; `grab` is the pointer's offset from the region start (raw time).
-    Move { grab: f64 },
-    Start,
-    End,
-}
-
 /// The one pointer gesture in progress in the main window. Only one can run at a time, so
 /// it's one value rather than a flag per kind; it ends on mouse up (or when the button is
 /// found released on a move).
@@ -58,7 +50,11 @@ pub enum Gesture {
     /// Scrubbing the playhead on the timeline.
     Seek,
     /// Moving or resizing zoom `index`.
-    Zoom { index: usize, how: ZoomDrag },
+    Zoom { index: usize, how: SpanDrag },
+    /// Moving or lengthening blur box `index` on the timeline.
+    Blur { index: usize, how: SpanDrag },
+    /// Moving or resizing blur box `index` on the preview.
+    BlurBox { index: usize, how: BoxDrag },
     /// Dragging the clip's start or end edge: the pointer's x and the scale when it started
     /// (the timeline rescales as the clip gets shorter), and the edit before the drag, which
     /// becomes the one undo step for the whole drag.
@@ -72,7 +68,7 @@ pub enum Gesture {
 impl Gesture {
     /// Timeline gestures hold playback (and preview audio) while they run.
     pub fn holds_playback(&self) -> bool {
-        matches!(self, Gesture::Seek | Gesture::Zoom { .. } | Gesture::Trim { .. })
+        matches!(self, Gesture::Seek | Gesture::Zoom { .. } | Gesture::Trim { .. } | Gesture::Blur { .. } | Gesture::BlurBox { .. })
     }
 }
 
@@ -117,7 +113,7 @@ impl Clipper {
     }
 
     /// Raw time under window x.
-    fn time_at(&self, x: Pixels, window: &Window) -> f64 {
+    pub(crate) fn time_at(&self, x: Pixels, window: &Window) -> f64 {
         self.edit.output_to_source(self.out_at(x, window))
     }
 
@@ -136,7 +132,7 @@ impl Clipper {
         if self.tl_collapsed {
             return 8.0 + TOOLBAR_H + 8.0;
         }
-        let mut rows = RULER_H + VIDEO_H + ZOOM_H + ROW_GAP * 2.0;
+        let mut rows = RULER_H + VIDEO_H + ZOOM_H + self.blur_row_h() + ROW_GAP * 3.0;
         if self.edited_caps.as_ref().is_some_and(|c| !c.lines.is_empty()) && self.cap.enabled {
             rows += CAP_H + ROW_GAP;
         }
@@ -260,8 +256,11 @@ impl Clipper {
             "space" => self.toggle_play(),
             "s" => self.split_at_playhead(),
             "z" => self.add_zoom_at(self.playhead),
+            "b" => self.add_blur_at(self.playhead),
             "backspace" | "delete" => {
-                if self.selected.is_some() {
+                if self.blur_sel.is_some() {
+                    self.delete_blur();
+                } else if self.selected.is_some() {
                     self.delete_selected();
                 } else {
                     self.delete_segment();
@@ -269,6 +268,7 @@ impl Clipper {
             }
             "escape" => {
                 self.selected = None;
+                self.blur_sel = None;
                 self.edit_sel = None;
                 self.confirm_reset = false;
             }
@@ -289,22 +289,24 @@ impl Clipper {
             return;
         }
         self.selected = None;
+        self.blur_sel = None;
         self.playing = false;
         self.seek_output(self.out_at(ev.position.x, window));
         self.gesture = Gesture::Seek;
         cx.notify();
     }
 
-    fn on_zoom_down(&mut self, i: usize, how: ZoomDrag, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_down(&mut self, i: usize, how: SpanDrag, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if !self.editing() || i >= self.zooms.len() {
             return;
         }
         let how = match how {
-            ZoomDrag::Move { .. } => ZoomDrag::Move { grab: self.time_at(ev.position.x, window) - self.zooms[i].start },
+            SpanDrag::Move { .. } => SpanDrag::Move { grab: self.time_at(ev.position.x, window) - self.zooms[i].start },
             k => k,
         };
         self.selected = Some(i);
+        self.blur_sel = None;
         self.edit_sel = None;
         self.panel = crate::Panel::Zoom;
         self.gesture = Gesture::Zoom { index: i, how };
@@ -385,28 +387,35 @@ impl Clipper {
                 let t = self.time_at(ev.position.x, window);
                 let (lo, hi) = self.neighbors(i);
                 let r = &mut self.zooms[i];
-                match how {
-                    ZoomDrag::Move { grab } => {
-                        let len = r.len();
-                        r.start = (t - grab).clamp(lo, (hi - len).max(lo));
-                        r.end = r.start + len;
-                    }
-                    ZoomDrag::Start => r.start = t.clamp(lo, r.end - zoom::MIN_LEN),
-                    ZoomDrag::End => r.end = t.clamp(r.start + zoom::MIN_LEN, hi),
-                }
+                (r.start, r.end) = redact::drag_span((r.start, r.end), how, t, (lo, hi), zoom::MIN_LEN);
                 self.recompute();
             }
+            Gesture::Blur { index: i, how } => {
+                let t = self.time_at(ev.position.x, window);
+                let d = self.duration();
+                if let Some(r) = self.blurs.get_mut(i) {
+                    (r.start, r.end) = redact::drag_span((r.start, r.end), how, t, (0.0, d), redact::MIN_LEN);
+                    // Keep the box on the preview while its span moves.
+                    if !r.active_at(self.playhead) {
+                        self.playhead = if self.playhead < r.start { r.start } else { (r.end - editing::FRAME).max(r.start) };
+                        self.keep_playhead_in_edit();
+                    }
+                }
+            }
+            Gesture::BlurBox { index: i, how } => self.drag_blur_box(i, how, ev.position),
         }
         cx.notify();
     }
 
     /// Ends the gesture; a trim becomes one undoable edit.
     pub(crate) fn finish_gesture(&mut self) {
-        if let Gesture::Trim { orig, .. } = std::mem::take(&mut self.gesture) {
-            if orig != self.edit {
+        match std::mem::take(&mut self.gesture) {
+            Gesture::Trim { orig, .. } if orig != self.edit => {
                 self.edit_history.push(orig);
                 self.after_edit();
             }
+            Gesture::Blur { .. } | Gesture::BlurBox { .. } => self.save_blurs(),
+            _ => {}
         }
     }
 
@@ -456,7 +465,8 @@ impl Clipper {
                 d.child(div().id("muted").child(crate::editor::icons::muted().size(px(tk::ICON_SM))).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No microphone audio").build(w, cx)))
             }))
             .when(caps.is_some(), |d| d.child(label("Captions", CAP_H)))
-            .child(label("Zoom", ZOOM_H));
+            .child(label("Zoom", ZOOM_H))
+            .child(div().h(px(self.blur_row_h())).pt(px(4.)).child("Blur"));
 
         // Ruler: a label every `step` seconds of output time, at least ~70 px apart.
         let step = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
@@ -542,6 +552,7 @@ impl Clipper {
                         cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                             this.edit_sel = Some(i);
                             this.selected = None;
+                            this.blur_sel = None;
                             cx.notify();
                         }),
                     );
@@ -711,7 +722,7 @@ impl Clipper {
                     }
                     let selected = self.selected == Some(i);
                     let text = format!("{}{}", DEPTH_LABELS[depth_index(r.depth)], if r.manual { ", fixed" } else { "" });
-                    let zhandle = |side: ZoomDrag, id: &'static str, cx: &mut Context<Self>| {
+                    let zhandle = |side: SpanDrag, id: &'static str, cx: &mut Context<Self>| {
                         div()
                             .id((id, i * 1000 + (o * 10.0) as usize))
                             .absolute()
@@ -742,9 +753,9 @@ impl Clipper {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if selected { tk::on_selected() } else { tk::text() }))
                             .child(div().truncate().px_2().child(text))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_zoom_down(i, ZoomDrag::Move { grab: 0.0 }, ev, window, cx)))
-                            .when(lo == r.start, |d| d.child(zhandle(ZoomDrag::Start, "zs", cx).left_0()))
-                            .when(hi == r.end, |d| d.child(zhandle(ZoomDrag::End, "ze", cx).right_0())),
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_zoom_down(i, SpanDrag::Move { grab: 0.0 }, ev, window, cx)))
+                            .when(lo == r.start, |d| d.child(zhandle(SpanDrag::Start, "zs", cx).left_0()))
+                            .when(hi == r.end, |d| d.child(zhandle(SpanDrag::End, "ze", cx).right_0())),
                     );
                 }
             }
@@ -754,6 +765,7 @@ impl Clipper {
         // at a plain split.
         let marks_top = RULER_H + ROW_GAP;
         let marks_h = VIDEO_H;
+        let blur_row = self.blur_row(x_of, pps, w, cx);
         let markers = editing.then(|| {
             self.edit.joins().into_iter().filter_map(move |(o, real)| {
                 let x = x_of(o);
@@ -813,6 +825,7 @@ impl Clipper {
             .child(video)
             .children(cap_row)
             .child(zoom_row)
+            .child(blur_row)
             .child(scrollbar)
             .children(cam_row)
             .children(markers.into_iter().flatten())
@@ -879,13 +892,17 @@ impl Clipper {
             cx.notify();
         }));
         // Deletes the selected zoom, or ripple-deletes the selected segment.
-        let (del_tip, can_del) = if self.selected.is_some() {
+        let (del_tip, can_del) = if self.blur_sel.is_some() {
+            ("Delete the selected blur  ⌫", true)
+        } else if self.selected.is_some() {
             ("Delete the selected zoom  ⌫", true)
         } else {
             ("Delete segment  ⌫", self.edit_sel.is_some() && self.edit.segments.len() > 1)
         };
         let delete = ui::danger_icon_button("delete", icons::trash(), del_tip, cx).disabled(!editing || !can_del).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            if this.selected.is_some() {
+            if this.blur_sel.is_some() {
+                this.delete_blur();
+            } else if this.selected.is_some() {
                 this.delete_selected();
             } else {
                 this.delete_segment();
@@ -938,6 +955,15 @@ impl Clipper {
                 this.add_zoom_at(this.playhead);
                 cx.notify();
             }));
+        let add_blur = ui::secondary_button("add-blur")
+            .icon(icons::redact())
+            .label("Blur")
+            .tooltip("Hide part of the screen, from the playhead  B")
+            .disabled(!editing)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.add_blur_at(this.playhead);
+                cx.notify();
+            }));
         let suggest = ui::violet_button("suggest-zooms", cx)
             .icon(icons::sparkles())
             .label("Suggest zooms")
@@ -973,7 +999,7 @@ impl Clipper {
                     .child(zoom_in)
                     .child(fit),
             )
-            .child(div().flex_1().flex().items_center().justify_end().gap_2().child(add).child(suggest).child(collapse))
+            .child(div().flex_1().flex().items_center().justify_end().gap_2().child(add_blur).child(add).child(suggest).child(collapse))
     }
 
     // ---------- Zoom tab ----------

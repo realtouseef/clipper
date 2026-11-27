@@ -1,6 +1,7 @@
 mod audio;
 mod backgrounds;
 mod bg_picker;
+mod blur_panel;
 mod credits;
 mod cam_bubble;
 mod camera;
@@ -31,6 +32,7 @@ mod menubar;
 mod models;
 mod mic_settings;
 mod recorder;
+mod redact;
 mod region;
 mod screenshot;
 mod selector;
@@ -137,13 +139,15 @@ enum Panel {
     Layout,
     /// Zoom regions and camera follow.
     Zoom,
+    /// Blur, pixelate or solid boxes over sensitive parts (editor only).
+    Blur,
     Captions,
     /// Source, audio, export and screenshot settings.
     Output,
 }
 
 impl Panel {
-    const ALL: [Panel; 5] = [Panel::Scene, Panel::Layout, Panel::Zoom, Panel::Captions, Panel::Output];
+    const ALL: [Panel; 6] = [Panel::Scene, Panel::Layout, Panel::Zoom, Panel::Blur, Panel::Captions, Panel::Output];
 
     fn label(self) -> &'static str {
         match self {
@@ -151,6 +155,7 @@ impl Panel {
             Panel::Scene => "Scene",
             Panel::Captions => "Captions",
             Panel::Zoom => "Zoom",
+            Panel::Blur => "Blur",
             Panel::Output => "Output",
         }
     }
@@ -262,6 +267,12 @@ struct Clipper {
     auto_zoom: bool,
     /// Result of the last "Suggest zooms".
     suggest_note: Option<String>,
+    /// Boxes that hide sensitive parts of the screen (blur, pixelate, solid), in the order
+    /// they were added; saved next to the recording. `blur_sel` is the one being edited.
+    blurs: Vec<redact::Redaction>,
+    blur_sel: Option<usize>,
+    /// Preview looks of the blur and pixelate boxes on screen and what each was made from.
+    blur_art: Vec<(blur_panel::BlurKey, Arc<gpui_kit::RenderImage>)>,
     /// The edit (kept segments of the raw recording), its undo history, and the selected
     /// segment on the timeline.
     edit: editing::EditList,
@@ -556,6 +567,9 @@ impl Clipper {
             zooms: Vec::new(),
             motion,
             selected: None,
+            blurs: Vec::new(),
+            blur_sel: None,
+            blur_art: Vec::new(),
             auto_zoom: true,
             suggest_note: None,
             edit: editing::EditList::full(0.0),
@@ -877,11 +891,13 @@ impl Clipper {
         }
         self.hotkeys = Some(registration);
 
-        // The island counts down, then shows the script (or the pill) while recording.
+        // The island only comes up when the teleprompter is on with a script: it counts down,
+        // then shows the script while recording. Without it there's no island and no countdown
+        // (the countdown is a teleprompter setting).
         self.close_island_now(cx);
-        let countdown = self.prompter.settings.countdown;
-        let (island_display, script, scroll) =
-            (self.source().display_id(), self.prompter_script().is_some(), self.prompter.settings.start_with_recording);
+        let show_island = self.prompter_script().is_some();
+        let countdown = if show_island { self.prompter.settings.countdown } else { 0 };
+        let (island_display, scroll) = (self.source().display_id(), self.prompter.settings.start_with_recording);
         let (main, this) = (self.main_window, cx.entity());
         let webcam_bar = self.webcam.enabled;
         let border = match self.source() {
@@ -897,9 +913,11 @@ impl Clipper {
             }
             let bar = control_bar::open(this.clone(), webcam_bar, cx);
             this.update(cx, |c, _| c.bar = bar);
-            let first = island::machine::Event::Start { secs: countdown };
-            let isl = island::view::open(this.clone(), island::view::Mode::Recording, island_display, first, script, scroll, cx);
-            this.update(cx, |c, _| c.island = isl);
+            if show_island {
+                let first = island::machine::Event::Start { secs: countdown };
+                let isl = island::view::open(this.clone(), island::view::Mode::Recording, island_display, first, true, scroll, cx);
+                this.update(cx, |c, _| c.island = isl);
+            }
         });
 
         let muted = self.muted;
@@ -1129,6 +1147,7 @@ impl Clipper {
         let have_captions = captions.is_some();
         self.captions = captions;
         self.load_edit();
+        self.load_blurs();
         // Transcription runs only now, after Stop, in the background.
         if self.cap.enabled && !have_captions {
             self.panel = Panel::Captions;
@@ -1199,6 +1218,9 @@ impl Clipper {
         self.zooms.clear();
         self.selected = None;
         self.suggest_note = None;
+        self.blurs.clear();
+        self.blur_sel = None;
+        self.stale_images.extend(self.blur_art.drain(..).map(|(_, img)| img));
         self.edit = editing::EditList::full(0.0);
         if let Some(cache) = self.frame_cache.take() {
             self.stale_images.extend(cache.close());
@@ -1504,6 +1526,7 @@ impl Clipper {
                 self.showing_exact = exact.as_ref().is_some_and(|(_, best)| *best);
                 let exact = exact.map(|(f, _)| f);
                 let screen_frame = exact.unwrap_or_else(|| preview.frames[idx].clone());
+                let blurs = blur_panel::preview_layers(&self.blurs, &mut self.blur_art, &mut self.stale_images, &screen_frame, &rec, t);
                 let cam = match (&rec.webcam, &self.cam_frames) {
                     (Some(track), Some(frames)) if track.active_at(t) => {
                         CamShow::Frame(frames[idx.min(frames.len() - 1)].clone())
@@ -1522,6 +1545,7 @@ impl Clipper {
                     &if self.style.click.enabled { editing::remap::active_clicks(&self.edited_clicks, self.edit.source_to_output(t), self.style.click.duration) } else { Vec::new() },
                     self.style.click,
                     anim,
+                    blurs,
                 )
             }
             None => canvas_preview::canvas_preview(
@@ -1538,6 +1562,7 @@ impl Clipper {
                 &[],
                 self.style.click,
                 anim,
+                Vec::new(),
             ),
         };
 
@@ -1580,6 +1605,7 @@ impl Clipper {
                     }),
                 )
         });
+        let blur_handles = self.blur_handles(k, cx);
         let store = self.preview_bounds.clone();
         div()
             .relative()
@@ -1588,7 +1614,10 @@ impl Clipper {
             .rounded(px(canvas_preview::STAGE_RADIUS))
             .overflow_hidden()
             .child(content)
-            .child(gpui_kit::canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
+            // Pinned to the top-left: without an inset an absolute child sits where it would flow
+            // (below `content`), and every pointer mapping would be one preview height off.
+            .child(gpui_kit::canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .children(blur_handles)
             .children(cam_handle)
             .when_some(status, |d, (text, spin)| {
             d.child(
@@ -1620,6 +1649,8 @@ impl Clipper {
             "panel-tabs",
             Panel::ALL
                 .into_iter()
+                // Blur boxes belong to a recording: the tab is there only in the editor.
+                .filter(|p| *p != Panel::Blur || self.recording.is_some())
                 .map(|p| {
                     let on: ui::OnClick = Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.panel = p;
@@ -1664,6 +1695,7 @@ impl Clipper {
                 .child(self.zoom_panel(cx))
                 .child(section("Camera follow", self.camera_section(cx)))
                 .child(section("Cursor", self.cursor_section(cx))),
+            Panel::Blur => self.blur_panel(cx),
             Panel::Captions => self.captions_panel(cx),
             Panel::Output => div()
                 .flex()
@@ -1953,7 +1985,7 @@ impl Clipper {
         if self.confirm_discard {
             return Some(ui::dialog(
                 "Discard changes?",
-                "Cuts and zooms go back to the original recording. The recording itself is kept.",
+                "Cuts, zooms and blurs go back to the original recording. The recording itself is kept.",
                 vec![
                     ui::ghost_button("discard-no").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.confirm_discard = false;
@@ -1964,6 +1996,9 @@ impl Clipper {
                         this.reset_edits();
                         this.zooms.clear();
                         this.selected = None;
+                        this.blurs.clear();
+                        this.blur_sel = None;
+                        this.save_blurs();
                         cx.notify();
                     })),
                 ],
@@ -2379,6 +2414,50 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
                 }
             }
         }
+        // CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]: left-button drags (points) in the main
+        // window: press, 12 moves with the button held, release.
+        if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_DRAG") {
+            for one in spec.split(';') {
+                let v: Vec<f32> = one.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                if v.len() != 4 {
+                    continue;
+                }
+                let at = |f: f32| point(px(v[0] + (v[2] - v[0]) * f), px(v[1] + (v[3] - v[1]) * f));
+                let _ = cx.update(|cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at(0.0), ..Default::default() }), cx);
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at(0.0), click_count: 1, ..Default::default() }),
+                            cx,
+                        );
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                for s in 1..=12 {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    let _ = cx.update(|cx| {
+                        let _ = main.update(cx, |_, window, cx| {
+                            let ev = gpui::MouseMoveEvent { position: at(s as f32 / 12.0), pressed_button: Some(MouseButton::Left), ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(ev), cx);
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    });
+                }
+                let _ = cx.update(|cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at(1.0), click_count: 1, ..Default::default() }),
+                            cx,
+                        );
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+        }
         let _ = cx.update(|cx| {
             let mut others = 0;
             for w in cx.windows() {
@@ -2604,6 +2683,28 @@ fn main() {
                                 c.delete_segment();
                                 c.edit_sel = Some(2);
                                 c.seek_output(1.0);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    // CLIPPER_BLUR_DEMO: a blur, a pixelate and a solid box (two overlapping),
+                    // the first selected, paused inside them. Not saved.
+                    if std::env::var_os("CLIPPER_BLUR_DEMO").is_some() {
+                        cx.spawn(async move |this, cx| {
+                            while this.update(cx, |c, _| !matches!(c.stage, Stage::Review)).unwrap_or(false) {
+                                cx.background_executor().timer(Duration::from_millis(100)).await;
+                            }
+                            let _ = this.update(cx, |c, cx| {
+                                let a = |x, y, w, h| redact::Area { x, y, w, h };
+                                let mut list = vec![redact::Redaction::new(0.5, 3.5, a(0.3, 0.2, 0.35, 0.18)), redact::Redaction::new(1.0, 4.0, a(0.2, 0.55, 0.25, 0.2)), redact::Redaction::new(4.0, 6.0, a(0.6, 0.6, 0.2, 0.1))];
+                                list[1].effect = redact::Effect::Pixelate;
+                                list[2].effect = redact::Effect::Solid;
+                                c.blurs = list;
+                                c.select_blur(Some(0));
+                                c.playing = false;
+                                c.playhead = 1.5;
+                                c.keep_playhead_in_edit();
                                 cx.notify();
                             });
                         })

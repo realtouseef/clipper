@@ -263,14 +263,15 @@ pub fn pill_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
     row
 }
 
-/// A row of pill tabs that share the width equally (the settings panel's tabs).
+/// A row of pill tabs that fill the width (the settings panel's tabs): each as wide as its
+/// label, sharing what's left, so a long label like "Captions" never runs into the next.
 pub fn pill_tabs_fill(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     let id: ElementId = id.into();
     let mut row = div().flex().w_full().items_center().gap(px(2.));
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
         row = row.child(
             pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected)
-                .flex_1()
+                .flex_auto()
                 .min_w_0()
                 .px(px(2.))
                 .on_click(move |e, w, cx| on(e, w, cx)),
@@ -583,6 +584,19 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
 /// Corner radius for an image inside a `swatch` (inside its 1 px edge). Images aren't
 /// clipped by a parent's rounded corners, so they round themselves to this.
 pub const SWATCH_FILL_R: f32 = R_CONTROL - 1.0;
+
+/// A picture stretched to exactly fill its box, corners rounded to `radius`. Use it where the
+/// box's shape differs from the picture's: `img` keeps the picture's aspect ratio even when
+/// given a size, so it grows past the box and its bottom corners get clipped square.
+pub fn image_fill(image: std::sync::Arc<gpui_kit::RenderImage>, radius: f32) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let _ = window.paint_image(b, b, gpui_kit::Corners::all(px(radius)), image.clone(), 0, false);
+        },
+    )
+    .size_full()
+}
 
 /// A color or gradient swatch: 12 px radius; selected gets a 2 px violet outline with a 2 px
 /// gap, concentric with the swatch. `fill` is the swatch's own content (a color, or an image

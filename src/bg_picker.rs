@@ -531,7 +531,7 @@ impl BgPicker {
     /// A gradient swatch: a large rendered preview, ink outline when selected.
     fn grad_swatch(&self, id: &str, name: String, g: &Gradient, on: bool, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> AnyElement {
         let t = thumb(&format!("g:{id}:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144)));
-        ui::swatch(SharedString::from(format!("gs-{id}")), on, div().size_full().children(t.map(|t| img(t).size_full().rounded(px(ui::SWATCH_FILL_R)).object_fit(ObjectFit::Cover))))
+        ui::swatch(SharedString::from(format!("gs-{id}")), on, div().size_full().children(t.map(|t| ui::image_fill(t, ui::SWATCH_FILL_R))))
             .h(px(SWATCH_H))
             .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
@@ -584,7 +584,7 @@ impl BgPicker {
         // Custom: the current gradient when it's none of the swatches, else a plus.
         let custom_on = self.custom_open || (current.is_some() && !any_selected && !mine_selected);
         let custom_fill = match (&current, custom_on) {
-            (Some(g), true) => thumb(&format!("custom:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144))).map(|t| img(t).size_full().rounded(px(ui::SWATCH_FILL_R)).object_fit(ObjectFit::Cover).into_any_element()),
+            (Some(g), true) => thumb(&format!("custom:{:?}", g.stops), || Some(backgrounds::render::gradient(g, 200, 144))).map(|t| ui::image_fill(t, ui::SWATCH_FILL_R).into_any_element()),
             _ => None,
         };
         grid = grid.child(

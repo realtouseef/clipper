@@ -42,6 +42,11 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   window). `src/teleprompter/`: scripts store and the scroll engine; `src/teleprompter_panel.rs`
   is the Settings group and the glue to `Clipper`. Island colors: `tk::island`. At the top-center snap the island docks: it hangs from the
   top edge of the screen as a notch (flat top, concave ears, `layout::outline`), drawn as a path.
+- `src/redact.rs`: blur boxes (blur / pixelate / solid) that hide sensitive parts of a recording:
+  a box in screen fractions (follows zooms) over a raw-time span; lanes, the preview patch and
+  the ffmpeg pass (applied to the screen before the cursor); pure, unit tested. Saved as
+  `redactions.json` next to the recording. `src/blur_panel.rs` is the editor glue: Blur row on
+  the timeline, handles on the preview, the Blur tab (editor only).
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
   shared by canvas and export, `spline` arrow geometry, `merge` board layout; pure and
@@ -56,6 +61,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 |---|---|
 | `CLIPPER_OPEN=<session dir>` | Open a saved recording (raw.mp4, cursor.csv, webcam.mp4, captions.json) in the editor. |
 | `CLIPPER_EDIT_DEMO=1` | With `CLIPPER_OPEN`: apply a few splits and a cut. |
+| `CLIPPER_BLUR_DEMO=1` | With `CLIPPER_OPEN`: add a blur, a pixelate and a solid box (not saved), the first selected. |
 | `CLIPPER_PANEL=<scene\|layout\|zoom\|captions\|output>` | Open the recording setup on a settings tab. |
 | `CLIPPER_STUDIO=1` | Open the recording setup instead of the Library. |
 | `CLIPPER_SIZE=WxH` | Initial window size (clamped to the 1100x680 minimum). |
@@ -77,7 +83,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
-| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]` | With `CLIPPER_SNAPSHOT`: scroll or click at window points before the capture (scroll areas, menus, dropdowns). |
+| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]` | With `CLIPPER_SNAPSHOT`: scroll, click or left-drag at window points before the capture (scroll areas, menus, dropdowns, handles). |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and
 `preview/` next to the recording (the raw files are never modified).

@@ -134,7 +134,9 @@ fn write_background_video(a: &crate::backgrounds::Animated, canvas: (u32, u32), 
 
 /// Writes the stills and sendcmd files into `rec.dir` (ffmpeg must run with `rec.dir` as
 /// its working directory) and returns the graph. `layout` gives the canvas and webcam
-/// placement; `mirror` flips the webcam; `fps` is the output frame rate.
+/// placement; `mirror` flips the webcam; `fps` is the output frame rate; `redactions` hide
+/// parts of the screen (under the cursor, which stays visible).
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     rec: &Recording,
     path: &CameraPath,
@@ -144,6 +146,7 @@ pub fn build(
     fps: u32,
     captions: Option<(&crate::captions::Captions, &crate::captions::render::CaptionStyle)>,
     cut: Option<&crate::editing::Cut>,
+    redactions: &[crate::redact::Placed],
 ) -> Result<Composite> {
     let edit = cut.map(|c| &c.edit);
     let webcam = rec.webcam.as_ref();
@@ -230,8 +233,11 @@ pub fn build(
     };
     // The raw screen, cut to the edit's kept runs (just rebased to 0 when unedited).
     let screen_in = crate::editing::filter::trimmed("0:v", edit, "s");
+    // Blur boxes go on the screen itself, before the cursor and the camera crop, so they
+    // zoom with the content they cover.
+    let redact = crate::redact::filter_chain(redactions);
     let mut filter = format!(
-        "{screen_in}fps={fps},sendcmd=f=cursor.cmd[src];\
+        "{screen_in}fps={fps}{redact},sendcmd=f=cursor.cmd[src];\
          [src][3:v]overlay@cur=x={fx}:y={fy}:shortest=1{ripple_chain},\
          sendcmd=f=camera.cmd,crop@c=w={w0}:h={h0}:x={x0}:y={y0},\
          scale={iw}:{ih}:flags=lanczos,setsar=1[cam];\
@@ -828,6 +834,63 @@ mod tests {
         }
         let (a, b) = (expected(0.0), expected(1.0));
         assert!((0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > 4), "the background moves");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// Blur boxes in the export: a solid box fills its spot only during its span, and a blur
+    /// turns sharp stripes into flat gray, while the screen around them stays sharp.
+    #[test]
+    fn redactions_hide_the_screen() {
+        use crate::redact::{Area, Effect, Redaction};
+        let dir = std::env::temp_dir().join(format!("clipper-redact-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("raw.mp4");
+        // White screen with 4 px black stripes every 8 px.
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=1600x1000:r=30:d=3"])
+            .args(["-vf", "drawgrid=w=8:h=2000:t=4:c=black"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "10"])
+            .arg(&raw)
+            .status()
+            .unwrap()
+            .success());
+        // Cursor parked low, away from the measured row.
+        let samples = (0..90).map(|i| Sample { t: i as f64 / 30.0, x: 800.0, y: 960.0, down: false }).collect();
+        let rec = Recording { dir: dir.clone(), raw, width: 1600, height: 1000, duration: 3.0, samples, webcam: None, px_per_pt: 2.0 };
+        let style = Style { bg: crate::backgrounds::Background::Solid { color: [20, 200, 60], grain: 0.0 }, shadow_opacity: 0.0, ..Style::default() };
+        let layout = Layout::default();
+        let aspect = layout.frame(&style, false).screen.aspect();
+        let path = crate::camera::compute_with(&rec.samples, 1600, 1000, 3.0, aspect, crate::camera::FollowConfig::default());
+        let area = Area { x: 0.4, y: 0.3, w: 0.2, h: 0.4 };
+        let mut solid = Redaction::new(1.0, 2.0, area);
+        solid.effect = Effect::Solid;
+        solid.color = [255, 0, 0];
+        let mut blur = Redaction::new(2.0, 3.0, area);
+        blur.strength = crate::redact::Strength::Strong;
+        let placed = crate::redact::place(&[solid, blur], None, (1600, 1000), 2.0);
+        let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &placed };
+        let out = dir.join("out.mp4");
+        crate::export::render(job, &out, crate::export::Encode::Final, None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+
+        // The canvas center (540, 960) shows the screen center (800, 500), inside the box.
+        let row = |t: &str| {
+            let png = dir.join(format!("r{t}.png"));
+            assert!(Command::new("ffmpeg")
+                .args(["-hide_banner", "-v", "error", "-y", "-ss", t, "-i"])
+                .arg(&out)
+                .args(["-frames:v", "1"])
+                .arg(&png)
+                .status()
+                .unwrap()
+                .success());
+            let f = image::open(&png).unwrap().to_rgb8();
+            (520..560).map(|x| f.get_pixel(x, 960).0).collect::<Vec<_>>()
+        };
+        let sharp = |r: &[[u8; 3]]| r.iter().any(|p| p[1] < 60) && r.iter().any(|p| p[1] > 200);
+        assert!(sharp(&row("0.5")), "stripes before the boxes {:?}", row("0.5"));
+        assert!(row("1.5").iter().all(|p| p[0] > 200 && p[1] < 50 && p[2] < 50), "solid box {:?}", row("1.5"));
+        let blurred = row("2.5");
+        assert!(blurred.iter().all(|p| (70..=190).contains(&p[1])), "blur box {blurred:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

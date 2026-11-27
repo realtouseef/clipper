@@ -259,6 +259,8 @@ pub struct Owned {
     pub srt: bool,
     /// The edit, when anything was cut (`rec`, `path` and `captions` are then re-timed).
     pub cut: Option<crate::editing::Cut>,
+    /// Blur boxes on the output timeline.
+    pub redactions: Vec<crate::redact::Placed>,
 }
 
 impl Owned {
@@ -272,6 +274,7 @@ impl Owned {
             fps: self.fps,
             captions: self.captions.as_ref().map(|(c, s)| (c, s)),
             cut: self.cut.as_ref(),
+            redactions: &self.redactions,
         }
     }
 }
@@ -508,7 +511,7 @@ mod tests {
         let path = crate::camera::compute_with(&rec.samples, 1600, 1000, 4.0, layout.frame(&style, false).screen.aspect(), crate::camera::FollowConfig::default());
         let words = vec![Word { start: 1.5, end: 2.0, text: "Hello".into() }, Word { start: 2.0, end: 3.0, text: "there".into() }];
         let captions = Some((Captions { lines: vec![Caption::from_words(words, 32)], ..Default::default() }, CaptionStyle::default()));
-        let input = || Owned { rec: rec.clone(), path: crate::camera::CameraPath { crop_w: path.crop_w, crop_h: path.crop_h, frames: path.frames.clone() }, style: style.clone(), layout, mirror: true, fps: 30, captions: captions.clone(), srt: false, cut: None };
+        let input = || Owned { rec: rec.clone(), path: crate::camera::CameraPath { crop_w: path.crop_w, crop_h: path.crop_h, frames: path.frames.clone() }, style: style.clone(), layout, mirror: true, fps: 30, captions: captions.clone(), srt: false, cut: None, redactions: Vec::new() };
         let opts = Options { gif: true, webp: true, name: "demo".into(), ..Options::default() };
         let est = estimate(&input(), &opts, &dir.join("sample.mp4"), &AtomicBool::new(false)).unwrap();
         let out_dir = dir.join("out");

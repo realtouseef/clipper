@@ -755,9 +755,10 @@ fn row(label: &'static str, control: impl IntoElement) -> Div {
 }
 
 impl Clipper {
-    /// The caption to draw on the preview right now (the one at the playhead, or a sample
-    /// before there's a transcript), rendered with the export's renderer and cached until
-    /// its text, highlighted word, style or layout changes. Logical rect.
+    /// The caption to draw on the preview right now: the transcript line at the playhead,
+    /// so nothing shows in silence or before there's a transcript (no placeholder). Rendered
+    /// with the export's renderer and cached until its text, highlighted word, style or
+    /// layout changes. Logical rect.
     pub(crate) fn caption_layer(
         &mut self,
         frame: &crate::layout::Frame,
@@ -765,21 +766,18 @@ impl Clipper {
         window: &mut Window,
     ) -> Option<(std::sync::Arc<gpui_kit::RenderImage>, (f32, f32, f32, f32))> {
         let reviewing = matches!(self.stage, Stage::Review | Stage::Exporting);
-        let pick = if !self.cap.enabled {
-            None
-        } else {
-            // Captions read through the edit, at the playhead's edited time.
-            let t = self.out_time();
-            match (&self.edited_caps, &self.captions) {
-                (Some(c), _) if reviewing => c.at(t).map(|i| {
+        // Captions read through the edit, at the playhead's edited time. Lines only span
+        // detected speech, so gaps between them stay clear.
+        let pick = match &self.edited_caps {
+            Some(c) if self.cap.enabled && reviewing => {
+                let t = self.out_time();
+                c.at(t).map(|i| {
                     let line = c.lines[i].clone();
                     let w = line.word_at(t);
                     (line, w)
-                }),
-                (None, Some(_)) if reviewing => None,
-                (_, Some(_)) => None,
-                (_, None) => Some((sample_caption(self.caption_rules().max_chars), Some(1))),
+                })
             }
+            _ => None,
         };
         let Some((caption, word)) = pick else {
             if let Some((_, img, _)) = self.cap_art.take() {
@@ -806,7 +804,7 @@ impl Clipper {
     }
 }
 
-/// A sample caption for the preview before there's a transcript.
+/// A sample caption for the Captions card's style preview (never drawn on the video).
 pub fn sample_caption(max_chars: usize) -> Caption {
     let words = ["Your", "captions", "will", "look", "like", "this"]
         .iter()

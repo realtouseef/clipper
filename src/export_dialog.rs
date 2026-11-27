@@ -63,8 +63,10 @@ impl Clipper {
             &self.motion,
         );
         let captions = self.captions.clone().filter(|c| self.cap.enabled && !c.lines.is_empty());
+        let identity = self.edit.is_identity(rec.duration);
+        let redactions = crate::redact::place(&self.blurs, (!identity).then_some(&self.edit), (rec.width, rec.height), rec.px_per_pt);
         // Edited: only the kept parts, re-timed onto the output timeline.
-        let (rec, path, captions, cut) = if self.edit.is_identity(rec.duration) {
+        let (rec, path, captions, cut) = if identity {
             (rec, path, captions, None)
         } else {
             let e = crate::editing::apply(&rec, &path, captions.as_ref(), self.caption_rules(), &self.edit);
@@ -80,6 +82,7 @@ impl Clipper {
             captions: captions.map(|c| (c, self.cap_style.clone())),
             srt: self.cap.srt,
             cut,
+            redactions,
         })
     }
 

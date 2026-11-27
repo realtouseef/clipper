@@ -107,6 +107,8 @@ pub struct Job<'a> {
     /// The edit, when anything was cut: `rec`, `path` and `captions` are then already on the
     /// output timeline (see `editing::apply`), and the raw tracks are cut to match.
     pub cut: Option<&'a crate::editing::Cut>,
+    /// Boxes hiding parts of the screen, on the output timeline.
+    pub redactions: &'a [crate::redact::Placed],
 }
 
 /// How a render is encoded.
@@ -125,9 +127,9 @@ pub const CANCELLED: &str = "Export cancelled";
 /// Renders `job` through the compositor into `out` (MP4). `limit` renders only the first
 /// that many seconds. Blocking; `progress` receives 0..=1000; `cancel` stops it.
 pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
-    let Job { rec, path, style, layout, mirror, fps, captions, cut } = job;
+    let Job { rec, path, style, layout, mirror, fps, captions, cut, redactions } = job;
     let Composite { stills, bg_video, videos, captions: caption_list, ripples, filter } =
-        composite::build(rec, path, style, layout, mirror, fps, captions, cut)?;
+        composite::build(rec, path, style, layout, mirror, fps, captions, cut, redactions)?;
     // Edited: the mic track cut with crossfades (what the preview plays), as a WAV input.
     let cut_audio = match cut {
         Some(c) => edited_audio(rec, c)?,
@@ -257,7 +259,7 @@ pub fn export(
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("Could not create {}", out_dir.display()))?;
     let out = output_path(out_dir, "clip", &stamp(), "mp4");
-    let job = Job { rec, path, style, layout, mirror, fps, captions, cut: None };
+    let job = Job { rec, path, style, layout, mirror, fps, captions, cut: None, redactions: &[] };
     render(job, &out, Encode::Final, None, &progress, &AtomicBool::new(false))?;
     if let (true, Some((caps, _))) = (srt, captions) {
         std::fs::write(out.with_extension("srt"), caps.to_srt())
@@ -362,7 +364,7 @@ mod tests {
         let e = apply(&rec, &path, None, rules, &edit);
         let out = dir.join("edited.mp4");
         let (style, layout) = (Style::default(), Layout::default());
-        let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: Some(&e.cut) };
+        let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: Some(&e.cut), redactions: &[] };
         render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
 
         let len = duration_of(&out);
@@ -420,7 +422,7 @@ mod tests {
             let path = crate::camera::compute_with(&rec.samples, 640, 400, 3.0, frame.screen.aspect(), crate::camera::FollowConfig::default());
             let e = apply(&rec, &path, None, crate::captions::segment::Rules::for_ratio(Ratio::Portrait), &edit);
             let out = dir.join(format!("cam-{placement:?}.mp4").replace([' ', '(', ')'], ""));
-            let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: true, fps: 30, captions: None, cut: Some(&e.cut) };
+            let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: true, fps: 30, captions: None, cut: Some(&e.cut), redactions: &[] };
             render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
             let len = duration_of(&out);
             assert!((len - 1.9).abs() < 0.07, "{placement:?}: length {len}");
