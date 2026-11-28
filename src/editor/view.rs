@@ -462,6 +462,10 @@ pub struct EditorView {
     shown_scale: f32,
     pub(super) export: export::Settings,
     pub(super) export_open: bool,
+    /// Bumped on every document change (keys the export size estimate).
+    doc_rev: u64,
+    /// The Export popover's live size estimate.
+    estimate: Estimate,
     toast: Option<Toast>,
     autosave_due: Option<Instant>,
     focus: FocusHandle,
@@ -602,6 +606,16 @@ impl RenderState {
     }
 }
 
+/// The Export popover's size estimate: what is wanted (document revision + settings) and the
+/// last result. Both on purpose: the old size stays visible while the new one is worked out.
+#[derive(Default)]
+struct Estimate {
+    want: Option<(u64, export::Settings)>,
+    have: Option<((u64, export::Settings), u64, bool)>,
+    /// The render has transparent pixels (JPG and some HEIC encoders flatten them).
+    alpha: bool,
+}
+
 struct Open(HashMap<PathBuf, (AnyWindowHandle, gpui_kit::WeakEntity<EditorView>)>);
 impl Global for Open {}
 
@@ -638,6 +652,17 @@ fn write_board_preview(doc: &Document, path: &std::path::Path) -> anyhow::Result
     Ok(())
 }
 
+/// Places `picture` as an image layer in the open editor of `editor` (the background remover
+/// sends cutouts back this way). False when that editor isn't open.
+pub fn add_layer(editor: &std::path::Path, picture: PathBuf, cx: &mut App) -> bool {
+    let Some((h, v)) = cx.try_global::<Open>().and_then(|o| o.0.get(editor).cloned()) else { return false };
+    let Some(v) = v.upgrade() else { return false };
+    v.update(cx, |v, cx| v.add_images(vec![picture], cx));
+    let _ = h.update(cx, |_, window, _| window.activate_window());
+    cx.activate(true);
+    true
+}
+
 /// Opens the editor for a screenshot (or brings its window forward).
 pub fn open(path: PathBuf, cx: &mut App) {
     open_with(path, false, cx)
@@ -658,8 +683,8 @@ pub fn open_with(path: PathBuf, export: bool, cx: &mut App) {
             return;
         }
     }
-    let base = match image::open(&path) {
-        Ok(img) => Arc::new(img.to_rgba8()),
+    let base = match crate::imaging::decode::load(&path) {
+        Ok(d) => Arc::new(d.rgba),
         Err(e) => {
             eprintln!("Could not open {}: {e}", path.display());
             return;
@@ -824,8 +849,19 @@ impl EditorView {
             image: None,
             render_state: RenderState::Idle,
             shown_scale: 0.0,
-            export: export::Settings::default(),
+            export: {
+                #[allow(unused_mut)]
+                let mut s = export::Settings::load();
+                // Dev: CLIPPER_EXPORT_FORMAT=jpg|png|heic|tiff|pdf|webp (not saved).
+                #[cfg(debug_assertions)]
+                if let Some(f) = std::env::var("CLIPPER_EXPORT_FORMAT").ok().and_then(|v| Format::ALL.into_iter().find(|f| f.ext() == v)) {
+                    s.format = f;
+                }
+                s
+            },
             export_open: false,
+            doc_rev: 0,
+            estimate: Estimate::default(),
             toast: None,
             autosave_due: None,
             focus,
@@ -918,8 +954,48 @@ impl EditorView {
             p.set_moment(moment, cx);
         });
         self.autosave_due = Some(Instant::now() + Duration::from_millis(800));
+        self.doc_rev += 1;
         self.request_render(cx);
         cx.notify();
+    }
+
+    /// An Export setting changed: remember it and refresh the estimate.
+    pub(super) fn export_changed(&mut self, cx: &mut Context<Self>) {
+        self.export.save();
+        cx.notify();
+    }
+
+    /// Starts a size estimate for the current document and settings if the popover shows one
+    /// for something else (debounced: settings that change again within 250 ms win).
+    fn refresh_estimate(&mut self, cx: &mut Context<Self>) {
+        let key = (self.doc_rev, self.export);
+        if !self.export_open || self.estimate.want == Some(key) {
+            return;
+        }
+        self.estimate.want = Some(key);
+        let path = self.path.clone();
+        let board = self.doc.board.is_some();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let Ok(Some(render)) = this.update(cx, |v, _| (v.estimate.want == Some(key)).then(|| v.render_export(key.1.scale.clamp(1, 2) as f32))) else { return };
+            let settings = key.1;
+            let job = cx.background_executor().spawn(async move {
+                let img = render.await;
+                let alpha = crate::imaging::has_alpha(&img);
+                let meta = export::metadata(&path, &settings, board);
+                let size = crate::imaging::codec::estimate(&img, settings.effective_format(), &settings.options(), &meta).ok();
+                (size, alpha)
+            });
+            let (size, alpha) = job.await;
+            let _ = this.update(cx, |v, cx| {
+                v.estimate.alpha = alpha;
+                if let Some((n, exact)) = size {
+                    v.estimate.have = Some((key, n, exact));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Writes the project file next to the original (only once there are edits).
@@ -1348,7 +1424,7 @@ impl EditorView {
             Prop::ShadowOffset => self.doc.frame.shadow_offset = v.round() as i32,
             Prop::Quality => {
                 self.export.quality = v.round() as u8;
-                cx.notify();
+                self.export_changed(cx);
                 return;
             }
             _ => {
@@ -1670,15 +1746,34 @@ impl EditorView {
         async move { render::render(&doc, &base, scale, &Cache::default()) }
     }
 
+    /// Copies the image (redactions baked in): in the Export format when the clipboard can hold
+    /// it (PNG, JPG, WebP, TIFF), else as PNG.
     pub(super) fn copy(&mut self, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(self.render_export(1.0));
+        let settings = self.export;
+        let task = cx.background_executor().spawn({
+            let render = self.render_export(settings.scale.clamp(1, 2) as f32);
+            async move {
+                let img = render.await;
+                let (kind, format) = match settings.effective_format() {
+                    Format::Jpg => (gpui_kit::ImageFormat::Jpeg, Format::Jpg),
+                    Format::Webp => (gpui_kit::ImageFormat::Webp, Format::Webp),
+                    Format::Tiff => (gpui_kit::ImageFormat::Tiff, Format::Tiff),
+                    _ => (gpui_kit::ImageFormat::Png, Format::Png),
+                };
+                let bytes = export::encode_with(&img, &export::Settings { format, ..settings }, &Default::default());
+                bytes.map(|b| (kind, format, b))
+            }
+        });
         cx.spawn(async move |this, cx| {
-            let img = task.await;
-            let _ = this.update(cx, |v, cx| {
-                match super::copy_image(&img, cx) {
-                    Ok(()) => v.toast("Copied".to_string(), None, cx),
-                    Err(e) => v.toast_error(format!("Couldn't copy: {e}. Try Export instead."), cx),
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| match result {
+                Ok((kind, format, bytes)) => {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(kind, bytes)));
+                    let fell_back = format != settings.effective_format();
+                    let text = if fell_back { format!("Copied as PNG (the clipboard can't hold {})", settings.effective_format().label()) } else { "Copied".to_string() };
+                    v.toast(text, None, cx);
                 }
+                Err(e) => v.toast_error(format!("Couldn't copy: {e}. Try Export instead."), cx),
             });
         })
         .detach();
@@ -1691,14 +1786,14 @@ impl EditorView {
     /// Writes `<name>_edited_<timestamp>.<ext>` next to the original.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         let dir = self.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let dest = export::output_path(&dir, &self.stem(), &crate::recorder::stamp(), self.export.format);
+        let dest = export::output_path(&dir, &self.stem(), &crate::recorder::stamp(), self.export.effective_format());
         self.write_export(dest, true, cx);
     }
 
     /// Asks where to save, then writes the export there.
     pub(super) fn export_as(&mut self, cx: &mut Context<Self>) {
         let dir = self.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let suggested = export::output_path(&dir, &self.stem(), &crate::recorder::stamp(), self.export.format);
+        let suggested = export::output_path(&dir, &self.stem(), &crate::recorder::stamp(), self.export.effective_format());
         let name = suggested.file_name().and_then(|n| n.to_str()).unwrap_or("export.png").to_string();
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn(async move |this, cx| {
@@ -1714,9 +1809,11 @@ impl EditorView {
         self.save_project();
         let settings = self.export;
         let render = self.render_export(settings.scale.clamp(1, 2) as f32);
+        let (original, board) = (self.path.clone(), self.doc.board.is_some());
         let task = cx.background_executor().spawn(async move {
             let img = render.await;
-            let bytes = export::encode(&img, settings.format, settings.quality)?;
+            let meta = export::metadata(&original, &settings, board);
+            let bytes = export::encode_with(&img, &settings, &meta)?;
             // Ours: the screenshot watcher mustn't offer it back as a new macOS screenshot.
             crate::screenshot::watch::mark_own(&dest);
             std::fs::write(&dest, bytes)?;
@@ -2893,6 +2990,15 @@ impl EditorView {
                         cx.reveal_path(&path);
                         cx.notify();
                     })))
+                    // The picture as edited (redactions baked) goes to the background remover;
+                    // its cutout comes back here as a layer.
+                    .child(ui::menu_item("m-cutout", Some(icons::scissors()), "Remove background").on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                        v.header_menu = HeaderMenu::None;
+                        v.save_project();
+                        let p = v.path.clone();
+                        crate::tools::open_from(crate::tools::Mode::Cutout, vec![p.clone()], Some(p), cx);
+                        cx.notify();
+                    })))
             }
             HeaderMenu::Shortcuts => {
                 let mut col = ui::popover().w(px(320.)).p(px(ui::S4)).flex().flex_col().gap(px(ui::S2)).child(ui::heading("Keyboard shortcuts"));
@@ -3300,30 +3406,42 @@ impl EditorView {
     }
 
     fn export_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::imaging::codec::{self, PngLevel, TiffCompression};
+        use gpui_kit::component::switch::Switch;
         let s = self.export;
-        let formats = Format::ALL
+        let format = s.effective_format();
+        // A setting control: (label, selected, handler) rows built from a list of values.
+        macro_rules! choices {
+            ($values:expr, $label:expr, $get:expr, $set:expr) => {
+                $values
+                    .into_iter()
+                    .map(|val| {
+                        let on: ui::OnClick = Box::new(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                            $set(&mut v.export, val);
+                            v.export_changed(cx);
+                        }));
+                        (gpui_kit::SharedString::from($label(val)), $get(&s) == val, on)
+                    })
+                    .collect::<Vec<_>>()
+            };
+        }
+        let formats: Vec<(gpui_kit::SharedString, bool, Option<ui::OnClick>)> = Format::ALL
             .into_iter()
             .map(|f| {
-                let on: ui::OnClick = Box::new(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                    v.export.format = f;
-                    cx.notify();
-                }));
-                (f.label().into(), s.format == f, on)
+                let on: Option<ui::OnClick> = f.unavailable().is_none().then(|| {
+                    Box::new(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                        v.export.format = f;
+                        v.export_changed(cx);
+                    })) as ui::OnClick
+                });
+                (f.label().into(), format == f, on)
             })
             .collect();
-        let scales = [1u8, 2]
-            .into_iter()
-            .map(|k| {
-                let on: ui::OnClick = Box::new(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                    v.export.scale = k;
-                    cx.notify();
-                }));
-                (format!("{k}×").into(), s.scale == k, on)
-            })
-            .collect();
+        let scales = choices!([1u8, 2], |k: u8| format!("{k}×"), |s: &export::Settings| s.scale, |e: &mut export::Settings, k| e.scale = k);
         let (w, h) = self.doc.layout().canvas;
         let k = s.scale as u32;
-        let body = div()
+        let flattening = codec::flattens(format, self.estimate.alpha);
+        let mut body = div()
             .p(px(ui::S4 + 2.0))
             .flex()
             .flex_col()
@@ -3336,18 +3454,79 @@ impl EditorView {
                     .child(div().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).child("Export"))
                     .child(ui::kbd("⌘E")),
             )
-            .child(ui::field("Format", None, ui::segmented("format", formats)))
-            .when(s.format != Format::Png, |d| {
-                d.child(self.slider_el(Prop::Quality, "Quality", cx))
-            })
+            .child(ui::field("Format", None, ui::segmented_opt("format", formats)));
+        if let Some(why) = Format::Heic.unavailable() {
+            body = body.child(ui::hint(why));
+        }
+        body = match format {
+            Format::Png => body.child(ui::field(
+                "Compression level",
+                None,
+                ui::segmented("png-level", choices!(PngLevel::ALL, |l: PngLevel| l.label(), |s: &export::Settings| s.png_level, |e: &mut export::Settings, l| e.png_level = l)),
+            )),
+            Format::Tiff => body
+                .child(ui::field(
+                    "Compression",
+                    None,
+                    ui::segmented("tiff-comp", choices!(TiffCompression::ALL, |c: TiffCompression| c.label(), |s: &export::Settings| s.tiff, |e: &mut export::Settings, c| e.tiff = c)),
+                ))
+                .child(ui::field("Resolution", Some("pixels per inch".into()), ui::segmented("dpi", choices!(export::DPI_CHOICES, |d: u32| format!("{d}"), |s: &export::Settings| s.dpi, |e: &mut export::Settings, d| e.dpi = d)))),
+            Format::Webp => body
+                .child(Switch::new("webp-lossless").cursor_pointer().large().checked(s.webp_lossless).label("Lossless").on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.export.webp_lossless = *on;
+                    v.export_changed(cx);
+                })))
+                .when(!s.webp_lossless, |d| d.child(self.slider_el(Prop::Quality, "Quality", cx))),
+            Format::Pdf => body
+                .child(self.slider_el(Prop::Quality, "Quality", cx))
+                .child(ui::hint("At 100 the picture goes in losslessly; lower uses JPEG. Transparent pictures always go in losslessly."))
+                .child(ui::field("Resolution", Some("page size".into()), ui::segmented("dpi", choices!(export::DPI_CHOICES, |d: u32| format!("{d} dpi"), |s: &export::Settings| s.dpi, |e: &mut export::Settings, d| e.dpi = d)))),
+            Format::Jpg | Format::Heic => body.child(self.slider_el(Prop::Quality, "Quality", cx)),
+        };
+        if format == Format::Jpg || flattening {
+            let swatches = export::MATTES.into_iter().enumerate().map(|(i, m)| {
+                ui::swatch(("matte", i), s.matte == m, div().size_full().bg(gpui_kit::rgb(u32::from_be_bytes([0, m[0], m[1], m[2]])))).size(px(36.)).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                    v.export.matte = m;
+                    v.export_changed(cx);
+                }))
+            });
+            body = body.child(ui::field("Background", Some("fills transparent areas".into()), div().flex().gap(px(ui::S2)).children(swatches)));
+            if flattening {
+                body = body.child(ui::hint(format!("This picture has transparent areas. {} has no transparency, so they're filled with the background color.", format.label())));
+            }
+        }
+        let size_text = match &self.estimate.have {
+            Some((key, n, exact)) if *key == (self.doc_rev, s) => format!("{}{}", if *exact { "" } else { "≈ " }, codec::human_size(*n)),
+            Some((_, n, _)) => format!("{}  (updating…)", codec::human_size(*n)),
+            None => "Estimating…".into(),
+        };
+        body = body
             .child(ui::field("Scale", Some(format!("{} × {} px", w * k, h * k)), ui::segmented("scale", scales)))
-            .child(ui::hint("Redactions are baked in and metadata is removed, so the file is safe to share."))
-            .child(ui::primary_button("export-go").w_full().icon(icons::export()).label("Export").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.export_as(cx))));
+            .child(Switch::new("strip-meta").cursor_pointer().large().checked(s.strip_metadata).label("Remove metadata").on_click(cx.listener(|v, on: &bool, _, cx| {
+                v.export.strip_metadata = *on;
+                v.export_changed(cx);
+            })))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child("Estimated size"))
+                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).text_color(rgb(tk::text())).child(size_text)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(ui::S2))
+                    .child(ui::secondary_button("export-copy").h(px(tk::BUTTON_H)).flex_1().icon(icons::copy()).label("Copy").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))))
+                    .child(ui::primary_button("export-go").flex_1().icon(icons::export()).label("Save").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.export_as(cx)))),
+            )
+            .child(ui::hint("Redactions are baked in and metadata is removed unless you keep it, so the file is safe to share."));
         div()
             .absolute()
             .top(px(tk::HEADER_H - 4.0))
             .right(px(ui::S4))
-            .w(px(312.))
+            .w(px(360.))
             .occlude()
             .child(ui::bezel(ui::R_LG + 4.0, 5.0, body))
             .with_animation("export-menu", ui::enter(), |el, t| el.opacity(t))
@@ -3384,7 +3563,7 @@ fn prop_range(prop: Prop, long: u32) -> (f32, f32, f32) {
         Prop::ShadowBlur => (0.0, (200.0 * u).round(), 1.0),
         Prop::ShadowOpacity => (0.0, 100.0, 1.0),
         Prop::ShadowOffset => (0.0, (120.0 * u).round(), 1.0),
-        Prop::Quality => (10.0, 100.0, 1.0),
+        Prop::Quality => (1.0, 100.0, 1.0),
         Prop::HeadSize => (1.5, 8.0, 0.1),
         Prop::Roughness => (0.0, 100.0, 1.0),
         Prop::Gap => (0.0, (200.0 * u).round(), 1.0),
@@ -3406,6 +3585,7 @@ impl Render for EditorView {
         if self.image.is_none() && !self.render_state.busy() && f32::from(self.view.get().size.width) > 10.0 {
             self.request_render(cx);
         }
+        self.refresh_estimate(cx);
         let map = self.map();
         let d = self.display_doc();
         let out = d.layout().canvas;

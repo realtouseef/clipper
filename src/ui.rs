@@ -302,30 +302,36 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
 
 /// A segmented control: equal segments in a card track; the selected one is a violet pill.
 pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
+    segmented_opt(id, items.into_iter().map(|(l, s, on)| (l, s, Some(on))).collect())
+}
+
+/// `segmented` where a segment without a handler is shown disabled (dimmed, not clickable).
+pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, Option<OnClick>)>) -> Div {
     let id: ElementId = id.into();
     let many = items.len() > 3;
     let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::card())).border_1().border_color(hairline());
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
-        track = track.child(
-            focusable(
-                div()
-                    .id(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("seg{i}").into()))
-                    .when(many, |d| d.flex_auto().px(px(S1)))
-                    .when(!many, |d| d.flex_1().min_w_0().px(px(S2)))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_size(px(if many { tk::T11 } else { tk::T13 }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                    .when(!selected, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
-            )
-            .child(div().truncate().child(label))
-            .on_click(move |e, w, cx| on(e, w, cx)),
-        );
+        let enabled = on.is_some();
+        let seg = div()
+            .id(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("seg{i}").into()))
+            .when(many, |d| d.flex_auto().px(px(S1)))
+            .when(!many, |d| d.flex_1().min_w_0().px(px(S2)))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_size(px(if many { tk::T11 } else { tk::T13 }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
+            .when(!selected && enabled, |d| d.cursor_pointer().text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text()))))
+            .when(!enabled, |d| d.text_color(rgb(tk::text_faint())).opacity(0.6));
+        let seg = if enabled { focusable(seg) } else { seg };
+        let seg = seg.child(div().truncate().child(label));
+        track = track.child(match on {
+            Some(on) => seg.on_click(move |e, w, cx| on(e, w, cx)),
+            None => seg,
+        });
     }
     track
 }

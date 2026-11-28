@@ -2,6 +2,7 @@
 
 Rust + GPUI (gpui-kit) macOS screen recorder and screenshot editor. `cargo build`,
 `cargo test` (needs ffmpeg/ffprobe on PATH), `scripts/bundle.sh` for the .app/.dmg.
+`cargo build --features coreml` lets background removal try CoreML (GPU) before the CPU.
 
 ## Where state lives
 
@@ -47,6 +48,19 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   the ffmpeg pass (applied to the screen before the cursor); pure, unit tested. Saved as
   `redactions.json` next to the recording. `src/blur_panel.rs` is the editor glue: Blur row on
   the timeline, handles on the preview, the Blur tab (editor only).
+- `src/imaging/`: still-image work shared by the editor's Export and the Image tools, pure and
+  unit tested: `decode` (EXIF orientation applied, other color profiles converted to sRGB,
+  HEIC and odd TIFFs through `imageio`), `codec` (one encoder per format: PNG via oxipng, JPG via
+  jpeg-encoder, WebP via libwebp, TIFF, HEIC via ImageIO only, PDF), `pdf` (page geometry, JPEG
+  passthrough, Flate + soft mask, merge), `compress` (never larger, never over the original),
+  `exif`/`icc`/`resize`. Edited screenshots always go in as rendered (`editor::baked`).
+- `src/bgremove/`: background removal. `Engine` (U²-Netp, BiRefNet lite, Apple Vision) behind
+  the `Masker` trait; `onnx` (ort, CPU unless the `coreml` feature); `refine` (guided upsample,
+  shift, feather, brushes, spill, compose; pure, tested); `vision` drives `helpers/vision.swift`.
+  Models download through `models::Download::start_one` (resume, SHA256, delete).
+- `src/tools/`: the Image tools window (Compress, Remove background, Merge to PDF), opened from
+  the Library (Tools, Create, picked cards) and the editor (More → Remove background).
+  `redaction_tests.rs` proves redactions survive every tool; `perf.rs` holds the opt-in timings.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
   shared by canvas and export, `spline` arrow geometry, `merge` board layout; pure and
@@ -72,6 +86,9 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_DEMO=1` (+ `CLIPPER_EXPORT=1`) | Record ~9 s of the screen, pause/mute/stop, optionally open Export. Records the real screen. |
 | `CLIPPER_SHOT=<full\|region\|window>` | Take a screenshot at launch. |
 | `CLIPPER_EDIT=<image>`, `CLIPPER_EDIT_TOOL`, `CLIPPER_EDIT_SEL` | Open the image editor on a file, with a tool or selection. |
+| `CLIPPER_EDIT_EXPORT=1`, `CLIPPER_EXPORT_FORMAT=<png\|jpg\|heic\|tiff\|pdf\|webp>` | With `CLIPPER_EDIT`: open the Export popover, on a format (not saved). |
+| `CLIPPER_NO_HEIC=1` | Act as if this Mac can't write HEIC (the option shows disabled). |
+| `CLIPPER_TOOLS=<compress\|cutout\|pdf>` (+ `CLIPPER_TOOLS_FILES=a.png,b.jpg`) | Open the Image tools on a mode, with pictures. |
 | `CLIPPER_MERGE=a.png,b.png` (+ `CLIPPER_MERGE_DIR=<dir>`) | Merge pictures into a new board and open it (in that folder, else the screenshots folder). |
 | `CLIPPER_PRESET=<compare\|side\|single>` | Apply a merge preset when the editor opens. |
 | `CLIPPER_BAR_CAPTURABLE=1` | Let screenshots capture the control bar and selector (normally hidden from capture). |

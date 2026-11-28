@@ -1,0 +1,15 @@
+Background removal models. Neither is bundled: each is downloaded only when you press Download, checked against its SHA-256, and kept in ~/Library/Application Support/Clipper/models.
+
+U²-Netp (Standard)
+"U²-Net: Going Deeper with Nested U-Structure for Salient Object Detection", Xuebin Qin, Zichen Zhang, Chenyang Huang, Masood Dehghan, Osmar R. Zaiane and Martin Jagersand, Pattern Recognition 2020. https://github.com/xuebinqin/U-2-Net
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+BiRefNet general lite (Higher quality)
+"Bilateral Reference for High-Resolution Dichotomous Image Segmentation", Peng Zheng, Dehong Gao, Deng-Ping Fan, Li Liu, Jorma Laaksonen, Wanli Ouyang and Nicu Sebe, CAAI AIR 2024. https://github.com/ZhengPeng7/BiRefNet
+MIT License, Copyright (c) 2024 ZhengPeng.
+
+ONNX exports of both are hosted by rembg (https://github.com/danielgatis/rembg, MIT License, Copyright (c) 2020 Daniel Gatis).
+
+Apple Vision subject lifting is part of macOS and needs no download.
+
+RMBG models are not used: their license does not allow commercial use.

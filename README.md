@@ -89,7 +89,17 @@ macOS 15+ · Apple Silicon · Free and open source
   - gaps, alignment and matched edges
   - presets such as *Compare two screenshots*
 - **Frame:** backgrounds, padding, corners, shadow, a macOS or browser window bar, and fixed output sizes (1:1, 4:5, 16:9, 9:16, custom).
-- **Export** PNG, JPG or WebP at 1× or 2×, with no metadata, or copy to the clipboard.
+- **Export** PNG, JPG, HEIC, TIFF, PDF or WebP at 1× or 2×, with a live size estimate; metadata removed unless you keep it; or copy to the clipboard.
+- **Remove background** of the picture as edited (More menu): the cutout comes back as a layer.
+
+### Image tools
+
+Open them from **Tools** or **Create** in the Library, or pick pictures in the Library (⌘-click, ⇧-click or the round check on a card) and choose an action.
+
+- **Compress:** PNG (lossless, or fewer colors), JPG (progressive), WebP; quality, max dimension, metadata and transparency. A before/after slider at 100%, and never a larger file: if it can't be smaller, you keep the original.
+- **Remove background:** on this Mac, with a small model (U²-Netp, 5 MB), a higher quality one (BiRefNet lite, 224 MB) or Apple Vision. Feather, shift edge, color spill removal, Restore/Erase brushes with undo, and a preview on transparency, a color or any background. Saves a transparent PNG or WebP (and its black-and-white mask, if you turn that on); sends the cutout to the editor or your backgrounds.
+- **Merge into one PDF:** reorder pages by dragging; fit to the picture or A4/Letter with margins, fit or fill, orientation, quality and page numbers.
+- Originals are never changed: results are new files (`name_compressed`, `name_nobg`) or go to a folder you pick. Redactions from the editor stay baked into every result.
 
 ### Lives in the menu bar
 
@@ -204,7 +214,7 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 | Exported videos, GIFs, WebPs | `~/Movies/Clipper` (changeable in Output) |
 | Screenshots and edits | `~/Pictures/Clipper` (changeable in Shots) |
 | Recording sessions (raw tracks, edits, captions) | `~/Movies/Clipper/.sessions` |
-| Settings, hotkeys, caption models, your backgrounds | `~/Library/Application Support/Clipper` |
+| Settings, hotkeys, caption and background-removal models, your backgrounds | `~/Library/Application Support/Clipper` |
 
 Screenshot edits are saved as a project file next to the original (`*.clipper.json`). It keeps the **unedited** original, so share the exported image, not the project file.
 
@@ -212,7 +222,7 @@ Screenshot edits are saved as a project file next to the original (`*.clipper.js
 
 Clipper works entirely on your Mac. There's no account, no analytics and no cloud.
 
-The only network request it ever makes is downloading a caption model from Hugging Face, and only when you click **Download** in the Captions tab. Models are verified by SHA256 and stored locally.
+The only network requests it ever makes are model downloads, and only when you click **Download**: a caption model from Hugging Face (Captions tab) or a background-removal model from GitHub (Image tools). Models are verified by SHA256 and stored locally; everything else, background removal included, runs offline.
 
 ## Build from source
 
@@ -231,13 +241,21 @@ cargo run --release
 
 When run from a terminal, macOS asks the *terminal app* for Screen Recording and Microphone permission.
 
+The first build downloads a static ONNX Runtime library (through the `ort` crate, from pyke's CDN) for background removal; the app itself never fetches it. `cargo build --features coreml` lets background removal try Apple's GPU through CoreML first (it falls back to the CPU).
+
 **Test it:**
 
 ```bash
 cargo test
 ```
 
-The tests render real images and encode real video, so ffmpeg needs to be on your `PATH`. End-to-end tests that record the actual screen are opt-in:
+The tests render real images and encode real video, so ffmpeg needs to be on your `PATH`. Background-removal tests run each model that is installed (they skip the others). Performance checks are opt-in and belong in a release build:
+
+```bash
+cargo test --release -- --ignored --nocapture perf_
+```
+
+End-to-end tests that record the actual screen are opt-in:
 
 ```bash
 cargo test -- --ignored --nocapture
@@ -265,7 +283,7 @@ This creates `dist/Clipper.app` and `dist/Clipper-<version>.dmg`. It bundles a s
 
 ## Project layout
 
-Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses ScreenCaptureKit through two small Swift helpers; rendering uses tiny-skia, resvg and cosmic-text; video goes through ffmpeg.
+Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses ScreenCaptureKit through two small Swift helpers (a third runs Apple Vision for background removal); rendering uses tiny-skia, resvg and cosmic-text; video goes through ffmpeg; background removal runs ONNX models through ONNX Runtime.
 
 ```
 src/
@@ -282,8 +300,11 @@ src/
   backgrounds/       gradients, animated backgrounds, image library
   screenshot/        capture, cards, library, macOS screenshot watcher
   editor/            screenshot editor: doc model, renderer, splines, merge layout, UI
+  imaging/           still images: decode (EXIF, sRGB, HEIC), one encoder per format, PDF, compressor
+  bgremove/          background removal: models, ONNX / Apple Vision, mask refinement (pure, tested)
+  tools/             the Image tools window (Compress, Remove background, Merge to PDF)
   menubar.rs         menu bar icon and menu
-helpers/             Swift ScreenCaptureKit helpers (built by build.rs)
+helpers/             Swift helpers: ScreenCaptureKit capture and screenshots, Apple Vision masks (built by build.rs)
 scripts/             bundle.sh (app + dmg), fetch-ffmpeg.sh
 docs/                design notes, e.g. state-machines.md
 ```

@@ -1,5 +1,5 @@
-//! Speech-to-text model files: the catalog, where they live, and downloads with resume and
-//! SHA256 verification.
+//! Model files (speech to text, and background removal in `crate::bgremove`): the speech
+//! catalog, where models live, and downloads with resume and SHA256 verification.
 //!
 //! Models are never bundled. They are fetched only when the user presses Download (the only
 //! network use in the app) and stored in `~/Library/Application Support/Clipper/models`.
@@ -110,7 +110,7 @@ impl Model {
     }
 }
 
-/// A running download (a speech model plus the VAD model if it's missing).
+/// A running download (a speech model plus the VAD model if it's missing, or one model file).
 pub struct Download {
     pub model: &'static Model,
     /// Bytes done and total, over every file in this download.
@@ -121,8 +121,17 @@ pub struct Download {
 }
 
 impl Download {
+    /// A speech model (and the voice detection model it needs).
     pub fn start(model: &'static Model) -> Self {
-        let files: Vec<&'static Model> = [&VAD, model].into_iter().filter(|m| !m.installed()).collect();
+        Self::start_files(model, [&VAD, model].into_iter().filter(|m| !m.installed()).collect())
+    }
+
+    /// Just `model` (background removal models).
+    pub fn start_one(model: &'static Model) -> Self {
+        Self::start_files(model, vec![model])
+    }
+
+    fn start_files(model: &'static Model, files: Vec<&'static Model>) -> Self {
         let total = files.iter().map(|m| m.size).sum();
         let done = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));

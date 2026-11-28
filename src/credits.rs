@@ -13,7 +13,7 @@ struct Entry {
     license: &'static str,
 }
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 21] = [
     Entry { name: "Manrope", what: "Interface font by Mikhail Sharanda and The Manrope Project Authors, SIL Open Font License 1.1", license: include_str!("../assets/fonts/Manrope-OFL.txt") },
     Entry { name: "FFmpeg", what: "Video encoding (the bundled ffmpeg and ffprobe programs), GNU GPL v3; source links below", license: include_str!("../assets/licenses/FFmpeg.txt") },
     Entry { name: "uiGradients", what: "Gradient data kept for migrating old favorites (github.com/ghosh/uiGradients), MIT", license: include_str!("../assets/gradients/uiGradients-LICENSE.txt") },
@@ -21,6 +21,20 @@ const ENTRIES: [Entry; 7] = [
     Entry { name: "Noto Color Emoji", what: "Emoji font, SIL Open Font License 1.1", license: include_str!("../assets/fonts/NotoColorEmoji-LICENSE.txt") },
     Entry { name: "Poppins", what: "Caption and annotation font, SIL Open Font License 1.1", license: include_str!("../assets/fonts/OFL.txt") },
     Entry { name: "Lucide", what: "Icons, ISC License", license: include_str!("../assets/icons/editor/LICENSE-LUCIDE") },
+    Entry { name: "Background removal models", what: "U²-Netp (Apache-2.0) and BiRefNet lite (MIT), downloaded on demand; ONNX exports hosted by rembg (MIT)", license: include_str!("../assets/licenses/models.txt") },
+    Entry { name: "ONNX Runtime", what: "Runs the background removal models on this Mac (Microsoft), MIT", license: include_str!("../assets/licenses/onnxruntime.txt") },
+    Entry { name: "ort", what: "Rust bindings for ONNX Runtime (pyke.io), MIT or Apache-2.0", license: include_str!("../assets/licenses/ort.txt") },
+    Entry { name: "libwebp", what: "WebP encoding (Google), BSD 3-Clause", license: include_str!("../assets/licenses/libwebp.txt") },
+    Entry { name: "oxipng", what: "Lossless PNG optimization, MIT", license: include_str!("../assets/licenses/oxipng.txt") },
+    Entry { name: "libdeflate", what: "Fast DEFLATE compression inside oxipng, MIT (C library) and Apache-2.0 (bindings)", license: include_str!("../assets/licenses/libdeflate.txt") },
+    Entry { name: "jpeg-encoder", what: "Progressive JPEG encoding, MIT or Apache-2.0. This software is based in part on the work of the Independent JPEG Group.", license: include_str!("../assets/licenses/jpeg-encoder.txt") },
+    Entry { name: "tiff", what: "TIFF encoding (LZW, Deflate), MIT", license: include_str!("../assets/licenses/tiff.txt") },
+    Entry { name: "pdf-writer", what: "PDF export and merge, MIT or Apache-2.0", license: include_str!("../assets/licenses/pdf-writer.txt") },
+    Entry { name: "miniz_oxide", what: "Deflate for PDF pictures, MIT, Zlib or Apache-2.0", license: include_str!("../assets/licenses/miniz_oxide.txt") },
+    Entry { name: "exoquant", what: "Color reduction for smaller PNGs, MIT", license: include_str!("../assets/licenses/exoquant.txt") },
+    Entry { name: "qcms", what: "Color profile conversion to sRGB (Mozilla), MIT", license: include_str!("../assets/licenses/qcms.txt") },
+    Entry { name: "fast_image_resize", what: "Resizing, MIT or Apache-2.0", license: include_str!("../assets/licenses/fast_image_resize.txt") },
+    Entry { name: "Rayon", what: "Parallel image work, MIT or Apache-2.0", license: include_str!("../assets/licenses/rayon.txt") },
 ];
 
 struct Credits;

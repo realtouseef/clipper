@@ -355,6 +355,8 @@ enum Toast {
 enum Overlay {
     None,
     Create,
+    /// The Tools menu (image tools).
+    Tools,
     /// The "…" menu of a card.
     Menu(PathBuf),
     Rename(PathBuf),
@@ -375,6 +377,11 @@ pub struct Library {
     overlay: Overlay,
     /// Keyboard selection (index into the filtered list).
     cursor: Option<usize>,
+    /// Pictures picked with ⌘-click or ⇧-click (in the order picked: the PDF page order), for
+    /// the image tools. Independent of the keyboard cursor.
+    picked: Vec<PathBuf>,
+    /// The last card ⌘/plain-picked, the anchor for ⇧-click ranges.
+    pick_anchor: Option<PathBuf>,
     deleted: Option<Deleted>,
     toast: Option<(Toast, u64)>,
     toast_seq: u64,
@@ -418,6 +425,8 @@ impl Library {
             scroll: ScrollHandle::new(),
             overlay: Overlay::None,
             cursor: None,
+            picked: Vec::new(),
+            pick_anchor: None,
             deleted: None,
             toast: None,
             toast_seq: 0,
@@ -546,6 +555,47 @@ impl Library {
                 let _ = std::process::Command::new("open").arg(&it.path).spawn();
             }
         }
+    }
+
+    /// Whether the image tools can take this item (pictures, not recordings or videos).
+    fn is_picture(it: &Item) -> bool {
+        it.kind != Kind::Video && crate::imaging::decode::accepted(&it.path)
+    }
+
+    /// ⌘-click toggles a card in the pick; ⇧-click picks the range from the last one.
+    fn toggle_pick(&mut self, it: &Item, range: bool, cx: &mut Context<Self>) {
+        if !Self::is_picture(it) {
+            self.note("Only pictures can be picked for the image tools.", cx);
+            return;
+        }
+        if range && let Some(anchor) = self.pick_anchor.clone() {
+            let list = self.visible_items(cx);
+            if let (Some(a), Some(b)) = (list.iter().position(|i| i.path == anchor), list.iter().position(|i| i.path == it.path)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                for i in &list[lo..=hi] {
+                    if Self::is_picture(i) && !self.picked.contains(&i.path) {
+                        self.picked.push(i.path.clone());
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(k) = self.picked.iter().position(|p| *p == it.path) {
+            self.picked.remove(k);
+        } else {
+            self.picked.push(it.path.clone());
+        }
+        self.pick_anchor = Some(it.path.clone());
+        cx.notify();
+    }
+
+    /// Opens the image tools on the picked pictures.
+    fn send_picked(&mut self, mode: crate::tools::Mode, cx: &mut Context<Self>) {
+        let paths = std::mem::take(&mut self.picked);
+        self.overlay = Overlay::None;
+        crate::tools::open(mode, paths, cx);
+        cx.notify();
     }
 
     fn copy(&mut self, it: &Item, cx: &mut Context<Self>) {
@@ -682,6 +732,9 @@ impl Library {
                 self.overlay = Overlay::None;
                 window.focus(&self.focus, cx);
                 cx.notify();
+            } else if !self.picked.is_empty() {
+                self.picked.clear();
+                cx.notify();
             }
             return;
         }
@@ -790,6 +843,18 @@ impl Library {
                 ),
             )
             .child(
+                ui::secondary_button("tools")
+                    .h(px(tk::BUTTON_H))
+                    .px(px(tk::S4))
+                    .icon(icons::sparkles().size(px(tk::ICON)))
+                    .label("Tools")
+                    .tooltip("Compress, remove backgrounds, merge into a PDF")
+                    .on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                        l.overlay = if l.overlay == Overlay::Tools { Overlay::None } else { Overlay::Tools };
+                        cx.notify();
+                    })),
+            )
+            .child(
                 div().relative().child(
                     // The screen's one white pill: Create, with its menu.
                     if empty { ui::secondary_button("create").h(px(tk::BUTTON_H)).px(px(tk::S6)) } else { ui::primary_button("create") }
@@ -880,8 +945,62 @@ impl Library {
                         l.overlay = Overlay::None;
                         l.with_clipper(cx, |c, cx| c.choose_images(cx));
                     })))
+                    .child(row("c-compress", icons::minimize(), "Compress images", "Smaller PNG, JPG and WebP files".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Compress, cx))))
+                    .child(row("c-cutout", icons::scissors(), "Remove background", "Cut out the subject of a picture".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Cutout, cx))))
                     .with_animation("create-menu", ui::enter(), |el, t| el.opacity(t)),
             )
+    }
+
+    fn tools_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::tools::Mode;
+        let picked = self.picked.len();
+        let detail = |what: &str| if picked > 0 { format!("{what} ({picked} picked)") } else { what.to_string() };
+        div()
+            .absolute()
+            .top(px(tk::HEADER_H + tk::S2))
+            .right(px(tk::S6 + 120.0))
+            .occlude()
+            .child(
+                ui::menu(280.)
+                    .child(ui::menu_item("t-compress", Some(icons::minimize()), detail("Compress images")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Compress, cx))))
+                    .child(ui::menu_item("t-cutout", Some(icons::scissors()), detail("Remove background")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Cutout, cx))))
+                    .child(ui::menu_item("t-pdf", Some(icons::file_text()), detail("Merge into one PDF")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Pdf, cx))))
+                    .with_animation("tools-menu", ui::enter(), |el, t| el.opacity(t)),
+            )
+    }
+
+    /// The bar over the grid while pictures are picked.
+    fn pick_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::tools::Mode;
+        let n = self.picked.len();
+        let action = |id: &'static str, icon: gpui_kit::component::Icon, label: &'static str, mode: Mode| {
+            ui::ghost_button(id).icon(icon).label(label).on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.send_picked(mode, cx)))
+        };
+        div().absolute().bottom(px(tk::S6)).left_0().right_0().flex().justify_center().child(
+            div()
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(tk::S2))
+                .pl(px(tk::S4))
+                .pr(px(tk::S2))
+                .h(px(56.))
+                .rounded_full()
+                .bg(rgb(tk::card()))
+                .border_1()
+                .border_color(ui::hairline())
+                .shadow(ui::float_shadow())
+                .child(div().px(px(tk::S2)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{n} picked")))
+                .child(ui::vdivider(20.))
+                .child(action("p-pdf", icons::file_text(), "Merge into one PDF", Mode::Pdf))
+                .child(action("p-compress", icons::minimize(), "Compress", Mode::Compress))
+                .child(action("p-cutout", icons::scissors(), "Remove background", Mode::Cutout))
+                .child(ui::icon_button("p-clear", icons::close(), "Clear  Esc").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                    l.picked.clear();
+                    cx.notify();
+                })))
+                .with_animation("pick-bar", ui::enter(), |el, t| el.opacity(t)),
+        )
     }
 
     fn empty(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -920,6 +1039,8 @@ impl Library {
             _ => human_size(it.bytes),
         };
         let selected = self.cursor == Some(i);
+        let picked = self.picked.contains(&it.path);
+        let picking = !self.picked.is_empty();
         let menu_open = self.overlay == Overlay::Menu(it.path.clone());
         let group: SharedString = format!("card-{i}").into();
         let id = gpui_kit::ElementId::Name(format!("card:{}", it.path.display()).into());
@@ -1004,6 +1125,9 @@ impl Library {
             Kind::Export => "Export",
         };
         let open_item = it.clone();
+        let pick_item = it.clone();
+        let picture = Self::is_picture(it);
+        let pick_group = group.clone();
         div()
             .id(id)
             .group(group)
@@ -1024,11 +1148,37 @@ impl Library {
                     .overflow_hidden()
                     .bg(rgb(tk::raised()))
                     .when(selected, |d| d.shadow(ui::focus_ring()))
+                    .when(picked, |d| d.border_2().border_color(rgb(tk::selected())))
                     .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_STAGE)).object_fit(ObjectFit::Cover)))
                     .when(thumb.is_none() && matches!(self.thumbs.get(&it.path), Some(Slot::Failed)), |d| {
                         d.flex().items_center().justify_center().child(if it.is_movie() { icons::film() } else { icons::image() }.size(px(28.)).text_color(rgb(tk::text_soft())))
                     })
-                    .child(overlay),
+                    .child(overlay)
+                    // Pick for the image tools: a round check at the top left (on hover, or
+                    // always while picking).
+                    .when(picture, |d| {
+                        d.child(
+                            div()
+                                .id(gpui_kit::ElementId::Name(format!("pick:{i}").into()))
+                                .absolute()
+                                .top(px(tk::S3))
+                                .left(px(tk::S3))
+                                .size(px(28.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(picked, |d| d.bg(rgb(tk::selected())).child(icons::check().size(px(16.)).text_color(rgb(tk::on_selected()))))
+                                .when(!picked, |d| d.border_2().border_color(tk::alpha(tk::WHITE, 0.9)).bg(tk::scrim(0.3)))
+                                .opacity(if picked || picking { 1.0 } else { 0.0 })
+                                .group_hover(pick_group.clone(), |s| s.opacity(1.0))
+                                .on_click(cx.listener(move |l, ev: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    l.toggle_pick(&pick_item, ev.modifiers().shift, cx);
+                                })),
+                        )
+                    }),
             )
             // Name and kind under the picture.
             .child(
@@ -1041,10 +1191,16 @@ impl Library {
                     .child(div().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(format!("{kind}, {meta}"))),
             )
             .focus_visible(|s| s.shadow(ui::focus_ring()))
-            .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |l, ev: &ClickEvent, _, cx| {
                 if l.overlay != Overlay::None {
                     l.overlay = Overlay::None;
                     cx.notify();
+                    return;
+                }
+                // ⌘ or ⇧, or any click while picking: pick instead of opening.
+                let m = ev.modifiers();
+                if m.platform || m.shift || !l.picked.is_empty() {
+                    l.toggle_pick(&open_item, m.shift, cx);
                     return;
                 }
                 l.open(&open_item, false, cx);
@@ -1231,7 +1387,15 @@ impl Render for Library {
                 })))
                 .child(self.create_menu(cx))
             })
+            .when(self.overlay == Overlay::Tools, |d| {
+                d.child(div().id("tools-dismiss").absolute().inset_0().on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                    l.overlay = Overlay::None;
+                    cx.notify();
+                })))
+                .child(self.tools_menu(cx))
+            })
             .when(matches!(self.overlay, Overlay::Rename(_)), |d| d.child(self.rename_dialog(cx)))
+            .when(!self.picked.is_empty() && self.toast.is_none(), |d| d.child(self.pick_bar(cx)))
             .children(toast)
     }
 }

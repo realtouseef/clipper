@@ -20,7 +20,7 @@ use std::path::Path;
 /// The shareable image for a screenshot: its edits rendered (redactions baked in) when it
 /// has a project file, else the original.
 pub fn baked(original: &Path) -> Result<RgbaImage> {
-    let base = image::open(original).map_err(|e| anyhow!("Could not open {}: {e}", original.display()))?.to_rgba8();
+    let base = crate::imaging::decode::load(original).map_err(|e| anyhow!("Could not open {}: {e}", original.display()))?.rgba;
     match load_doc(original) {
         Some(doc) => Ok(render::render(&doc, &base, 1.0, &render::Cache::default())),
         None => Ok(base),
@@ -67,5 +67,6 @@ pub mod icons {
         scissors => "scissors", sparkles => "wand-sparkles",
         slower => "turtle", faster => "rabbit", text_smaller => "a-arrow-down", text_larger => "a-arrow-up",
         minimize => "minimize-2", mic => "mic", chevron_down => "chevron-down", chevron_up => "chevron-up", circle_check => "circle-check",
+        close => "x", grip => "grip-vertical", file_text => "file-text", eye => "eye",
     }
 }

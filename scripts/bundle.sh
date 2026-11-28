@@ -35,7 +35,7 @@ cp target/release/clipper "$APP/Contents/MacOS/Clipper"
 # Helpers next to the executable (Clipper looks there first): the ScreenCaptureKit programs
 # and ffmpeg/ffprobe.
 HELPERS=$(dirname "$(ls -t target/release/build/clipper-*/out/clipper-shot | head -1)")
-cp "$HELPERS/clipper-capture" "$HELPERS/clipper-shot" vendor/ffmpeg/ffmpeg vendor/ffmpeg/ffprobe "$APP/Contents/MacOS/"
+cp "$HELPERS/clipper-capture" "$HELPERS/clipper-shot" "$HELPERS/clipper-vision" vendor/ffmpeg/ffmpeg vendor/ffmpeg/ffprobe "$APP/Contents/MacOS/"
 cp assets/licenses/FFmpeg.txt "$APP/Contents/Resources/FFmpeg-LICENSE.txt"
 
 # App icon from the mascot.
@@ -67,7 +67,7 @@ PLIST
 
 # Sign the helpers first, then the app. A Developer ID signature uses the hardened runtime
 # (required for notarization) with the camera and microphone entitlements.
-NESTED=("$APP/Contents/MacOS/clipper-capture" "$APP/Contents/MacOS/clipper-shot" "$APP/Contents/MacOS/ffmpeg" "$APP/Contents/MacOS/ffprobe")
+NESTED=("$APP/Contents/MacOS/clipper-capture" "$APP/Contents/MacOS/clipper-shot" "$APP/Contents/MacOS/clipper-vision" "$APP/Contents/MacOS/ffmpeg" "$APP/Contents/MacOS/ffprobe")
 if [[ -n "$IDENTITY" ]]; then
   echo "Signing with ${IDENTITY}..."
   codesign --force --timestamp --options runtime --sign "$IDENTITY" "${NESTED[@]}"

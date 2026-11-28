@@ -28,6 +28,12 @@ struct) and add it here.
 | Video edit | `editing::EditList` + `editing::History` | kept segments; undo/redo stacks | Pure logic, unit tested. Saved as `edits.json` next to the recording. |
 | Frame decoding | `frames::FrameCache` | want list → decoded frames | Background worker; the UI lists the frames it wants, most urgent first. |
 | Region selector, editor drags | `selector::Drag`, `editor::view::Drag` | per-gesture enums | Already explicit. |
+| Image tools mode | `tools::Mode` | Compress, Cutout, Pdf | One window; switching mode starts what that mode needs (`Tools::schedule`). |
+| Picture compression | `tools::Job` (per item) | Idle, Running(rev), Done(rev, outcome), Failed(rev, error) | Keyed by the settings revision: a settings change bumps `compress_rev` and stale results are redone (debounced 300 ms), the selected picture first. |
+| Picture background removal | `tools::Cut` (per item) | Idle, Running, Ready(mask, strokes, undone), Failed | Brush strokes and their redo stack live with the mask; the original is never changed. Switching engine resets every item to Idle. |
+| Cutout preview render | `tools::PreviewState` | Idle, Running{again} | One render at a time; a change during a render asks for one more (like `RenderState`). |
+| Image tools background work | `tools::Batch` (in an `Option`), `tools::PdfJob` (in an `Option`) | none / running {cancel, done, total} | One batch at a time (compress, cut out, save all) with Cancel; failures don't stop it. The PDF write is separate. |
+| Library pick | `home::Library::picked` | ordered list of picked pictures | ⌘/⇧-click or the card's check; while picking, a click picks instead of opening. The order is the PDF page order. Esc clears. |
 | Recording island | `island::machine::State` | Hidden, Countdown{at, secs}, Compact, Teleprompter, Paused{expanded}, Ended{at} | Pure transition function `next(state, event, script, now)`; any event in any state, mid-animation included. Unit tested. |
 | Island content | `island::machine::Face` (`shown` in `island::view::Island`) | None, Countdown, Compact, Prompter, Saved | Lags the state while the shape morphs: `choreograph` fades the old content out (holding the shape while shrinking) and reveals the new one near its width. Unit tested. |
 | Island press | `island::view::Press` (in an `Option`) | none / pressed (moved: click or drag) | A drag ends in a snap point or a free spot (`layout::choose_anchor`), saved per display. |
@@ -39,6 +45,8 @@ struct) and add it here.
 |---|---|
 | Model download (`download`) and transcription (`stt`) | They run at the same time (you can download another model while transcribing). `cap_error` is the shared last-error slot. |
 | Export estimate (`estimate`) and estimating (`estimating`) | Both at once is meaningful: the old sizes stay visible while new ones are worked out. |
+| Editor export estimate (`editor::view::Estimate` `want` / `have`) | Same reason: the last size stays visible, marked "updating", while the one for the new settings or edit is computed. |
+| Model download (`tools.download`) and cutouts | A model can download while other pictures are compressed or cut out with an installed engine. |
 | `playing` and `audio_restart` | `audio_restart` is a one-shot "restart audio at the playhead on the next tick" signal, not a phase. |
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `confirm_reset` | A single "asked, waiting for the second click" flag. |

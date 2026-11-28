@@ -1,95 +1,115 @@
-//! Encoding the rendered document. Exports carry pixels only: no EXIF, no text chunks, no
-//! embedded thumbnail (the encoders here write none), so nothing of the original survives
-//! under a redaction.
+//! Encoding the rendered document, through the shared encoders (`crate::imaging::codec`).
+//! Exports carry pixels only by default: no EXIF, no text chunks, no embedded thumbnail, so
+//! nothing of the original survives under a redaction. With metadata kept, the original's
+//! EXIF is copied without its thumbnail and maker notes (`imaging::exif::scrub`).
 
-use anyhow::{Result, anyhow};
-use image::{ImageEncoder, RgbaImage};
+use crate::imaging::codec::{self, Meta};
+use anyhow::Result;
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Format {
-    #[default]
-    Png,
-    Jpg,
-    Webp,
-}
+pub use crate::imaging::codec::{Format, PngLevel, TiffCompression};
 
-impl Format {
-    pub const ALL: [Format; 3] = [Format::Png, Format::Jpg, Format::Webp];
-    pub fn ext(self) -> &'static str {
-        match self {
-            Format::Png => "png",
-            Format::Jpg => "jpg",
-            Format::Webp => "webp",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Format::Png => "PNG",
-            Format::Jpg => "JPG",
-            Format::Webp => "WebP",
-        }
-    }
-}
-
+/// The Export dialog's choices, remembered between runs (`image-export.json`).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
 pub struct Settings {
     pub format: Format,
-    /// JPG / WebP quality, 1..=100.
+    /// JPG, lossy WebP, HEIC and PDF quality, 1..=100.
     pub quality: u8,
     /// 1 or 2.
     pub scale: u8,
+    /// No EXIF in the file (the default). Off: the original's EXIF is copied, minus its
+    /// orientation, thumbnail and maker notes.
+    pub strip_metadata: bool,
+    pub png_level: PngLevel,
+    pub webp_lossless: bool,
+    pub tiff: TiffCompression,
+    /// TIFF resolution tag and PDF page size, at 1×.
+    pub dpi: u32,
+    /// What JPG (and HEIC without alpha support) fills transparency with.
+    pub matte: [u8; 3],
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { format: Format::Png, quality: 90, scale: 1 }
+        Self {
+            format: Format::Png,
+            quality: 90,
+            scale: 1,
+            strip_metadata: true,
+            png_level: PngLevel::Balanced,
+            webp_lossless: false,
+            tiff: TiffCompression::Lzw,
+            dpi: 144,
+            matte: [255, 255, 255],
+        }
     }
 }
 
-pub fn encode(img: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>> {
-    let (w, h) = img.dimensions();
-    let mut out = Vec::new();
-    match format {
-        Format::Png => {
-            image::codecs::png::PngEncoder::new(&mut out).write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)?;
-        }
-        Format::Jpg => {
-            // No alpha in JPG: flatten onto white.
-            let rgb: Vec<u8> = img
-                .pixels()
-                .flat_map(|p| {
-                    let a = p[3] as u16;
-                    [0, 1, 2].map(|c| ((p[c] as u16 * a + 255 * (255 - a)) / 255) as u8)
-                })
-                .collect();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
-                .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)?;
-        }
-        Format::Webp => unsafe {
-            let mut ptr: *mut u8 = std::ptr::null_mut();
-            let len = libwebp_sys::WebPEncodeRGBA(img.as_raw().as_ptr(), w as i32, h as i32, (w * 4) as i32, quality.clamp(1, 100) as f32, &mut ptr);
-            if len == 0 || ptr.is_null() {
-                return Err(anyhow!("WebP encoding failed"));
-            }
-            out.extend_from_slice(std::slice::from_raw_parts(ptr, len));
-            libwebp_sys::WebPFree(ptr as *mut std::ffi::c_void);
-        },
+pub const DPI_CHOICES: [u32; 3] = [72, 144, 300];
+pub const MATTES: [[u8; 3]; 3] = [[255, 255, 255], [0, 0, 0], [242, 242, 244]];
+
+fn prefs_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Library/Application Support/Clipper/image-export.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        std::fs::read_to_string(prefs_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
-    Ok(out)
+
+    pub fn save(&self) {
+        let p = prefs_path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, serde_json::to_string_pretty(self).unwrap_or_default());
+    }
+
+    /// The format to write: HEIC falls back to PNG on a Mac that can't write it.
+    pub fn effective_format(&self) -> Format {
+        if self.format.unavailable().is_some() { Format::Png } else { self.format }
+    }
+
+    pub fn options(&self) -> codec::Options {
+        codec::Options {
+            quality: self.quality.clamp(1, 100),
+            png_level: self.png_level,
+            reduce_colors: false,
+            webp_lossless: self.webp_lossless,
+            tiff: self.tiff,
+            dpi: self.dpi.max(1) * self.scale.clamp(1, 2) as u32,
+            matte: self.matte,
+        }
+    }
+}
+
+/// Encodes with default options for `format` at `quality` (Copy uses PNG).
+pub fn encode(img: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>> {
+    codec::encode(img, format, &codec::Options { quality, ..Settings::default().options() }, &Meta::default())
+}
+
+/// Encodes with the dialog's settings.
+pub fn encode_with(img: &RgbaImage, s: &Settings, meta: &Meta) -> Result<Vec<u8>> {
+    codec::encode(img, s.effective_format(), &s.options(), meta)
+}
+
+/// What to write back when metadata isn't stripped: the original's EXIF (scrubbed) for a
+/// single screenshot; nothing for a merged board.
+pub fn metadata(original: &Path, s: &Settings, board: bool) -> Meta {
+    if s.strip_metadata || board {
+        return Meta::default();
+    }
+    let (icc, exif) = crate::imaging::decode::metadata(original);
+    Meta { icc, exif }
 }
 
 /// `<name>_edited_<timestamp>.<ext>` in `dir`, made unique with `-2`, `-3`… if taken.
 pub fn output_path(dir: &Path, name: &str, stamp: &str, format: Format) -> PathBuf {
-    let base = format!("{name}_edited_{stamp}");
-    let mut path = dir.join(format!("{base}.{}", format.ext()));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{base}-{n}.{}", format.ext()));
-        n += 1;
-    }
-    path
+    codec::unique_path(dir, &format!("{name}_edited_{stamp}"), format.ext())
 }
 
 #[cfg(test)]
@@ -122,8 +142,15 @@ mod tests {
             d.add(Kind::Redact(Redact { area: Area::Rect(area), effect }));
             let out = render(&d, &base, 1.0, &Cache::default());
             for format in Format::ALL {
+                if format.unavailable().is_some() {
+                    continue;
+                }
                 let bytes = encode(&out, format, 90).unwrap();
-                let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                let back = if format == Format::Pdf {
+                    crate::imaging::pdf::read::images(&bytes).remove(0)
+                } else {
+                    crate::imaging::decode::load_bytes(&bytes).unwrap().rgba
+                };
                 assert_eq!(back.dimensions(), base.dimensions());
                 // Compare the redacted area with the original: it must differ beyond a
                 // threshold wherever the original had text.
@@ -155,7 +182,8 @@ mod tests {
     fn exports_carry_no_metadata() {
         let img = RgbaImage::from_pixel(32, 32, image::Rgba([1, 2, 3, 255]));
         let png = encode(&img, Format::Png, 90).unwrap();
-        assert!(png_chunks(&png).iter().all(|c| ["IHDR", "IDAT", "IEND"].contains(&c.as_str())), "{:?}", png_chunks(&png));
+        // Pixel data only (a palette is pixel data).
+        assert!(png_chunks(&png).iter().all(|c| ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"].contains(&c.as_str())), "{:?}", png_chunks(&png));
         let jpg = encode(&img, Format::Jpg, 80).unwrap();
         // No APP1 (EXIF/XMP) segment.
         assert!(!jpg.windows(2).any(|w| w == [0xff, 0xe1]));
@@ -163,6 +191,13 @@ mod tests {
         assert_eq!(&webp[0..4], b"RIFF");
         for chunk in [b"EXIF", b"XMP ", b"ICCP"] {
             assert!(!webp.windows(4).any(|w| w == chunk));
+        }
+        // TIFF and PDF: no EXIF, XMP or author anywhere.
+        for f in [Format::Tiff, Format::Pdf] {
+            let b = encode(&img, f, 80).unwrap();
+            for needle in [&b"Exif"[..], b"xmpmeta", b"/Author", b"/Creator", b"/Producer"] {
+                assert!(!b.windows(needle.len()).any(|w| w == needle), "{f:?}");
+            }
         }
     }
 

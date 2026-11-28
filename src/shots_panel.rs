@@ -61,11 +61,25 @@ impl Clipper {
                 }
             });
         }
+        // Dev: CLIPPER_TOOLS=compress|cutout|pdf (+ CLIPPER_TOOLS_FILES=a.png,b.jpg) opens the
+        // Image tools at launch.
+        #[cfg(debug_assertions)]
+        if let Ok(mode) = std::env::var("CLIPPER_TOOLS") {
+            let mode = match mode.as_str() {
+                "cutout" => crate::tools::Mode::Cutout,
+                "pdf" => crate::tools::Mode::Pdf,
+                _ => crate::tools::Mode::Compress,
+            };
+            let files: Vec<PathBuf> = std::env::var("CLIPPER_TOOLS_FILES").map(|v| v.split(',').filter(|s| !s.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
+            cx.defer(move |cx| crate::tools::open(mode, files, cx));
+        }
         // Dev: open the editor on a file at launch.
         #[cfg(debug_assertions)]
         if let Some(p) = std::env::var_os("CLIPPER_EDIT") {
             let p = PathBuf::from(p);
-            cx.defer(move |cx| crate::editor::view::open(p, cx));
+            // CLIPPER_EDIT_EXPORT=1: with the Export popover open.
+            let export = std::env::var_os("CLIPPER_EDIT_EXPORT").is_some();
+            cx.defer(move |cx| crate::editor::view::open_with(p, export, cx));
         }
     }
 
