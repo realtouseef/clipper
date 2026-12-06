@@ -224,6 +224,8 @@ struct Clipper {
     export_opts: formats::Options,
     /// The export's file name, if the user types one (blank: `clip_<date-time>`).
     export_name: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    /// The export dialog's own focus scope: while it's open the keyboard stays inside it.
+    export_focus: FocusHandle,
     /// Clicks of the current recording (for the preview's ripples).
     clicks: Vec<clicks::Click>,
     /// Record a region of a display instead of the whole display, and that region.
@@ -533,6 +535,7 @@ impl Clipper {
             export: export_dialog::ExportDialog::default(),
             export_opts: formats::Options::default(),
             export_name: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("clip_YYYYMMDD-HHMMSS")),
+            export_focus: cx.focus_handle(),
             use_region: false,
             region: region::load_last(),
             selector: None,
@@ -2221,6 +2224,7 @@ impl Render for Clipper {
         if std::mem::take(&mut self.script_sync) {
             self.sync_script_inputs(window, cx);
         }
+        self.keep_export_focus(window, cx);
         // Keep keyboard shortcuts working when nothing else has focus.
         if window.focused(cx).is_none() {
             if library {
@@ -2415,6 +2419,24 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
                         }
                     });
                 }
+            }
+        }
+        // CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z: key presses in the main window, each one
+        // like a real press (the focused element's bindings and key handlers, then the text
+        // field if nothing took it).
+        if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_KEYS") {
+            // `parse` wants a 'static str; this is a one-shot debug run, so leak the spec.
+            let spec: &'static str = spec.leak();
+            let keys: Vec<gpui::Keystroke> = spec.split(';').filter_map(|k| gpui::Keystroke::parse(k).ok()).collect();
+            for ks in keys {
+                let _ = cx.update(|cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(ks, cx);
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                cx.background_executor().timer(Duration::from_millis(32)).await;
             }
         }
         // CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]: left-button drags (points) in the main
@@ -2676,9 +2698,9 @@ fn main() {
                     }
                 }
                 // CLIPPER_OPEN=<session dir>: opens a saved recording in the editor (its raw,
-                // cursor track, webcam and captions).
+                // cursor track, webcam and captions); with CLIPPER_EXPORT, on the Export dialog.
                 if let Some(dir) = std::env::var_os("CLIPPER_OPEN").map(PathBuf::from) {
-                    c.open_session(dir, false, cx);
+                    c.open_session(dir, std::env::var_os("CLIPPER_EXPORT").is_some(), cx);
                     // CLIPPER_EDIT_DEMO: a few cuts once it's open, to look at the timeline.
                     if std::env::var_os("CLIPPER_EDIT_DEMO").is_some() {
                         cx.spawn(async move |this, cx| {

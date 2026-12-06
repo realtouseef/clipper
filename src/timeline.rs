@@ -227,6 +227,27 @@ impl Clipper {
     pub(crate) fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let m = ev.keystroke.modifiers;
+        // The export dialog is modal: while it's up the editor takes no keys at all. Escape
+        // closes it like Close does (not mid-export; Cancel stops that), everything else is
+        // left to the dialog's own field and buttons.
+        if self.export.open {
+            if key == "escape" && self.export.run.is_none() {
+                self.export.open = false;
+                self.export.estimating = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        // Same for "Discard changes?": Escape is Cancel, nothing reaches the editor.
+        if self.confirm_discard {
+            if key == "escape" {
+                self.confirm_discard = false;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         // Shell shortcuts: ⌘J hides the timeline, ⌘. hides the settings panel.
         if m.platform && !m.shift && (key == "j" || key == ".") {
             if key == "j" {
@@ -236,6 +257,10 @@ impl Clipper {
             }
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        // Letters and space typed into a field (captions, names) are text, not shortcuts.
+        if crate::ui::typing(window) {
             return;
         }
         if !self.previewing() {

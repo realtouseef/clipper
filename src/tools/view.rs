@@ -164,9 +164,14 @@ impl Tools {
         cx.notify();
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let (cmd, shift) = (ks.modifiers.platform, ks.modifiers.shift);
+        // In a text field (title, custom size) Backspace and the arrows edit the text; they
+        // must not remove or reselect a picture. ⌘ shortcuts still work.
+        if !cmd && ui::typing(window) {
+            return;
+        }
         match ks.key.as_str() {
             "v" if cmd => self.paste(cx),
             "o" if cmd => self.choose_files(cx),

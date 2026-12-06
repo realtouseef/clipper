@@ -2766,6 +2766,15 @@ impl EditorView {
         let key = ks.key.as_str();
         let cmd = ks.modifiers.platform;
         let shift = ks.modifiers.shift;
+        // "Discard changes?" is modal: Escape is Cancel, no other key reaches the canvas.
+        if self.confirm_discard {
+            if key == "escape" {
+                self.confirm_discard = false;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         // Inline text editing takes the keys first.
         if let Some(id) = self.editing {
             if !cmd {

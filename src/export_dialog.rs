@@ -11,7 +11,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, Div, FontWeight, div, px, rgb};
+use gpui_kit::{ClickEvent, Div, FontWeight, Window, div, px, rgb};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,6 +174,25 @@ impl Clipper {
         self.export.run = Some(Running { job: ExportJob::start(input, opts.clone(), self.out_dir.clone(), after), opts });
         self.stage = Stage::Exporting;
         cx.notify();
+    }
+
+    /// Keeps the keyboard inside the dialog while it's open (from render). Opening it puts
+    /// focus in the name field (on the dialog itself mid-export, when the field is locked),
+    /// and anything behind that still had focus, a caption field say, loses it. Closing it
+    /// gives focus back to the editor so its shortcuts work again without a click.
+    /// `contains_focused` reads the last drawn frame, so on the first render after closing
+    /// it still sees the dialog that held focus.
+    pub(crate) fn keep_export_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self.export_focus.contains_focused(window, cx);
+        if self.export.open && !inside {
+            if self.export.run.is_some() {
+                self.export_focus.focus(window, cx);
+            } else {
+                self.export_name.update(cx, |s, cx| s.focus(window, cx));
+            }
+        } else if !self.export.open && inside {
+            self.focus.focus(window, cx);
+        }
     }
 
     // ---------- UI ----------
@@ -389,6 +408,7 @@ impl Clipper {
         // The buttons stay visible under the scrolling settings.
         let card = div()
             .id("export-dialog")
+            .track_focus(&self.export_focus)
             .occlude()
             .w(px(460.))
             .max_h(gpui_kit::relative(0.9))
@@ -444,7 +464,10 @@ impl Clipper {
                 .flex()
                 .items_center()
                 .justify_center()
-                // Dims the editor so it reads as unavailable while the dialog is up.
+                // Dims the editor and is modal: clicks, hovers and scrolls stop here, so the
+                // timeline, preview and panel behind can't be used until the dialog closes
+                // (Close, Cancel or Escape; clicking the dim does nothing).
+                .occlude()
                 .bg(tk::scrim(0.6))
                 .child(card)
                 .text_color(rgb(tk::text())),

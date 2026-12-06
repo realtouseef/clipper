@@ -75,7 +75,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 
 | Variable | Effect |
 |---|---|
-| `CLIPPER_OPEN=<session dir>` | Open a saved recording (raw.mp4, cursor.csv, webcam.mp4, captions.json) in the editor. |
+| `CLIPPER_OPEN=<session dir>` (+ `CLIPPER_EXPORT=1`) | Open a saved recording (raw.mp4, cursor.csv, webcam.mp4, captions.json) in the editor, optionally on the Export dialog. |
 | `CLIPPER_EDIT_DEMO=1` | With `CLIPPER_OPEN`: apply a few splits and a cut. |
 | `CLIPPER_BLUR_DEMO=1` | With `CLIPPER_OPEN`: add a blur, a pixelate and a solid box (not saved), the first selected. |
 | `CLIPPER_PANEL=<scene\|layout\|zoom\|captions\|output>` | Open the recording setup on a settings tab. |
@@ -105,7 +105,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
-| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]` | With `CLIPPER_SNAPSHOT`: scroll, click or left-drag at window points before the capture (scroll areas, menus, dropdowns, handles). |
+| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and
 `preview/` next to the recording (the raw files are never modified).

@@ -738,7 +738,9 @@ impl Library {
             }
             return;
         }
-        if self.overlay != Overlay::None {
+        // Keys typed in the search or rename field (Return, arrows, ⌘C) are the field's, not
+        // the grid's.
+        if self.overlay != Overlay::None || ui::typing(window) {
             return;
         }
         let list = self.visible_items(cx);

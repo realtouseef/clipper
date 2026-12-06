@@ -60,6 +60,13 @@ pub fn focusable(el: Stateful<Div>) -> Stateful<Div> {
     el.tab_index(0).focus_visible(|s| s.shadow(focus_ring()))
 }
 
+/// A text field has the keyboard, so plain keys are typing and must not fire shortcuts.
+/// Key handlers on a window's root see every unbound key the field doesn't stop (letters,
+/// space), so they ask this first.
+pub fn typing(window: &Window) -> bool {
+    window.context_stack().iter().any(|c| c.contains("Input"))
+}
+
 /// Fast out, long settle.
 pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
@@ -632,7 +639,8 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
         .flex()
         .items_center()
         .justify_center()
-        .child(div().id("dialog-scrim").absolute().inset_0().bg(tk::scrim(0.6)).on_click(move |e, w, cx| on_dismiss(e, w, cx)))
+        // Modal: the dim takes every click, hover and scroll, so nothing behind it reacts.
+        .child(div().id("dialog-scrim").absolute().inset_0().occlude().bg(tk::scrim(0.6)).on_click(move |e, w, cx| on_dismiss(e, w, cx)))
         .child(
             popover()
                 .bg(rgb(tk::surface()))
