@@ -1,10 +1,10 @@
 //! Redactions made in the screenshot editor stay hidden through every image tool: compress
-//! (each output format, and the "never larger" fallback), convert (every Export format),
-//! Copy (the clipboard's quick PNG), background removal (the cutout pipeline) and PDF
-//! export/merge.
+//! (each output format, and the "never larger" fallback), Export (every format), Convert
+//! (every format, including "already in this format"), Copy (the clipboard's quick PNG),
+//! background removal (the cutout pipeline) and PDF export/merge.
 
 use crate::editor::doc::*;
-use crate::imaging::{codec, compress, decode, pdf};
+use crate::imaging::{codec, compress, convert, decode, pdf};
 use image::{GrayImage, RgbaImage};
 use std::path::{Path, PathBuf};
 
@@ -85,6 +85,30 @@ fn compress_never_brings_redacted_pixels_back() {
                     let back = decode::load_bytes(&out.bytes).unwrap().rgba;
                     assert_hidden(&original, &back, &format!("compress {name} {output:?} q{quality}"));
                 }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_never_brings_redacted_pixels_back() {
+    let dir = tmp("convert-tool");
+    for (k, effect) in EFFECTS.into_iter().enumerate() {
+        for jpeg in [false, true] {
+            let name = format!("shot{k}.{}", if jpeg { "jpg" } else { "png" });
+            let (path, original) = redacted_file(&dir, &name, effect, jpeg);
+            for target in convert::Target::ALL.into_iter().filter(|t| t.unavailable().is_none()) {
+                let out = convert::convert_file(&path, &convert::Settings { target, ..Default::default() }, &|| false).unwrap();
+                // Even PNG to PNG (or JPG to JPG): the render is written, never the file.
+                assert!(!out.already, "{name} {target:?}: the edited file was left as it is");
+                let back = match target {
+                    convert::Target::Pdf => pdf::read::images(&out.bytes).remove(0),
+                    // 800 × 400 becomes 256 × 128 in the middle of a 256 px square.
+                    convert::Target::Ico => image::imageops::crop_imm(&decode::load_bytes(&out.bytes).unwrap().rgba, 0, 64, 256, 128).to_image(),
+                    _ => decode::load_bytes(&out.bytes).unwrap().rgba,
+                };
+                assert_hidden(&original, &back, &format!("convert {name} to {target:?}"));
             }
         }
     }

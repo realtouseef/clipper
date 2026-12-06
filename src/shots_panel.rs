@@ -61,11 +61,12 @@ impl Clipper {
                 }
             });
         }
-        // Dev: CLIPPER_TOOLS=compress|cutout|pdf (+ CLIPPER_TOOLS_FILES=a.png,b.jpg) opens the
+        // Dev: CLIPPER_TOOLS=compress|convert|cutout|pdf (+ CLIPPER_TOOLS_FILES=a.png,b.jpg) opens the
         // Image tools at launch.
         #[cfg(debug_assertions)]
         if let Ok(mode) = std::env::var("CLIPPER_TOOLS") {
             let mode = match mode.as_str() {
+                "convert" => crate::tools::Mode::Convert,
                 "cutout" => crate::tools::Mode::Cutout,
                 "pdf" => crate::tools::Mode::Pdf,
                 _ => crate::tools::Mode::Compress,

@@ -121,8 +121,9 @@ pub fn metadata(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     (icc, exif)
 }
 
-/// The extensions the tools accept.
-pub const EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif"];
+/// The extensions the tools accept (GIF, BMP and AVIF are read through ImageIO; a GIF's first
+/// frame).
+pub const EXTENSIONS: [&str; 11] = ["png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "avif", "gif", "bmp"];
 
 pub fn accepted(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
@@ -177,6 +178,9 @@ mod tests {
         heic.extend_from_slice(b"ftypheic");
         assert_eq!(Source::sniff(&heic), Source::Heic);
         assert!(load_bytes(b"definitely not an image").is_err());
-        assert!(accepted(Path::new("a/B.HEIC")) && accepted(Path::new("x.tiff")) && !accepted(Path::new("x.gif")));
+        assert!(accepted(Path::new("a/B.HEIC")) && accepted(Path::new("x.tiff")));
+        // Read through ImageIO for Convert (a GIF's first frame).
+        assert!(accepted(Path::new("x.gif")) && accepted(Path::new("x.BMP")) && accepted(Path::new("x.avif")));
+        assert!(!accepted(Path::new("x.svg")) && !accepted(Path::new("x.mp4")) && !accepted(Path::new("noext")));
     }
 }

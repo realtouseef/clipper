@@ -29,6 +29,23 @@ fn source_of(path: &Path) -> imaging::decode::Source {
     }
 }
 
+/// The file's format by its extension ("PNG", "JPG", "HEIC").
+fn source_label(path: &Path) -> String {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "JPG".into(),
+        "tif" | "tiff" => "TIFF".into(),
+        "heic" | "heif" => "HEIC".into(),
+        "webp" => "WebP".into(),
+        "" => "Picture".into(),
+        e => e.to_ascii_uppercase(),
+    }
+}
+
+/// " 256 × 256" when the conversion changed the size (an icon), else nothing.
+fn resized_note(o: &convert::Outcome) -> String {
+    if o.resized { format!(" {} × {}", o.size.0, o.size.1) } else { String::new() }
+}
+
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
@@ -66,7 +83,7 @@ impl Tools {
         window.focus(&self.focus, cx);
         let (sx, sy) = self.stage_point(ev.position.x, ev.position.y);
         match self.mode {
-            Mode::Compress => {
+            Mode::Compress | Mode::Convert => {
                 let w = f32::from(self.stage.get().size.width).max(1.0);
                 self.reveal = (sx / w).clamp(0.0, 1.0);
                 cx.notify();
@@ -98,7 +115,7 @@ impl Tools {
         }
         let (sx, sy) = self.stage_point(ev.position.x, ev.position.y);
         match self.mode {
-            Mode::Compress if ev.pressed_button == Some(MouseButton::Left) => {
+            Mode::Compress | Mode::Convert if ev.pressed_button == Some(MouseButton::Left) => {
                 let w = f32::from(self.stage.get().size.width).max(1.0);
                 self.reveal = (sx / w).clamp(0.0, 1.0);
                 cx.notify();
@@ -137,7 +154,7 @@ impl Tools {
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode != Mode::Compress {
+        if !matches!(self.mode, Mode::Compress | Mode::Convert) {
             return;
         }
         let d = ev.delta.pixel_delta(window.line_height());
@@ -247,19 +264,34 @@ impl Tools {
             .gap(px(ui::S3))
             .child(div().size(px(64.)).rounded_full().bg(rgb(tk::raised())).flex().items_center().justify_center().child(icons::image().size(px(28.)).text_color(rgb(tk::text_soft()))))
             .child(ui::headline("Drop pictures here", tk::T32).text_center())
-            .child(div().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child("PNG, JPG, WebP, TIFF or HEIC. Paste with ⌘V, or choose files."))
+            .child(div().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child("PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF or BMP. Paste with ⌘V, or choose files."))
             .child(div().pt(px(ui::S3)).child(ui::secondary_button("choose").h(px(tk::BUTTON_H)).px(px(ui::S6)).icon(icons::folder()).label("Choose files").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx)))))
             .child(ui::hint("Everything happens on this Mac. Originals are never changed."))
     }
 
     fn compare_stage(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(it) = self.selected() else { return self.drop_zone(cx).into_any_element() };
-        let status = match &it.compressed {
-            Job::Done(_, o) if o.already_optimized => Some("Already optimized: the original is kept as it is."),
-            Job::Failed(_, _) => Some("This picture couldn't be compressed."),
-            _ => None,
+        // What's shown depends on the mode: the compression or the conversion of this picture.
+        let (rev, status, waiting, before_label, after_label): (Option<u64>, Option<String>, &str, String, String) = match self.mode {
+            Mode::Convert => {
+                let before = format!("Before · {} · {}", source_label(&it.path), human_size(it.bytes));
+                match &it.converted {
+                    Job::Done(r, o) if o.already => (Some(*r), Some(format!("Already {}: nothing to convert.", o.target.label())), "", before, "Original (kept)".into()),
+                    Job::Done(r, o) => (Some(*r), None, "", before, format!("After · {}{} · {}", o.target.label(), resized_note(o), human_size(o.after))),
+                    Job::Failed(r, e) => (Some(*r), Some(format!("This picture couldn't be converted: {e}")), "", before, "After".into()),
+                    j => (j.rev(), None, "Converting…", before, "After".into()),
+                }
+            }
+            _ => match &it.compressed {
+                Job::Done(r, o) if o.already_optimized => (Some(*r), Some("Already optimized: the original is kept as it is.".into()), "", "Before".into(), "Original (kept)".into()),
+                Job::Done(r, o) => (Some(*r), None, "", "Before".into(), format!("After · {}", human_size(o.after))),
+                Job::Failed(r, _) => (Some(*r), Some("This picture couldn't be compressed.".into()), "", "Before".into(), "After".into()),
+                j => (j.rev(), None, "Compressing…", "Before".into(), "After".into()),
+            },
         };
-        let Some(c) = self.compare.as_ref().filter(|c| c.id == it.id && Some(c.rev) == it.compressed.rev()) else {
+        let mode = self.mode;
+        let Some(c) = self.compare.as_ref().filter(|c| c.mode == mode && c.id == it.id && Some(c.rev) == rev) else {
+            let spin = status.is_none();
             return div()
                 .size_full()
                 .flex()
@@ -267,8 +299,8 @@ impl Tools {
                 .items_center()
                 .justify_center()
                 .gap(px(ui::S3))
-                .children(status.is_none().then(|| Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft())))))
-                .child(ui::hint(status.unwrap_or("Compressing…")))
+                .children(spin.then(|| Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft())))))
+                .child(ui::hint(status.unwrap_or_else(|| waiting.to_string())))
                 .into_any_element();
         };
         // 100%: one picture pixel per screen pixel, centered, moved with the scroll wheel.
@@ -290,7 +322,7 @@ impl Tools {
             let r = image::imageops::crop_imm(src, (x0 as f32 * fx) as u32, (y0 as f32 * fy) as u32, ((cw as f32 * fx) as u32).max(1), ((ch as f32 * fy) as u32).max(1)).to_image();
             crate::canvas_preview::to_render_image(r)
         };
-        let key = (c.id, c.rev, x0, y0, cw, ch);
+        let key = (mode, c.id, c.rev, x0, y0, cw, ch);
         let (before, after) = match &self.compare_view {
             Some((k, b, a)) if *k == key => (b.clone(), a.clone()),
             _ => {
@@ -305,13 +337,7 @@ impl Tools {
         let (dw, dh) = (cw as f32 / k, ch as f32 / k);
         let (ox, oy) = ((sw - dw) / 2.0, (sh - dh) / 2.0);
         let line = (self.reveal * sw).clamp(ox, ox + dw);
-        let label = |text: &'static str| div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::WHITE)).child(text);
-        let out = &self.selected().and_then(|i| if let Job::Done(_, o) = &i.compressed { Some(o.clone()) } else { None });
-        let after_label = match out {
-            Some(o) if o.already_optimized => "Original (kept)".to_string(),
-            Some(o) => format!("After · {}", human_size(o.after)),
-            None => "After".into(),
-        };
+        let label = |text: String| div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::WHITE)).child(text);
         div()
             .size_full()
             .relative()
@@ -320,9 +346,9 @@ impl Tools {
             .child(div().absolute().left(px(line)).top(px(oy)).w(px((ox + dw - line).max(0.0))).h(px(dh)).overflow_hidden().child(img(after).absolute().left(px(ox - line)).top_0().w(px(dw)).h(px(dh)).object_fit(ObjectFit::Fill)))
             .child(div().absolute().left(px(line - 1.0)).top(px(oy)).w(px(2.)).h(px(dh)).bg(rgb(tk::WHITE)))
             .child(div().absolute().left(px(line - 14.0)).top(px(oy + dh / 2.0 - 14.0)).size(px(28.)).rounded_full().bg(rgb(tk::WHITE)).shadow(ui::float_shadow()))
-            .child(div().absolute().top(px(ui::S4)).left(px(ui::S4)).child(label("Before")))
-            .child(div().absolute().top(px(ui::S4)).right(px(ui::S4)).child(div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::WHITE)).child(after_label)))
-            .child(div().absolute().bottom(px(ui::S4)).left_0().right_0().flex().justify_center().child(div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).text_color(rgb(tk::WHITE)).child(status.unwrap_or("100% · drag to compare · scroll to look around"))))
+            .child(div().absolute().top(px(ui::S4)).left(px(ui::S4)).child(label(before_label)))
+            .child(div().absolute().top(px(ui::S4)).right(px(ui::S4)).child(label(after_label)))
+            .child(div().absolute().bottom(px(ui::S4)).left_0().right_0().flex().justify_center().child(div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).text_color(rgb(tk::WHITE)).child(status.unwrap_or_else(|| "100% · drag to compare · scroll to look around".into()))))
             .into_any_element()
     }
 
@@ -476,6 +502,75 @@ impl Tools {
             );
         }
         ui::section("Compress", true, body)
+    }
+
+    fn convert_settings(&self, cx: &mut Context<Self>) -> Div {
+        use convert::{Matte, Target};
+        let s = self.prefs.convert;
+        let to = s.target;
+        let quality_on = to.uses_quality(&s);
+        let quality = self.slider(Knob::ConvertQuality, "Quality", format!("{}", s.quality), quality_on, cx);
+        // Every format as a tile, five to a row; ones this Mac can't write are dimmed.
+        let tiles: Vec<_> = Target::ALL.into_iter().map(|f| {
+            let tile = ui::chip(("cv-to", f as usize), f.label(), to == f).h(px(tk::CONTROL_H)).justify_center().text_size(px(tk::T13));
+            match f.unavailable() {
+                Some(why) => tile.opacity(0.4).cursor_default().tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(why).build(w, cx)),
+                None => tile.on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                    if t.prefs.convert.target != f {
+                        t.prefs.convert.target = f;
+                        t.convert_changed(cx);
+                    }
+                })),
+            }
+        }).collect();
+        let switch = |id: &'static str, label: &'static str, on: bool, f: fn(&mut convert::Settings, bool)| {
+            Switch::new(id).cursor_pointer().large().checked(on).label(label).on_click(cx.listener(move |t, v: &bool, _, cx| {
+                f(&mut t.prefs.convert, *v);
+                t.convert_changed(cx);
+            }))
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(ui::S4))
+            .child(ui::field("Convert to", None, div().flex().flex_col().gap(px(ui::S2)).child(div().grid().grid_cols(5).gap(px(ui::S2)).children(tiles)).child(ui::hint(to.about()))))
+            .child(quality);
+        if let Some(note) = to.quality_note(&s) {
+            body = body.child(ui::hint(note));
+        }
+        if to == Target::Webp {
+            body = body.child(switch("cv-webp-ll", "Lossless WebP", s.webp_lossless, |c, v| c.webp_lossless = v));
+        }
+        if !to.keeps_alpha() {
+            let mattes = Matte::ALL
+                .into_iter()
+                .map(|m| {
+                    let on: ui::OnClick = Box::new(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                        t.prefs.convert.matte = m;
+                        t.convert_changed(cx);
+                    }));
+                    (SharedString::from(m.label()), s.matte == m, on)
+                })
+                .collect();
+            body = body.child(ui::field("Transparent areas become", Some(format!("{} has no transparency", to.label())), ui::segmented("cv-matte", mattes)));
+        }
+        body = body.child(switch("cv-strip", "Remove metadata", s.strip_metadata, |c, v| c.strip_metadata = v));
+        // Totals over the converted pictures.
+        let (before, after, n) = self.items.iter().fold((0u64, 0u64, 0usize), |(b, a, n), it| match &it.converted {
+            Job::Done(_, o) if !o.already => (b + o.before, a + o.after, n + 1),
+            _ => (b, a, n),
+        });
+        if n > 0 {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(format!("{} converted", plural(n, "picture"))))
+                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{} → {}", human_size(before), human_size(after)))),
+            );
+        }
+        ui::section("Convert", true, body)
     }
 
     fn cutout_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -756,11 +851,20 @@ impl Tools {
                     Cut::Running => ("Removing the background…".into(), None),
                     Cut::Idle => (if self.prefs.engine.ready() { "Waiting".into() } else { "Needs a model".into() }, None),
                 },
+                Mode::Convert => match &it.converted {
+                    Job::Done(_, o) if o.already => (format!("Already {} · {}", o.target.label(), human_size(o.before)), Some(true)),
+                    // The name already says what it was.
+                    Job::Done(_, o) => (format!("{}{} · {} → {}", o.target.label(), resized_note(o), human_size(o.before), human_size(o.after)), Some(true)),
+                    Job::Failed(_, e) => (format!("Failed: {e}"), Some(false)),
+                    Job::Running(_) => (format!("{} · converting…", human_size(it.bytes)), None),
+                    Job::Idle => (human_size(it.bytes), None),
+                },
                 Mode::Pdf => (format!("{} × {} px · {}", it.dims.0, it.dims.1, human_size(it.bytes)), None),
             }
         };
         let ready = match self.mode {
             Mode::Compress => matches!(it.compressed, Job::Done(..)),
+            Mode::Convert => matches!(&it.converted, Job::Done(_, o) if !o.already),
             Mode::Cutout => matches!(it.cut, Cut::Ready(_)),
             Mode::Pdf => false,
         };
@@ -770,7 +874,7 @@ impl Tools {
             .flex()
             .flex_none()
             .gap(px(2.))
-            .when(self.mode == Mode::Compress, |d| {
+            .when(matches!(self.mode, Mode::Compress | Mode::Convert), |d| {
                 d.child(small(ui::icon_button(("cmp", id as usize), icons::eye(), "Compare")).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     t.select(id, cx);
@@ -909,14 +1013,14 @@ impl Render for Tools {
             self.drop_zone(cx).into_any_element()
         } else {
             match self.mode {
-                Mode::Compress => self.compare_stage(window, cx),
+                Mode::Compress | Mode::Convert => self.compare_stage(window, cx),
                 Mode::Cutout => self.cutout_stage(window, cx),
                 Mode::Pdf => self.pdf_stage(cx),
             }
         };
         let cursor = if self.mode == Mode::Cutout && self.brush.is_some() {
             gpui_kit::CursorStyle::Crosshair
-        } else if self.mode == Mode::Compress && self.compare.is_some() {
+        } else if matches!(self.mode, Mode::Compress | Mode::Convert) && self.compare.as_ref().is_some_and(|c| c.mode == self.mode) {
             gpui_kit::CursorStyle::ResizeLeftRight
         } else {
             gpui_kit::CursorStyle::Arrow
@@ -938,6 +1042,7 @@ impl Render for Tools {
             .on_scroll(cx.listener(Self::on_scroll));
         let settings = match self.mode {
             Mode::Compress => self.compress_settings(cx),
+            Mode::Convert => self.convert_settings(cx),
             Mode::Cutout => self.cutout_settings(cx),
             Mode::Pdf => self.pdf_settings(cx),
         };

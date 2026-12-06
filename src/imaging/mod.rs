@@ -1,10 +1,11 @@
 //! Still-image work shared by the screenshot editor's Export, the Image tools screen (Compress,
-//! Remove background) and PDF merge: decoding (EXIF orientation, color profiles to sRGB, HEIC
+//! Convert, Remove background) and PDF merge: decoding (EXIF orientation, color profiles to sRGB, HEIC
 //! through ImageIO), one encoder per format, PNG optimization, PDF, resizing. Pure and unit
 //! tested; no UI.
 
 pub mod codec;
 pub mod compress;
+pub mod convert;
 pub mod decode;
 pub mod exif;
 pub mod icc;

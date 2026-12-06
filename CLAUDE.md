@@ -53,12 +53,14 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   HEIC and odd TIFFs through `imageio`), `codec` (one encoder per format: PNG via oxipng, JPG via
   jpeg-encoder, WebP via libwebp, TIFF, HEIC via ImageIO only, PDF), `pdf` (page geometry, JPEG
   passthrough, Flate + soft mask, merge), `compress` (never larger, never over the original),
-  `exif`/`icc`/`resize`. Edited screenshots always go in as rendered (`editor::baked`).
+  `exif`/`icc`/`resize`, `convert` (any picture to PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF, BMP, ICO
+  or PDF; AVIF/GIF/BMP/ICO through ImageIO where this Mac writes them; a file already in the
+  format is left alone). Edited screenshots always go in as rendered (`editor::baked`).
 - `src/bgremove/`: background removal. `Engine` (U²-Netp, BiRefNet lite, Apple Vision) behind
   the `Masker` trait; `onnx` (ort, CPU unless the `coreml` feature); `refine` (guided upsample,
   shift, feather, brushes, spill, compose; pure, tested); `vision` drives `helpers/vision.swift`.
   Models download through `models::Download::start_one` (resume, SHA256, delete).
-- `src/tools/`: the Image tools window (Compress, Remove background, Merge to PDF), opened from
+- `src/tools/`: the Image tools window (Compress, Convert, Remove background, Merge to PDF), opened from
   the Library (Tools, Create, picked cards) and the editor (More → Remove background).
   `redaction_tests.rs` proves redactions survive every tool; `perf.rs` holds the opt-in timings.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
@@ -91,7 +93,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_EDIT_EXPORT=1`, `CLIPPER_EXPORT_FORMAT=<png\|jpg\|heic\|tiff\|pdf\|webp>` | With `CLIPPER_EDIT`: open the Export popover, on a format (not saved). |
 | `CLIPPER_EDIT_MENU=<more\|shortcuts>` | With `CLIPPER_EDIT`: open the header's "…" menu or the shortcuts popover. |
 | `CLIPPER_NO_HEIC=1` | Act as if this Mac can't write HEIC (the option shows disabled). |
-| `CLIPPER_TOOLS=<compress\|cutout\|pdf>` (+ `CLIPPER_TOOLS_FILES=a.png,b.jpg`) | Open the Image tools on a mode, with pictures. |
+| `CLIPPER_TOOLS=<compress\|convert\|cutout\|pdf>` (+ `CLIPPER_TOOLS_FILES=a.png,b.jpg`) | Open the Image tools on a mode, with pictures. |
 | `CLIPPER_MERGE=a.png,b.png` (+ `CLIPPER_MERGE_DIR=<dir>`) | Merge pictures into a new board and open it (in that folder, else the screenshots folder). |
 | `CLIPPER_PRESET=<compare\|side\|single>` | Apply a merge preset when the editor opens. |
 | `CLIPPER_BAR_CAPTURABLE=1` | Let screenshots capture the control bar and selector (normally hidden from capture). |

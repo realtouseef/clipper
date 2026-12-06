@@ -946,6 +946,7 @@ impl Library {
                         l.with_clipper(cx, |c, cx| c.choose_images(cx));
                     })))
                     .child(row("c-compress", icons::minimize(), "Compress images", "Smaller PNG, JPG and WebP files".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Compress, cx))))
+                    .child(row("c-convert", icons::convert(), "Convert images", "PNG, JPG, WebP, HEIC, AVIF and more".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Convert, cx))))
                     .child(row("c-cutout", icons::scissors(), "Remove background", "Cut out the subject of a picture".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Cutout, cx))))
                     .with_animation("create-menu", ui::enter(), |el, t| el.opacity(t)),
             )
@@ -963,6 +964,7 @@ impl Library {
             .child(
                 ui::menu(280.)
                     .child(ui::menu_item("t-compress", Some(icons::minimize()), detail("Compress images")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Compress, cx))))
+                    .child(ui::menu_item("t-convert", Some(icons::convert()), detail("Convert format")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Convert, cx))))
                     .child(ui::menu_item("t-cutout", Some(icons::scissors()), detail("Remove background")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Cutout, cx))))
                     .child(ui::menu_item("t-pdf", Some(icons::file_text()), detail("Merge into one PDF")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Pdf, cx))))
                     .with_animation("tools-menu", ui::enter(), |el, t| el.opacity(t)),
@@ -994,6 +996,7 @@ impl Library {
                 .child(ui::vdivider(20.))
                 .child(action("p-pdf", icons::file_text(), "Merge into one PDF", Mode::Pdf))
                 .child(action("p-compress", icons::minimize(), "Compress", Mode::Compress))
+                .child(action("p-convert", icons::convert(), "Convert", Mode::Convert))
                 .child(action("p-cutout", icons::scissors(), "Remove background", Mode::Cutout))
                 .child(ui::icon_button("p-clear", icons::close(), "Clear  Esc").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
                     l.picked.clear();

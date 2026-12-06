@@ -1,11 +1,13 @@
-//! macOS ImageIO through its C API: the HEIC encoder (Apple's own; no HEVC encoder is bundled)
-//! and a decoder for whatever the `image` crate can't read (HEIC, odd TIFFs). Decoding draws
-//! into an sRGB bitmap, so ImageIO does the color conversion and the EXIF turn.
+//! macOS ImageIO through its C API: the system encoders (HEIC, and for Convert AVIF, GIF, BMP
+//! and ICO; no HEVC or AV1 encoder is bundled) and a decoder for whatever the `image` crate
+//! can't read (HEIC, AVIF, GIF, BMP, odd TIFFs). Decoding draws into an sRGB bitmap, so ImageIO
+//! does the color conversion and the EXIF turn.
 
 use anyhow::{Result, anyhow};
 use image::RgbaImage;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 type Ref = *const c_void;
 
@@ -130,29 +132,59 @@ pub fn heic_writable() -> bool {
     if std::env::var_os("CLIPPER_NO_HEIC").is_some() {
         return false;
     }
-    static CAN: OnceLock<bool> = OnceLock::new();
-    *CAN.get_or_init(|| unsafe {
-        let Some(list) = Owned::new(CGImageDestinationCopyTypeIdentifiers()) else { return false };
-        (0..CFArrayGetCount(list.0)).any(|i| {
-            let s = CFArrayGetValueAtIndex(list.0, i);
-            let mut buf = [0 as c_char; 128];
-            CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, UTF8) && std::ffi::CStr::from_ptr(buf.as_ptr()).to_bytes() == b"public.heic"
+    writable("public.heic")
+}
+
+/// Whether the system can write the type `uti` (e.g. `public.avif`); the list is read once.
+pub fn writable(uti: &str) -> bool {
+    static TYPES: OnceLock<Vec<String>> = OnceLock::new();
+    TYPES
+        .get_or_init(|| unsafe {
+            let Some(list) = Owned::new(CGImageDestinationCopyTypeIdentifiers()) else { return Vec::new() };
+            (0..CFArrayGetCount(list.0))
+                .filter_map(|i| {
+                    let s = CFArrayGetValueAtIndex(list.0, i);
+                    let mut buf = [0 as c_char; 128];
+                    CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, UTF8).then(|| std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+                })
+                .collect()
         })
-    })
+        .iter()
+        .any(|t| t == uti)
 }
 
 /// Whether the system HEIC encoder keeps transparency (probed once: a half-transparent
 /// picture is encoded and read back).
 pub fn heic_keeps_alpha() -> bool {
-    static KEEPS: OnceLock<bool> = OnceLock::new();
-    *KEEPS.get_or_init(|| {
-        if !heic_writable() {
-            return false;
-        }
+    heic_writable() && keeps_alpha("public.heic")
+}
+
+/// Whether the system encoder for `uti` keeps transparency, probed once per type: a
+/// half-transparent picture is encoded and read back.
+pub fn keeps_alpha(uti: &str) -> bool {
+    static KEEPS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = KEEPS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(k) = cache.lock().ok().and_then(|c| c.get(uti).copied()) {
+        return k;
+    }
+    let keeps = writable(uti) && {
         let img = RgbaImage::from_fn(32, 32, |x, _| image::Rgba([200, 30, 30, if x < 16 { 0 } else { 255 }]));
-        let Ok(bytes) = write(&img, "public.heic", 0.9, true) else { return false };
-        decode(&bytes).is_ok_and(|back| back.get_pixel(4, 16)[3] < 64 && back.get_pixel(28, 16)[3] > 192)
-    })
+        write(&img, uti, 0.9, true).and_then(|bytes| decode(&bytes)).is_ok_and(|back| back.get_pixel(4, 16)[3] < 64 && back.get_pixel(28, 16)[3] > 192)
+    };
+    if let Ok(mut c) = cache.lock() {
+        c.insert(uti.to_string(), keeps);
+    }
+    keeps
+}
+
+/// Any type the system can write (`writable`), at `quality` (1..=100, for the lossy ones).
+/// Transparency is written when the picture has any; flatten first where it isn't kept.
+pub fn encode(img: &RgbaImage, uti: &str, quality: u8) -> Result<Vec<u8>> {
+    if !writable(uti) {
+        return Err(anyhow!("Saving this format needs system support that is not available on this computer."));
+    }
+    let alpha = img.pixels().any(|p| p[3] < 255);
+    write(img, uti, quality.clamp(1, 100) as f64 / 100.0, alpha)
 }
 
 /// HEIC at `quality` (1..=100). The pixels must already be flattened when the encoder
@@ -181,7 +213,7 @@ fn write(img: &RgbaImage, uti: &str, quality: f64, alpha: bool) -> Result<Vec<u8
         let ty = cfstr(uti);
         let Some(dest) = Owned::new(CGImageDestinationCreateWithData(out.0, ty.0, 1, std::ptr::null())) else {
             CGImageRelease(image);
-            return Err(anyhow!("HEIC saving needs system support that is not available on this computer."));
+            return Err(anyhow!("Saving this format needs system support that is not available on this computer."));
         };
         let q = number_f64(quality);
         let props = dict(&[(kCGImageDestinationLossyCompressionQuality, q.0)]);

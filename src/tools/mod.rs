@@ -1,13 +1,15 @@
-//! The Image tools window: Compress, Remove background and Merge into PDF, on pictures dropped,
-//! pasted, picked, or sent from the Library and the editor.
+//! The Image tools window: Compress, Convert (to another format), Remove background and Merge
+//! into PDF, on pictures dropped, pasted, picked, or sent from the Library and the editor.
 //!
-//! State (see docs/state-machines.md): one `Mode`; per picture a `Job` for its compression and
-//! a `Cut` for its background removal (each Idle → Running → Done/Failed, keyed by the settings
-//! revision it was made for, so stale results are dropped); one `Preview` render at a time for
-//! the cutout stage; at most one batch (`Batch`) and one PDF write (`PdfJob`), each with Cancel.
+//! State (see docs/state-machines.md): one `Mode`; per picture a `Job` for its compression, a
+//! `Job` for its conversion and a `Cut` for its background removal (each Idle → Running →
+//! Done/Failed; the jobs are keyed by the settings revision they were made for, so stale
+//! results are dropped); one `Preview` render at a time for the cutout stage; at most one batch
+//! (`Batch`) and one PDF write (`PdfJob`), each with Cancel.
 //!
-//! Nothing is overwritten: results go to new files (`name_compressed`, `name_nobg`) next to the
-//! original or into a chosen folder. Edited screenshots are read as rendered (redactions baked).
+//! Nothing is overwritten: results go to new files (`name_compressed`, `name.webp`, `name_nobg`)
+//! next to the original or into a chosen folder. Edited screenshots are read as rendered
+//! (redactions baked).
 
 mod view;
 #[cfg(test)]
@@ -16,7 +18,7 @@ mod perf;
 mod redaction_tests;
 
 use crate::bgremove::{self, CutFormat, Engine, refine};
-use crate::imaging::{self, compress, pdf};
+use crate::imaging::{self, compress, convert, pdf};
 use crate::models;
 use crate::theme as tk;
 use gpui_kit::component::input::InputState;
@@ -40,15 +42,17 @@ use std::time::{Duration, Instant};
 pub enum Mode {
     #[default]
     Compress,
+    Convert,
     Cutout,
     Pdf,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Compress, Mode::Cutout, Mode::Pdf];
+    pub const ALL: [Mode; 4] = [Mode::Compress, Mode::Convert, Mode::Cutout, Mode::Pdf];
     pub fn label(self) -> &'static str {
         match self {
             Mode::Compress => "Compress",
+            Mode::Convert => "Convert",
             Mode::Cutout => "Remove background",
             Mode::Pdf => "Merge to PDF",
         }
@@ -71,6 +75,7 @@ pub enum Backdrop {
 #[serde(default)]
 pub struct Prefs {
     pub compress: compress::Settings,
+    pub convert: convert::Settings,
     pub edge: refine::Edge,
     pub engine: Engine,
     pub cut_format: CutFormat,
@@ -86,6 +91,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             compress: compress::Settings::default(),
+            convert: convert::Settings::default(),
             edge: refine::Edge::default(),
             engine: Engine::Standard,
             cut_format: CutFormat::Png,
@@ -165,6 +171,7 @@ pub struct Item {
     pub proxy: Option<Arc<RgbaImage>>,
     pub load_error: Option<String>,
     pub compressed: Job<Arc<compress::Outcome>>,
+    pub converted: Job<Arc<convert::Outcome>>,
     pub cut: Cut,
 }
 
@@ -197,8 +204,9 @@ pub struct PdfDone {
     pub bytes: u64,
 }
 
-/// The before/after pair for the compare slider, at 100%.
+/// The before/after pair for the compare slider, at 100% (Compress and Convert).
 pub struct Compare {
+    pub mode: Mode,
     pub id: u64,
     pub rev: u64,
     pub before: Arc<RgbaImage>,
@@ -215,12 +223,13 @@ pub enum Knob {
     Hardness,
     Margin,
     PdfQuality,
+    ConvertQuality,
 }
 
 impl Knob {
     fn range(self) -> (f32, f32, f32) {
         match self {
-            Knob::Quality | Knob::PdfQuality => (1.0, 100.0, 1.0),
+            Knob::Quality | Knob::PdfQuality | Knob::ConvertQuality => (1.0, 100.0, 1.0),
             Knob::Feather => (0.0, 20.0, 1.0),
             Knob::Shift => (-10.0, 10.0, 1.0),
             Knob::BrushSize => (4.0, 300.0, 1.0),
@@ -239,16 +248,19 @@ pub struct Tools {
     /// Bumped when compress settings change; results for older revisions are redone.
     compress_rev: u64,
     compress_due: Option<Instant>,
+    /// The same for the conversion settings.
+    convert_rev: u64,
+    convert_due: Option<Instant>,
     pub reveal: f32,
     pub pan: (f32, f32),
     pub compare: Option<Compare>,
-    compare_loading: Option<(u64, u64)>,
+    compare_loading: Option<(Mode, u64, u64)>,
     pub brush: Option<refine::Brush>,
     pub stroke: Option<refine::Stroke>,
     pub preview: Option<(u64, Arc<RenderImage>, (u32, u32))>,
     preview_state: PreviewState,
-    /// The compare pair cropped for the stage, keyed by (item, revision, crop rectangle).
-    pub compare_view: Option<((u64, u64, u32, u32, u32, u32), Arc<RenderImage>, Arc<RenderImage>)>,
+    /// The compare pair cropped for the stage, keyed by (mode, item, revision, crop rectangle).
+    pub compare_view: Option<((Mode, u64, u64, u32, u32, u32, u32), Arc<RenderImage>, Arc<RenderImage>)>,
     /// The selected page's picture for the PDF preview.
     pub page_view: Option<(u64, Arc<RenderImage>)>,
     /// GPU images to free on the next render.
@@ -436,6 +448,8 @@ impl Tools {
             prefs,
             compress_rev: 1,
             compress_due: None,
+            convert_rev: 1,
+            convert_due: None,
             reveal: 0.5,
             pan: (0.0, 0.0),
             compare: None,
@@ -506,6 +520,14 @@ impl Tools {
         cx.notify();
     }
 
+    /// A conversion setting changed: every picture is converted again (debounced).
+    pub fn convert_changed(&mut self, cx: &mut Context<Self>) {
+        self.convert_rev += 1;
+        self.convert_due = Some(Instant::now() + Duration::from_millis(300));
+        self.prefs.save();
+        cx.notify();
+    }
+
     // ---------- adding pictures ----------
 
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -523,7 +545,7 @@ impl Tools {
             self.next_id += 1;
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("picture").to_string();
             let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-            self.items.push(Item { id, path: p.clone(), name, bytes, dims: (0, 0), thumb: None, proxy: None, load_error: None, compressed: Job::Idle, cut: Cut::Idle });
+            self.items.push(Item { id, path: p.clone(), name, bytes, dims: (0, 0), thumb: None, proxy: None, load_error: None, compressed: Job::Idle, converted: Job::Idle, cut: Cut::Idle });
             if self.sel.is_none() {
                 self.sel = Some(id);
             }
@@ -557,7 +579,7 @@ impl Tools {
             .detach();
         }
         if skipped > 0 {
-            self.show_toast(format!("Skipped {skipped} file{} that aren't PNG, JPG, WebP, TIFF or HEIC pictures.", if skipped == 1 { "" } else { "s" }), false, cx);
+            self.show_toast(format!("Skipped {skipped} file{} that aren't PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF or BMP pictures.", if skipped == 1 { "" } else { "s" }), false, cx);
         }
         if added > 0 {
             self.pdf_done = None;
@@ -640,6 +662,10 @@ impl Tools {
             self.compress_due = None;
             self.schedule(cx);
         }
+        if self.convert_due.is_some_and(|t| Instant::now() >= t) {
+            self.convert_due = None;
+            self.schedule(cx);
+        }
         if let Some(d) = &mut self.download {
             if let Some(r) = d.poll() {
                 self.download = None;
@@ -663,13 +689,20 @@ impl Tools {
         }
     }
 
-    /// Starts what the current mode needs: compressions for stale items (the selected one
-    /// first), background removal for new items, the compare pair for the selection.
+    /// Starts what the current mode needs: compressions or conversions for stale items (the
+    /// selected one first), background removal for new items, the compare pair for the
+    /// selection.
     pub fn schedule(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Compress => {
                 if self.compress_due.is_none() {
                     self.start_compress(cx);
+                }
+                self.load_compare(cx);
+            }
+            Mode::Convert => {
+                if self.convert_due.is_none() {
+                    self.start_convert(cx);
                 }
                 self.load_compare(cx);
             }
@@ -711,6 +744,49 @@ impl Tools {
                 && it.compressed.rev() == Some(rev)
             {
                 it.compressed = match r {
+                    Ok(o) => Job::Done(rev, Arc::new(o)),
+                    Err(e) => Job::Failed(rev, e.to_string()),
+                };
+            }
+            if t.sel == Some(id) {
+                t.load_compare(cx);
+            }
+        });
+    }
+
+    fn start_convert(&mut self, cx: &mut Context<Self>) {
+        let rev = self.convert_rev;
+        let settings = self.prefs.convert;
+        let mut todo: Vec<(u64, PathBuf)> = self.items.iter().filter(|i| i.load_error.is_none() && i.converted.rev() != Some(rev)).map(|i| (i.id, i.path.clone())).collect();
+        if todo.is_empty() {
+            return;
+        }
+        if let Some(sel) = self.sel
+            && let Some(k) = todo.iter().position(|t| t.0 == sel)
+        {
+            let s = todo.remove(k);
+            todo.insert(0, s);
+        }
+        for (id, _) in &todo {
+            if let Some(it) = self.item_mut(*id) {
+                it.converted = Job::Running(rev);
+            }
+        }
+        // A newer revision cancels the older batch.
+        if let Some(b) = &self.batch
+            && b.label == "Converting"
+        {
+            b.cancel.store(true, Ordering::Relaxed);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicUsize::new(0));
+        self.batch = Some(Batch { label: "Converting", cancel: cancel.clone(), done: done.clone(), total: todo.len() });
+        let rx = run_parallel(todo, imaging::batch_threads(), cancel.clone(), done, move |path, cancel| convert::convert_file(path, &settings, cancel));
+        self.drain(rx, cancel, cx, move |t, id, r, cx| {
+            if let Some(it) = t.item_mut(id)
+                && it.converted.rev() == Some(rev)
+            {
+                it.converted = match r {
                     Ok(o) => Job::Done(rev, Arc::new(o)),
                     Err(e) => Job::Failed(rev, e.to_string()),
                 };
@@ -819,6 +895,9 @@ impl Tools {
                 if matches!(it.compressed, Job::Running(_)) {
                     it.compressed = Job::Idle;
                 }
+                if matches!(it.converted, Job::Running(_)) {
+                    it.converted = Job::Idle;
+                }
                 if matches!(it.cut, Cut::Running) {
                     it.cut = Cut::Idle;
                 }
@@ -826,9 +905,13 @@ impl Tools {
             // Cancelled work isn't restarted on its own: the next settings change or a mode
             // switch starts it again.
             self.compress_rev += 1;
+            self.convert_rev += 1;
             for it in &mut self.items {
                 if let Job::Done(_, o) = &it.compressed {
                     it.compressed = Job::Done(self.compress_rev, o.clone());
+                }
+                if let Job::Done(_, o) = &it.converted {
+                    it.converted = Job::Done(self.convert_rev, o.clone());
                 }
             }
         }
@@ -837,17 +920,34 @@ impl Tools {
 
     /// Decodes the selected item's original and result at full size for the compare slider.
     fn load_compare(&mut self, cx: &mut Context<Self>) {
+        /// What the "after" side is decoded from.
+        enum After {
+            Bytes(Vec<u8>),
+            /// The same pixels as before: a file left as it was, or a PDF page (lossless).
+            Same,
+        }
         let Some(it) = self.selected() else { return };
-        let Job::Done(rev, out) = &it.compressed else { return };
-        let key = (it.id, *rev);
-        let (path, out) = (it.path.clone(), out.clone());
-        if self.compare.as_ref().is_some_and(|c| (c.id, c.rev) == key) || self.compare_loading == Some(key) {
+        let (rev, after) = match (self.mode, &it.compressed, &it.converted) {
+            (Mode::Compress, Job::Done(rev, out), _) => (*rev, After::Bytes(out.bytes.clone())),
+            (Mode::Convert, _, Job::Done(rev, out)) if out.already || out.target == convert::Target::Pdf => (*rev, After::Same),
+            (Mode::Convert, _, Job::Done(rev, out)) => (*rev, After::Bytes(out.bytes.clone())),
+            _ => return,
+        };
+        let key = (self.mode, it.id, rev);
+        let path = it.path.clone();
+        // An icon is the picture on a square canvas: compare it with the original placed the same way.
+        let icon = self.mode == Mode::Convert && matches!(&it.converted, Job::Done(_, o) if o.target == convert::Target::Ico && !o.already);
+        if self.compare.as_ref().is_some_and(|c| (c.mode, c.id, c.rev) == key) || self.compare_loading == Some(key) {
             return;
         }
         self.compare_loading = Some(key);
         let task = cx.background_executor().spawn(async move {
             let before = load_pixels(&path)?;
-            let after = imaging::decode::load_bytes(&out.bytes)?.rgba;
+            let before = if icon { convert::icon_canvas(&before) } else { before };
+            let after = match after {
+                After::Bytes(b) => imaging::decode::load_bytes(&b)?.rgba,
+                After::Same => before.clone(),
+            };
             anyhow::Ok((before, after))
         });
         cx.spawn(async move |this, cx| {
@@ -857,7 +957,7 @@ impl Tools {
                     t.compare_loading = None;
                 }
                 if let Ok((before, after)) = r {
-                    t.compare = Some(Compare { id: key.0, rev: key.1, before: Arc::new(before), after: Arc::new(after) });
+                    t.compare = Some(Compare { mode: key.0, id: key.1, rev: key.2, before: Arc::new(before), after: Arc::new(after) });
                 }
                 cx.notify();
             });
@@ -974,7 +1074,8 @@ impl Tools {
 
     // ---------- output ----------
 
-    /// Saves one item's result (compressed file, or cutout + mask) next to it or into `dir`.
+    /// Saves one item's result (compressed or converted file, or cutout + mask) next to it or
+    /// into `dir`.
     pub fn save_item(&mut self, id: u64, dir: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(it) = self.items.iter().find(|i| i.id == id) else { return };
         let path = it.path.clone();
@@ -984,6 +1085,13 @@ impl Tools {
                 let out = out.clone();
                 cx.background_executor().spawn(async move { compress::save(&path, &out, Some(&dir)) })
             }
+            (Mode::Convert, _, _) => match &it.converted {
+                Job::Done(_, out) if !out.already => {
+                    let out = out.clone();
+                    cx.background_executor().spawn(async move { convert::save(&path, &out, Some(&dir)) })
+                }
+                _ => return,
+            },
             (Mode::Cutout, _, Cut::Ready(d)) => {
                 let (mask, strokes, edge, backdrop, format, keep_mask) = (d.mask.clone(), d.strokes.clone(), self.prefs.edge, self.prefs.backdrop.clone(), self.prefs.cut_format, self.prefs.save_mask);
                 cx.background_executor().spawn(async move {
@@ -1019,19 +1127,28 @@ impl Tools {
     fn save_all_into(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         enum Work {
             Bytes(Arc<compress::Outcome>),
+            Converted(Arc<convert::Outcome>),
             Cut(Arc<GrayImage>, Vec<refine::Stroke>),
         }
         let work: Vec<(u64, PathBuf, Work)> = self
             .items
             .iter()
-            .filter_map(|it| match (self.mode, &it.compressed, &it.cut) {
-                (Mode::Compress, Job::Done(_, o), _) => Some((it.id, it.path.clone(), Work::Bytes(o.clone()))),
-                (Mode::Cutout, _, Cut::Ready(d)) => Some((it.id, it.path.clone(), Work::Cut(d.mask.clone(), d.strokes.clone()))),
+            .filter_map(|it| match (self.mode, &it.compressed, &it.converted, &it.cut) {
+                (Mode::Compress, Job::Done(_, o), _, _) => Some((it.id, it.path.clone(), Work::Bytes(o.clone()))),
+                (Mode::Convert, _, Job::Done(_, o), _) if !o.already => Some((it.id, it.path.clone(), Work::Converted(o.clone()))),
+                (Mode::Cutout, _, _, Cut::Ready(d)) => Some((it.id, it.path.clone(), Work::Cut(d.mask.clone(), d.strokes.clone()))),
                 _ => None,
             })
             .collect();
+        // Pictures already in the chosen format have nothing to save.
+        let already = if self.mode == Mode::Convert { self.items.iter().filter(|it| matches!(&it.converted, Job::Done(_, o) if o.already)).count() } else { 0 };
+        let already_note = match already {
+            0 => String::new(),
+            n => format!(" · {} already {}", plural_files(n), self.prefs.convert.target.label()),
+        };
         if work.is_empty() {
-            self.show_toast("Nothing is ready to save yet.", false, cx);
+            let msg = if already > 0 { format!("Nothing to convert: {} already {}.", if already == 1 { "it's" } else { "they're all" }, self.prefs.convert.target.label()) } else { "Nothing is ready to save yet.".to_string() };
+            self.show_toast(msg, false, cx);
             return;
         }
         let total = work.len();
@@ -1047,6 +1164,7 @@ impl Tools {
             let id = ids[path];
             match &work[&id] {
                 Work::Bytes(o) => compress::save(path, o, Some(&dir)),
+                Work::Converted(o) => convert::save(path, o, Some(&dir)),
                 Work::Cut(mask, strokes) => {
                     let (cut, m) = render_cutout(path, mask, strokes, &edge, &backdrop)?;
                     bgremove::save(path, &dir, &cut, keep_mask.then_some(&m), format).map(|(p, _)| p)
@@ -1062,7 +1180,7 @@ impl Tools {
                 Err(_) => f2.set(f2.get() + 1),
             }
             if s2.get() + f2.get() == total {
-                let msg = if f2.get() == 0 { format!("Saved {} file{}", s2.get(), if s2.get() == 1 { "" } else { "s" }) } else { format!("Saved {}, {} failed", s2.get(), f2.get()) };
+                let msg = if f2.get() == 0 { format!("Saved {}{already_note}", plural_files(s2.get())) } else { format!("Saved {}, {} failed{already_note}", s2.get(), f2.get()) };
                 t.show_toast(msg, f2.get() == 0, cx);
             }
         });
@@ -1087,6 +1205,29 @@ impl Tools {
                         }
                     };
                     anyhow::Ok((kind, out.bytes.clone()))
+                })
+            }
+            (Mode::Convert, _, _) => {
+                let Job::Done(_, out) = &it.converted else { return };
+                let out = out.clone();
+                cx.background_executor().spawn(async move {
+                    use convert::Target;
+                    // The clipboard takes these as they are; anything else goes as a PNG of it.
+                    let kind = match out.target {
+                        _ if out.already => None,
+                        Target::Png => Some(gpui_kit::ImageFormat::Png),
+                        Target::Jpg => Some(gpui_kit::ImageFormat::Jpeg),
+                        Target::Webp => Some(gpui_kit::ImageFormat::Webp),
+                        Target::Tiff => Some(gpui_kit::ImageFormat::Tiff),
+                        Target::Gif => Some(gpui_kit::ImageFormat::Gif),
+                        Target::Bmp => Some(gpui_kit::ImageFormat::Bmp),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        return anyhow::Ok((kind, out.bytes.clone()));
+                    }
+                    let img = if out.already || out.target == Target::Pdf { load_pixels(&path)? } else { imaging::decode::load_bytes(&out.bytes)?.rgba };
+                    Ok((gpui_kit::ImageFormat::Png, imaging::codec::png_quick(&img)?))
                 })
             }
             (Mode::Cutout, _, Cut::Ready(d)) => {
@@ -1218,6 +1359,7 @@ impl Tools {
             Knob::Hardness => self.prefs.brush_hardness * 100.0,
             Knob::Margin => self.prefs.pdf.margin_mm,
             Knob::PdfQuality => self.prefs.pdf.quality as f32,
+            Knob::ConvertQuality => self.prefs.convert.quality as f32,
         }
     }
 
@@ -1229,6 +1371,10 @@ impl Tools {
             Knob::Quality => {
                 self.prefs.compress.quality = v as u8;
                 return self.compress_changed(cx);
+            }
+            Knob::ConvertQuality => {
+                self.prefs.convert.quality = v as u8;
+                return self.convert_changed(cx);
             }
             Knob::Feather => self.prefs.edge.feather = v,
             Knob::Shift => self.prefs.edge.shift = v,
@@ -1252,6 +1398,11 @@ impl Tools {
         let v = ((min + crate::ui::slider_fraction(b, x) * (max - min)) / step).round() * step;
         self.knob_set(k, v.clamp(min, max), cx);
     }
+}
+
+/// "1 file", "3 files".
+fn plural_files(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
 /// Runs `work` on each `(id, path)` with up to `threads` workers; results arrive on the

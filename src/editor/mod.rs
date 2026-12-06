@@ -82,6 +82,6 @@ pub mod icons {
         scissors => "scissors", sparkles => "wand-sparkles",
         slower => "turtle", faster => "rabbit", text_smaller => "a-arrow-down", text_larger => "a-arrow-up",
         minimize => "minimize-2", mic => "mic", chevron_down => "chevron-down", chevron_up => "chevron-up", circle_check => "circle-check",
-        close => "x", grip => "grip-vertical", file_text => "file-text", eye => "eye",
+        close => "x", grip => "grip-vertical", file_text => "file-text", eye => "eye", convert => "arrow-right-left",
     }
 }

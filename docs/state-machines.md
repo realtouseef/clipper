@@ -28,8 +28,9 @@ struct) and add it here.
 | Video edit | `editing::EditList` + `editing::History` | kept segments; undo/redo stacks | Pure logic, unit tested. Saved as `edits.json` next to the recording. |
 | Frame decoding | `frames::FrameCache` | want list → decoded frames | Background worker; the UI lists the frames it wants, most urgent first. |
 | Region selector, editor drags | `selector::Drag`, `editor::view::Drag` | per-gesture enums | Already explicit. |
-| Image tools mode | `tools::Mode` | Compress, Cutout, Pdf | One window; switching mode starts what that mode needs (`Tools::schedule`). |
+| Image tools mode | `tools::Mode` | Compress, Convert, Cutout, Pdf | One window; switching mode starts what that mode needs (`Tools::schedule`). |
 | Picture compression | `tools::Job` (per item) | Idle, Running(rev), Done(rev, outcome), Failed(rev, error) | Keyed by the settings revision: a settings change bumps `compress_rev` and stale results are redone (debounced 300 ms), the selected picture first. |
+| Picture conversion | `tools::Job` (per item, `Item::converted`) | Idle, Running(rev), Done(rev, outcome), Failed(rev, error) | As compression, with its own `convert_rev`. A file already in the target format is `Done` with `already` (nothing to save). The compare pair carries its mode, so Compress and Convert results never stand in for each other. |
 | Picture background removal | `tools::Cut` (per item) | Idle, Running, Ready(mask, strokes, undone), Failed | Brush strokes and their redo stack live with the mask; the original is never changed. Switching engine resets every item to Idle. |
 | Cutout preview render | `tools::PreviewState` | Idle, Running{again} | One render at a time; a change during a render asks for one more (like `RenderState`). |
 | Image tools background work | `tools::Batch` (in an `Option`), `tools::PdfJob` (in an `Option`) | none / running {cancel, done, total} | One batch at a time (compress, cut out, save all) with Cancel; failures don't stop it. The PDF write is separate. |

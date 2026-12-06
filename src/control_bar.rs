@@ -108,12 +108,11 @@ pub fn open(clipper: Entity<Clipper>, webcam: bool, cx: &mut App) -> Option<AnyW
     })
     .ok()
     .map(|(handle, _)| {
-        // Kit's root paints the theme background; clear it so only the pill is visible.
-        if let Some(root) = handle.downcast::<gpui_kit::base::Root>() {
-            let _ = root.update(cx, |root, _, _| {
-                root.style().background = Some(gpui_kit::transparent_black().into());
-            });
-        }
+        // Kit's root paints the theme background; clear it so only the pill is visible. GPUI
+        // already drew one frame inside `open_window`, black edge to edge: `clear_root` also
+        // redraws, so that frame is replaced before it's shown. (Without the redraw it stayed
+        // up until the clock's first tick, a black box behind the bar.)
+        crate::selector::clear_root(handle, cx);
         handle
     })
 }
