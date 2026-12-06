@@ -1,5 +1,7 @@
 //! Floating recording control bar: a small always-on-top pill just above the Dock with
 //! elapsed time, Stop, Pause/Resume, Mute and (when recording the webcam) Webcam on/off.
+//! Drag it by its left end (the grip, the dot and the time); the next recording opens it
+//! where it was left, while that spot is still on the main display.
 //!
 //! Keeping it out of the recording: the screen recorder (ScreenCaptureKit) leaves out every
 //! Clipper window, and the bar is also marked `NSWindowSharingNone` so screenshots and other
@@ -11,11 +13,12 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, ClickEvent, Entity, FontWeight, Window,
+    AnyWindowHandle, App, Bounds, ClickEvent, CursorStyle, Entity, FontWeight, MouseButton, Pixels, Point, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, rgb, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::{c_char, c_void};
+use std::sync::Mutex;
 
 const W: f32 = 268.;
 /// Extra width for the webcam button.
@@ -26,6 +29,8 @@ const INSET: f32 = 6.;
 /// Gap between the bar and the top of the Dock (or the bottom of the screen).
 const BOTTOM_GAP: f32 = 10.;
 
+/// Where the bar's window was when the last recording ended (top-left, main display points).
+static PLACE: Mutex<Option<Point<Pixels>>> = Mutex::new(None);
 
 
 /// What the bar shows; read from `Clipper` on every render.
@@ -60,19 +65,28 @@ pub fn open(clipper: Entity<Clipper>, webcam: bool, cx: &mut App) -> Option<AnyW
     let pill_w = W + if webcam { W_CAM } else { 0. };
     let (w, h) = (pill_w + INSET * 2., H + INSET * 2.);
     let bottom = visible.origin.y + visible.size.height;
-    let origin = point(
+    let centered = point(
         visible.origin.x + (visible.size.width - px(w)) / 2.,
         bottom - px(h) - px(BOTTOM_GAP),
     );
+    // Where it was dragged last time, if the whole bar still fits there (the Dock or the
+    // display may have changed since).
+    let frame = |o: Point<Pixels>| Bounds::new(o, size(px(w), px(h)));
+    let placed = PLACE.lock().ok().and_then(|p| *p).filter(|&o| {
+        let b = frame(o);
+        b.left() >= visible.left() && b.right() <= visible.right() && b.top() >= visible.top() && b.bottom() <= visible.bottom()
+    });
+    let origin = placed.unwrap_or(centered);
     // Distance from the bar's bottom edge to the bottom of the display (AppKit's origin).
-    let appkit_y = f64::from(f32::from(area.origin.y + area.size.height - bottom)) + BOTTOM_GAP as f64;
+    let appkit_y = f64::from(f32::from(area.origin.y + area.size.height - (origin.y + px(h))));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(w), px(h))))),
+        window_bounds: Some(WindowBounds::Windowed(frame(origin))),
         titlebar: None,
         focus: false,
         show: true,
         kind: WindowKind::PopUp,
-        is_movable: false,
+        // Moved only by dragging its grip (`start_window_move`); it has no title bar.
+        is_movable: true,
         is_resizable: false,
         is_minimizable: false,
         display_id: Some(display.id()),
@@ -105,7 +119,16 @@ pub fn open(clipper: Entity<Clipper>, webcam: bool, cx: &mut App) -> Option<AnyW
 }
 
 pub fn close(handle: AnyWindowHandle, cx: &mut App) {
-    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    let _ = handle.update(cx, |_, window, cx| {
+        // Remembered only on the main display, where `open` puts it back.
+        let main = cx.primary_display().map(|d| d.id());
+        if main.is_some() && window.display(cx).map(|d| d.id()) == main {
+            if let Ok(mut place) = PLACE.lock() {
+                *place = Some(window.bounds().origin);
+            }
+        }
+        window.remove_window()
+    });
 }
 
 impl Render for ControlBar {
@@ -173,23 +196,43 @@ impl Render for ControlBar {
                 .on_click(move |_: &ClickEvent, _, cx| clipper.update(cx, |c, cx| c.toggle_webcam(cx)))
         });
 
+        // The grip, the dot and the time drag the bar (the buttons never do: a drag started
+        // there would swallow their click).
+        let grip = crate::editor::icons::grip().size(px(tk::ICON_SM)).flex_none().text_color(rgb(tk::text_faint()));
         div().size_full().p(px(INSET)).child(
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .gap(px(tk::S1))
-                .pl(px(tk::S4 + 2.0))
+                .pl(px(tk::S2))
                 .pr(px(tk::S2))
                 .rounded_full()
                 .bg(rgb(tk::void()))
                 .border_1()
                 .border_color(crate::ui::hairline())
-                .shadow(crate::ui::float_shadow())
+                // Not the soft shadow: it would spill past this small window and be cut off.
+                .shadow(crate::ui::contact_shadow())
                 .text_color(rgb(tk::text()))
                 .font_family(tk::font())
                 .child(
-                    div().flex_1().flex().items_center().gap_2().child(dot).child(time).when(s.cam_lost, |d| {
+                    div()
+                        .id("bar-drag")
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor(CursorStyle::OpenHand)
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to move").build(window, cx))
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            cx.stop_propagation();
+                            window.start_window_move();
+                        })
+                        .child(grip)
+                        .child(dot)
+                        .child(time)
+                        .when(s.cam_lost, |d| {
                         // Non-blocking: screen and audio keep recording.
                         d.child(
                             div()

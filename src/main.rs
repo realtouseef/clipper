@@ -2591,6 +2591,14 @@ fn main() {
         if std::env::var_os("CLIPPER_DEMO").is_some() {
             demo(main.1.clone(), cx);
         }
+        // Dev: CLIPPER_BAR=1 shows the recording control bar without recording.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("CLIPPER_BAR").is_some() {
+            let clipper = main.1.clone();
+            cx.defer(move |cx| {
+                let _ = control_bar::open(clipper, false, cx);
+            });
+        }
         // Dev only: open on a settings tab / background type for screenshots.
         #[cfg(debug_assertions)]
         {

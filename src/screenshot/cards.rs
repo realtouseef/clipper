@@ -373,7 +373,8 @@ impl Cards {
             .bg(rgb(tk::surface()))
             .border_1()
             .border_color(ui::hairline())
-            .shadow(ui::float_shadow())
+            // Not the soft shadow: it would spill past this small window and be cut off.
+            .shadow(ui::contact_shadow())
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 if let Some(c) = this.cards.iter_mut().find(|c| c.path == p_hover) {
                     c.hovered = *h;
@@ -424,6 +425,7 @@ impl Render for Cards {
         if let Some(left) = self.toast_seconds() {
             col = col.child(
                 ui::toast_pill()
+                    .shadow(ui::contact_shadow())
                     .pl(px(ui::S2))
                     .w(px(CARD_W))
                     .justify_between()
@@ -441,6 +443,7 @@ impl Render for Cards {
         } else if let Some((Notice::Error(msg), _)) = &self.notice {
             col = col.child(
                 ui::toast_pill()
+                    .shadow(ui::contact_shadow())
                     .id("card-error")
                     .w(px(CARD_W))
                     .h_auto()

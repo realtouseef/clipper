@@ -42,6 +42,11 @@ pub fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
     tk::float_shadow()
 }
 
+/// The tight shadow for overlay windows (see `tk::contact_shadow`).
+pub fn contact_shadow() -> Vec<gpui_kit::BoxShadow> {
+    tk::contact_shadow()
+}
+
 /// Keyboard focus ring: 2 px white with a 2 px gap.
 pub fn focus_ring() -> Vec<gpui_kit::BoxShadow> {
     vec![
@@ -247,7 +252,7 @@ pub enum OnImage {
 pub const ON_IMAGE_BTN: f32 = tk::BUTTON_H;
 
 /// A solid round icon button floating over the user's pixels (the screenshot cards). The
-/// fill reads on any picture; the soft shadow lifts it off the one under it. `busy` shows
+/// fill reads on any picture; a tight shadow edges it against a picture of the same color. `busy` shows
 /// a spinner in place of the icon and ignores clicks.
 pub fn image_button(
     id: impl Into<ElementId>,
@@ -286,7 +291,7 @@ pub fn image_button(
                 on_click(e, window, cx);
             }
         });
-    div().flex_none().rounded_full().shadow(float_shadow()).child(button)
+    div().flex_none().rounded_full().shadow(contact_shadow()).child(button)
 }
 
 // ---------- tabs, segmented, chips ----------

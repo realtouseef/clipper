@@ -84,10 +84,12 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_CAPTIONS=1`, `CLIPPER_CAP_MODEL=<id>`, `CLIPPER_FAKE_CAPTIONS=<session dir>` | Captions on, model, a long sample transcript (not saved). |
 | `CLIPPER_SELECT=1` | Open the region selector. |
 | `CLIPPER_DEMO=1` (+ `CLIPPER_EXPORT=1`) | Record ~9 s of the screen, pause/mute/stop, optionally open Export. Records the real screen. |
+| `CLIPPER_BAR=1` | Show the recording control bar without recording (drag it by its grip). |
 | `CLIPPER_SHOT=<full\|region\|window>` | Take a screenshot at launch. |
 | `CLIPPER_CARDS=a.png,b.png` | Show the after-capture cards (bottom left) for those pictures. |
 | `CLIPPER_EDIT=<image>`, `CLIPPER_EDIT_TOOL`, `CLIPPER_EDIT_SEL` | Open the image editor on a file, with a tool or selection. |
 | `CLIPPER_EDIT_EXPORT=1`, `CLIPPER_EXPORT_FORMAT=<png\|jpg\|heic\|tiff\|pdf\|webp>` | With `CLIPPER_EDIT`: open the Export popover, on a format (not saved). |
+| `CLIPPER_EDIT_MENU=<more\|shortcuts>` | With `CLIPPER_EDIT`: open the header's "…" menu or the shortcuts popover. |
 | `CLIPPER_NO_HEIC=1` | Act as if this Mac can't write HEIC (the option shows disabled). |
 | `CLIPPER_TOOLS=<compress\|cutout\|pdf>` (+ `CLIPPER_TOOLS_FILES=a.png,b.jpg`) | Open the Image tools on a mode, with pictures. |
 | `CLIPPER_MERGE=a.png,b.png` (+ `CLIPPER_MERGE_DIR=<dir>`) | Merge pictures into a new board and open it (in that folder, else the screenshots folder). |

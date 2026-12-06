@@ -388,6 +388,14 @@ pub fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
     ]
 }
 
+/// A tight edge shadow for things drawn in their own small window: the recording bar, the
+/// screenshot cards and the buttons on them. The soft shadow would run past the window and
+/// be cut off there, a gray rectangle on a light desktop. GPUI draws a shadow out to three
+/// times its blur, so this one ends 5.5 pt out (offset 1 + 3 × 1.5), inside the bar's 6 pt.
+pub fn contact_shadow() -> Vec<gpui_kit::BoxShadow> {
+    vec![gpui_kit::BoxShadow { color: shadow(0.24), offset: gpui_kit::point(px(0.), px(1.)), blur_radius: px(1.5), spread_radius: px(0.), inset: false }]
+}
+
 /// The bottom scrim on a hovered library card (always dark: it sits on the user's pixels).
 pub fn scrim(alpha: f32) -> Hsla {
     hsla(0., 0., 0., alpha)

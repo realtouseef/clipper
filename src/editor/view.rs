@@ -494,6 +494,10 @@ pub struct EditorView {
     panel_hidden: bool,
     /// The header's "…" menu or "?" shortcuts popover.
     header_menu: HeaderMenu,
+    /// Where the "…" and "?" buttons were last drawn (window points): each opens its
+    /// popover right under itself.
+    more_at: Rc<Cell<Bounds<Pixels>>>,
+    help_at: Rc<Cell<Bounds<Pixels>>>,
     /// "Discard changes" asked; the confirm dialog is up.
     confirm_discard: bool,
     /// The editable name in the header (the file name without extension).
@@ -515,6 +519,10 @@ enum HeaderMenu {
     More,
     Shortcuts,
 }
+
+/// Widths of the header's "…" menu and "?" shortcuts popover.
+const MORE_W: f32 = 220.0;
+const SHORTCUTS_W: f32 = 320.0;
 
 /// One button in the tool pill: a tool, or the Shapes flyout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -716,6 +724,12 @@ pub fn open_with(path: PathBuf, export: bool, cx: &mut App) {
         if export {
             view.update(cx, |v, _| v.export_open = true);
         }
+        // Dev: CLIPPER_EDIT_MENU=<more|shortcuts> opens a header popover.
+        #[cfg(debug_assertions)]
+        if let Ok(m) = std::env::var("CLIPPER_EDIT_MENU") {
+            let which = if m == "shortcuts" { HeaderMenu::Shortcuts } else { HeaderMenu::More };
+            view.update(cx, |v, _| v.header_menu = which);
+        }
         let _ = handle.update(cx, |_, window, cx| {
             let view = view.clone();
             window.on_window_should_close(cx, move |_, cx| {
@@ -885,6 +899,8 @@ impl EditorView {
             last_shape: Tool::Rect,
             panel_hidden: false,
             header_menu: HeaderMenu::None,
+            more_at: Rc::default(),
+            help_at: Rc::default(),
             confirm_discard: false,
             name_input,
             _subs: subs,
@@ -2890,11 +2906,16 @@ impl EditorView {
         let compact = f32::from(window.viewport_size().width) < 1280.0;
         let k = self.k(self.display_doc().layout().canvas);
         let pct = (k * window.scale_factor() * 100.0).round();
-        let menu_btn = |id: &'static str, icon: Icon, tip: &'static str, which: HeaderMenu, cx: &mut Context<Self>| {
-            ui::icon_button(id, icon, tip).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                v.header_menu = if v.header_menu == which { HeaderMenu::None } else { which };
-                cx.notify();
-            }))
+        let menu_btn = |id: &'static str, icon: Icon, tip: &'static str, which: HeaderMenu, at: &Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<Self>| {
+            let at = at.clone();
+            div()
+                .relative()
+                .flex_none()
+                .child(ui::icon_button(id, icon, tip).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                    v.header_menu = if v.header_menu == which { HeaderMenu::None } else { which };
+                    cx.notify();
+                })))
+                .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
         };
         div()
             .h(px(tk::HEADER_H))
@@ -2921,12 +2942,12 @@ impl EditorView {
             .child(ui::ghost_button("fit").label("Fit").tooltip("Fit  ⌘0").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_fit(cx))))
             .child(ui::ghost_button("actual").label("100%").tooltip("Actual size  ⌘1").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.zoom_actual(w, cx))))
             .child(div().flex_1())
-            .child(menu_btn("shortcuts", icons::help(), "Keyboard shortcuts", HeaderMenu::Shortcuts, cx))
+            .child(menu_btn("shortcuts", icons::help(), "Keyboard shortcuts", HeaderMenu::Shortcuts, &self.help_at, cx))
             .child(ui::icon_button("panel-toggle", icons::panel_right(), if self.panel_hidden { "Show the panel  ⌘." } else { "Hide the panel  ⌘." }).on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                 v.panel_hidden = !v.panel_hidden;
                 cx.notify();
             })))
-            .child(menu_btn("more", icons::more(), "More", HeaderMenu::More, cx))
+            .child(menu_btn("more", icons::more(), "More", HeaderMenu::More, &self.more_at, cx))
             .child(
                 ui::secondary_button("copy")
                     .icon(icons::copy())
@@ -2951,7 +2972,7 @@ impl EditorView {
     }
 
     /// The header's popovers and the discard confirmation.
-    fn header_overlays(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+    fn header_overlays(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
         if self.confirm_discard {
             return Some(ui::dialog(
                 "Discard changes?",
@@ -2977,7 +2998,7 @@ impl EditorView {
             HeaderMenu::More => {
                 let path = self.path.clone();
                 let board = self.doc.board.is_some();
-                ui::menu(220.)
+                ui::menu(MORE_W)
                     .child(
                         ui::menu_item("m-discard", Some(icons::rotate_left()), "Discard changes")
                             .when(board, |d| d.opacity(0.5).cursor_default().tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("A merged picture has no original to go back to").build(w, cx)))
@@ -3006,7 +3027,7 @@ impl EditorView {
                     })))
             }
             HeaderMenu::Shortcuts => {
-                let mut col = ui::popover().w(px(320.)).p(px(ui::S4)).flex().flex_col().gap(px(ui::S2)).child(ui::heading("Keyboard shortcuts"));
+                let mut col = ui::popover().w(px(SHORTCUTS_W)).p(px(ui::S4)).flex().flex_col().gap(px(ui::S2)).child(ui::heading("Keyboard shortcuts"));
                 for t in Tool::ALL {
                     col = col.child(ui::shortcut(t.label(), t.key().to_uppercase()));
                 }
@@ -3024,6 +3045,10 @@ impl EditorView {
                     .child(ui::shortcut("Show or hide the panel", "⌘."))
             }
         };
+        // Right under the button that opened it, left edges lined up, kept inside the window.
+        let (at, w) = if self.header_menu == HeaderMenu::More { (self.more_at.get(), MORE_W) } else { (self.help_at.get(), SHORTCUTS_W) };
+        let room = window.viewport_size().width - px(w + ui::S4);
+        let left = at.left().min(room).max(px(ui::S4));
         Some(
             div()
                 .absolute()
@@ -3036,8 +3061,8 @@ impl EditorView {
                     div()
                         .id("hm-pop")
                         .absolute()
-                        .top(px(tk::HEADER_H - 4.0))
-                        .right(px(ui::S4))
+                        .top(at.bottom() + px(ui::S1))
+                        .left(left)
                         .max_h(px(560.))
                         .overflow_y_scroll()
                         .occlude()
@@ -3736,7 +3761,7 @@ impl Render for EditorView {
                     .when(!self.panel_hidden, |d| d.child(self.panel(window, cx))),
             )
             .when(self.export_open, |d| d.child(self.export_menu(cx)))
-            .children(self.header_overlays(cx))
+            .children(self.header_overlays(window, cx))
     }
 }
 
