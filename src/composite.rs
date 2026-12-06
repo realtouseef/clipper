@@ -26,9 +26,76 @@ pub struct Composite {
     pub filter: String,
 }
 
+/// `values[a]` plus a step at each later change in `a..b` (half a frame before it), as an
+/// ffmpeg expression of `t` for frames at `rate` per second.
+fn steps(values: &[i64], a: usize, b: usize, rate: f64) -> String {
+    let mut e = values[a].to_string();
+    let mut prev = values[a];
+    for (i, &v) in values.iter().enumerate().take(b).skip(a + 1) {
+        if v != prev {
+            let _ = write!(e, "{:+}*gte(t,{:.5})", v - prev, (i as f64 - 0.5) / rate);
+            prev = v;
+        }
+    }
+    e
+}
+
+/// Per-frame values (one per frame at `rate`) as sendcmd commands that can't land on the
+/// wrong frame. sendcmd applies a command as soon as a frame at or after its time passes
+/// it, while the filter it drives may still hold a few earlier frames: those then took the
+/// later value (the cursor moved in 3-frame steps, a frame ahead of the video). So each
+/// command is an expression of `t` that covers a window from a second before its time to a
+/// second past the next command: early or not, every frame gets its own value. Returns the
+/// expression for the start (the filter's initial option) and `(time, expression)` for each
+/// later window, one per second.
+fn windows(values: &[i64], rate: f64) -> (String, Vec<(f64, String)>) {
+    if values.is_empty() {
+        return ("0".into(), Vec::new());
+    }
+    let n = values.len();
+    let w = (rate.round() as usize).max(1);
+    let first = steps(values, 0, (2 * w).min(n), rate);
+    let later = (w..n).step_by(w).map(|k| (k as f64 / rate, steps(values, k - w, (k + 2 * w).min(n), rate))).collect();
+    (first, later)
+}
+
+/// Writes a sendcmd file that sets each `(target option, per-frame values)` through
+/// `windows`, `wrap` around each expression (`{}` is the expression). Returns the initial
+/// expressions, in order, already wrapped.
+fn write_windows(path: &std::path::Path, targets: &[(&str, &[i64], &str)], rate: f64, extra: &str) -> Result<Vec<String>> {
+    let per: Vec<(String, Vec<(f64, String)>)> = targets.iter().map(|(_, v, _)| windows(v, rate)).collect();
+    let mut cmd = String::from(extra);
+    let count = per.iter().map(|(_, l)| l.len()).max().unwrap_or(0);
+    for k in 0..count {
+        let Some(t) = per.iter().find_map(|(_, l)| l.get(k).map(|(t, _)| *t)) else { continue };
+        let parts: Vec<String> = targets
+            .iter()
+            .zip(&per)
+            .filter_map(|((target, _, wrap), (_, l))| l.get(k).map(|(_, e)| format!("{target} '{}'", wrap.replace("{}", e))))
+            .collect();
+        let _ = writeln!(cmd, "{t:.4} {};", parts.join(", "));
+    }
+    let initial: Vec<String> = targets.iter().zip(&per).map(|((_, _, wrap), (first, _))| wrap.replace("{}", first)).collect();
+    // A clip within the first window has no later command, and sendcmd refuses an empty
+    // file: restate the start.
+    if cmd.is_empty() {
+        let parts: Vec<String> = targets.iter().zip(&initial).map(|((target, ..), e)| format!("{target} '{e}'")).collect();
+        let _ = writeln!(cmd, "0.0000 {};", parts.join(", "));
+    }
+    std::fs::write(path, cmd)?;
+    Ok(initial)
+}
+
+/// Frames a repeated still lasts: the clip's, exactly as many as `-t duration` gave (the
+/// floating webcam's mask sets that layer's length, so a longer still lengthened the video).
+fn still_frames(duration: f64, fps: u32) -> usize {
+    ((duration * fps as f64 - 1e-6).ceil() as usize).max(1)
+}
+
 /// Writes the click ripples as a timed image sequence (ffconcat list) plus a sendcmd file
-/// that moves the overlay to each click. Returns the list path and the sprite size.
-fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate::editing::Cut>) -> Result<Option<(PathBuf, u32)>> {
+/// that moves the overlay to each click. Returns the list path, the sprite size and the
+/// overlay's initial x and y.
+fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate::editing::Cut>) -> Result<Option<(PathBuf, u32, (String, String))>> {
     let cs = style.click;
     // Each click with the time its ripple must be gone by (the next cut, when edited).
     let all: Vec<(crate::clicks::Click, f64)> = match cut {
@@ -59,7 +126,8 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
     let blank = dir.join("blank.png");
     image::RgbaImage::new(size, size).save(&blank)?;
     let mut list = String::from("ffconcat version 1.0\n");
-    let mut cmd = String::new();
+    // Where each shown ripple goes, from its start.
+    let mut moves: Vec<(f64, i64, i64)> = Vec::new();
     let mut push = |f: &PathBuf, d: f64| {
         if d > 0.0005 {
             let _ = write!(list, "file '{}'\nduration {d:.4}\n", f.display());
@@ -74,7 +142,7 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
             continue;
         }
         push(&blank, start - t);
-        let _ = writeln!(cmd, "{start:.4} overlay@rip x {}, overlay@rip y {};", (c.x - half).round(), (c.y - half).round());
+        moves.push((start, (c.x - half).round() as i64, (c.y - half).round() as i64));
         let mut at = start;
         for f in &files {
             if at >= end {
@@ -90,8 +158,20 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
     let _ = writeln!(list, "file '{}'", blank.display());
     let path = rec.dir.join("ripples.txt");
     std::fs::write(&path, list)?;
-    std::fs::write(rec.dir.join("ripple.cmd"), if cmd.is_empty() { "0 overlay@rip x -10000;\n".to_string() } else { cmd })?;
-    Ok(Some((path, size)))
+    // The overlay's position on every output frame: the latest ripple started by then.
+    let n = ((rec.duration * fps as f64).ceil() as usize).max(1);
+    let (mut xs, mut ys) = (vec![-10_000i64; n], vec![-10_000i64; n]);
+    let mut m = 0;
+    let mut at = (-10_000, -10_000);
+    for i in 0..n {
+        while m < moves.len() && moves[m].0 <= i as f64 / fps as f64 + 1e-9 {
+            at = (moves[m].1, moves[m].2);
+            m += 1;
+        }
+        (xs[i], ys[i]) = at;
+    }
+    let init = write_windows(&rec.dir.join("ripple.cmd"), &[("overlay@rip x", &xs, "{}"), ("overlay@rip y", &ys, "{}")], fps as f64, "")?;
+    Ok(Some((path, size, (init[0].clone(), init[1].clone()))))
 }
 
 /// Brightness of the blurred fill behind a zoomed-out split webcam (the preview matches it).
@@ -147,6 +227,7 @@ pub fn build(
     captions: Option<(&crate::captions::Captions, &crate::captions::render::CaptionStyle)>,
     cut: Option<&crate::editing::Cut>,
     redactions: &[crate::redact::Placed],
+    limit: Option<f64>,
 ) -> Result<Composite> {
     let edit = cut.map(|c| &c.edit);
     let webcam = rec.webcam.as_ref();
@@ -172,7 +253,8 @@ pub fn build(
     let mut stills = match &animated {
         Some(a) => {
             let video = rec.dir.join("canvas-bg.mp4");
-            write_background_video(a, frame.canvas, fps, rec.duration, &video)?;
+            // Only as long as what's rendered (a size estimate renders a few seconds).
+            write_background_video(a, frame.canvas, fps, limit.map_or(rec.duration, |l| l.min(rec.duration)), &video)?;
             let mask = image::GrayImage::from_fn(backdrop.corners.width(), backdrop.corners.height(), |x, y| image::Luma([backdrop.corners.get_pixel(x, y)[3]]));
             let (cw, ch) = frame.canvas;
             vec![
@@ -192,23 +274,28 @@ pub fn build(
     let mut videos = Vec::new();
 
     // Camera crop per source frame (the camera path runs at the recording's FPS). The crop
-    // size changes while zoomed; the scale after it keeps the output size fixed.
-    let mut cam = String::new();
+    // size changes while zoomed (a command when it does; the scale after it keeps the output
+    // size fixed). The position follows the rect's center per frame (`write_windows`), so a
+    // frame never takes a later frame's pan, and a size that lands a frame early still stays
+    // centered where that frame's camera is.
+    // Sizes are sent half a frame early: at the frame's own time, rounding to 4 decimals put
+    // every third command just after its frame (2.7667 > 83/30), a frame late.
+    let mut sizes = String::new();
     let mut last = None;
-    for (i, &(x, y, w, h)) in path.frames.iter().enumerate() {
-        if last == Some((x, y, w, h)) {
-            continue;
+    for (i, &(_, _, w, h)) in path.frames.iter().enumerate() {
+        if last != Some((w, h)) {
+            last = Some((w, h));
+            let _ = writeln!(sizes, "{:.4} crop@c w {w}, crop@c h {h};", ((i as f64 - 0.5) / FPS as f64).max(0.0));
         }
-        last = Some((x, y, w, h));
-        let _ = writeln!(cam, "{:.4} crop@c w {w}, crop@c h {h}, crop@c x {x}, crop@c y {y};", i as f64 / FPS as f64);
     }
-    std::fs::write(rec.dir.join("camera.cmd"), cam)?;
+    let cx2: Vec<i64> = path.frames.iter().map(|&(x, _, w, _)| 2 * x as i64 + w as i64).collect();
+    let cy2: Vec<i64> = path.frames.iter().map(|&(_, y, _, h)| 2 * y as i64 + h as i64).collect();
+    let crop_xy = write_windows(&rec.dir.join("camera.cmd"), &[("crop@c x", &cx2, "({}-ow)/2"), ("crop@c y", &cy2, "({}-oh)/2")], FPS as f64, &sizes)?;
 
     // Cursor per output frame, from the 120 Hz cursor track (smoother than the video).
     let hot = cursor.hotspot as f64;
     let n = ((rec.duration * fps as f64).ceil() as usize).max(1);
-    let mut cur = String::new();
-    let mut first = None;
+    let (mut cur_x, mut cur_y) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for i in 0..n {
         let t = i as f64 / fps as f64;
         // Hidden while the cursor is outside the recorded area (e.g. outside a region).
@@ -216,19 +303,21 @@ pub fn build(
             .filter(|&(x, y)| x >= 0.0 && y >= 0.0 && x < rec.width as f64 && y < rec.height as f64)
             .map(|(x, y)| ((x - hot).round() as i64, (y - hot).round() as i64))
             .unwrap_or((-10_000, -10_000));
-        first.get_or_insert(pos);
-        let _ = writeln!(cur, "{t:.4} overlay@cur x {}, overlay@cur y {};", pos.0, pos.1);
+        cur_x.push(pos.0);
+        cur_y.push(pos.1);
     }
-    std::fs::write(rec.dir.join("cursor.cmd"), cur)?;
-    let (fx, fy) = first.unwrap_or((-10_000, -10_000));
+    let cur = write_windows(&rec.dir.join("cursor.cmd"), &[("overlay@cur x", &cur_x, "{}"), ("overlay@cur y", &cur_y, "{}")], fps as f64, "")?;
+    let (fx, fy) = (&cur[0], &cur[1]);
 
-    let (x0, y0, w0, h0) = path.frames.first().copied().unwrap_or((0, 0, path.crop_w, path.crop_h));
+    let (_, _, w0, h0) = path.frames.first().copied().unwrap_or((0, 0, path.crop_w, path.crop_h));
+    let (cx0, cy0) = (&crop_xy[0], &crop_xy[1]);
     // Click ripples go on the screen video right after the cursor (above it), before the crop.
     let ripples = ripple_sequence(rec, style, fps, cut)?;
     let ripple_chain = match &ripples {
-        Some(_) => ",sendcmd=f=ripple.cmd[curd];[@RIP@:v]fps={fps},format=rgba[ripv];\
-                    [curd][ripv]overlay@rip=x=-10000:y=-10000:eof_action=pass:format=auto"
-            .replace("{fps}", &fps.to_string()),
+        Some((_, _, (rx, ry))) => format!(
+            ",sendcmd=f=ripple.cmd[curd];[@RIP@:v]fps={fps},format=rgba[ripv];\
+             [curd][ripv]overlay@rip=x='{rx}':y='{ry}':eof_action=pass:format=auto"
+        ),
         None => String::new(),
     };
     // The raw screen, cut to the edit's kept runs (just rebased to 0 when unedited).
@@ -238,8 +327,8 @@ pub fn build(
     let redact = crate::redact::filter_chain(redactions);
     let mut filter = format!(
         "{screen_in}fps={fps}{redact},sendcmd=f=cursor.cmd[src];\
-         [src][3:v]overlay@cur=x={fx}:y={fy}:shortest=1{ripple_chain},\
-         sendcmd=f=camera.cmd,crop@c=w={w0}:h={h0}:x={x0}:y={y0},\
+         [src][3:v]overlay@cur=x='{fx}':y='{fy}':shortest=1{ripple_chain},\
+         sendcmd=f=camera.cmd,crop@c=w={w0}:h={h0}:x='{cx0}':y='{cy0}',\
          scale={iw}:{ih}:flags=lanczos,setsar=1[cam];\
          @BG@\
          [bg][cam]overlay=x={px0}:y={py0}:shortest=1[a]",
@@ -255,7 +344,9 @@ pub fn build(
              [2:v]format=gray[cmask];[bgc][cmask]alphamerge[corn];"
         )
     } else {
-        "[1:v]format=yuv444p[bg];".to_string()
+        // Converted once, then repeated (re-decoding the picture every frame held many
+        // full-size frames in flight).
+        format!("[1:v]format=yuv444p,loop=loop={}:size=1,setpts=N/({fps}*TB)[bg];", still_frames(rec.duration, fps) - 1)
     };
     filter = filter.replace("@BG@", &bg_chain);
 
@@ -349,10 +440,22 @@ pub fn build(
         videos.push(video);
     }
     let _ = write!(filter, ";[{top}]format=yuv420p[v]");
+    // Every other still (cursor, corners, grain, webcam frame and mask) is decoded once and
+    // repeated for the clip's length, instead of being an input re-decoded every frame.
+    let reps = still_frames(rec.duration, fps) - 1;
+    let mut looped = String::new();
+    for k in 2..=stills.len() {
+        let label = format!("[{k}:v]");
+        if filter.contains(&label) {
+            filter = filter.replace(&label, &format!("[still{k}]"));
+            let _ = write!(looped, "{label}loop=loop={reps}:size=1,setpts=N/({fps}*TB)[still{k}];");
+        }
+    }
+    let filter = looped + &filter;
     let cap_idx = 1 + stills.len() + videos.len();
     let rip_idx = cap_idx + caption_seq.is_some() as usize;
     let filter = filter.replace("@CAP@", &cap_idx.to_string()).replace("@RIP@", &rip_idx.to_string());
-    Ok(Composite { stills, bg_video: animated.is_some(), videos, captions: caption_seq.map(|(p, _)| p), ripples: ripples.map(|(p, _)| p), filter })
+    Ok(Composite { stills, bg_video: animated.is_some(), videos, captions: caption_seq.map(|(p, _)| p), ripples: ripples.map(|(p, ..)| p), filter })
 }
 
 #[cfg(test)]
@@ -412,6 +515,109 @@ mod tests {
         let tip = f.get_pixel(cx + 2, cy + 8);
         assert!(tip.0.iter().all(|&v| v < 60), "cursor {tip:?}");
         println!("frame: {}", png.display());
+    }
+
+    /// Each command's expression starts a window before its time and reaches a window past
+    /// the next command, with steps half a frame before each change.
+    #[test]
+    fn windows_cover_their_neighbours() {
+        let (first, later) = windows(&[5, 5, 7, 7, 7, 2], 2.0);
+        assert_eq!(first, "5+2*gte(t,0.75000)");
+        assert_eq!(later, vec![(1.0, "5+2*gte(t,0.75000)-5*gte(t,2.25000)".to_string()), (2.0, "7-5*gte(t,2.25000)".to_string())]);
+        assert_eq!(windows(&[], 30.0), ("0".to_string(), Vec::new()));
+        assert_eq!(windows(&[-10_000; 3], 30.0).0, "-10000");
+    }
+
+    /// The cursor and the camera land on every output frame at that frame's own position.
+    /// sendcmd once applied commands a few frames early: the cursor moved in 3-frame steps a
+    /// frame ahead of the video, and pans and zooms stuttered the same way. A static screen
+    /// (two red lines on gray) with the cursor moving 7 px a frame, then the camera panning
+    /// 5 px a frame, then zooming out of step: every frame is measured.
+    #[test]
+    fn cursor_and_camera_move_every_frame() {
+        use crate::layout::{Ratio, Res};
+        let dir = std::env::temp_dir().join(format!("clipper-motion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("raw.mp4");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x808080:s=1600x1000:r=60:d=4"])
+            .args(["-vf", "drawbox=x=398:y=0:w=4:h=1000:c=red:t=fill,drawbox=x=1198:y=0:w=4:h=1000:c=red:t=fill"])
+            .args(["-c:v", "libx264", "-g", "60", "-pix_fmt", "yuv420p"])
+            .arg(&raw)
+            .status()
+            .unwrap()
+            .success());
+        let n = 120usize;
+        let samples: Vec<Sample> = (0..n).map(|i| Sample { t: i as f64 / 30.0, x: 200.0 + 7.0 * i as f64, y: 150.0, down: false }).collect();
+        let rec = Recording { dir: dir.clone(), raw, width: 1600, height: 1000, duration: 4.0, samples, webcam: None, px_per_pt: 1.0 };
+        let style = Style { bg: crate::backgrounds::Background::Solid { color: [20, 200, 60], grain: 0.0 }, shadow_opacity: 0.0, ..Style::default() };
+        let layout = Layout { ratio: Ratio::Landscape, res: Res::P720, ..Layout::default() };
+        let screen = layout.frame(&style, false).screen;
+        let even = |v: f64| ((v / 2.0).round() as u32) * 2;
+        let tall = |w: u32| even(w as f64 / screen.aspect());
+        // Still (full width), then a pan right, then a zoom out of step with it.
+        let frames: Vec<(u32, u32, u32, u32)> = (0..n as u32)
+            .map(|i| match i {
+                0..40 => (0, 60, 1600, tall(1600)),
+                40..80 => (20 + 5 * (i - 40), 100, 1200, tall(1200)),
+                _ => (220, 100, 1200 - 4 * (i - 80), tall(1200 - 4 * (i - 80))),
+            })
+            .collect();
+        let path = CameraPath { crop_w: 1600, crop_h: tall(1600), frames: frames.clone() };
+        let out = dir.join("motion.mp4");
+        let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &[] };
+        crate::export::render(job, &out, crate::export::Encode::Sample, None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+
+        let (cw, ch) = layout.canvas();
+        let bytes = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i"]).arg(&out).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let size = (cw * ch * 3) as usize;
+        assert_eq!(bytes.len() / size, n, "frame count");
+        let px = |f: usize, x: u32, y: u32| {
+            let i = f * size + ((y * cw + x) * 3) as usize;
+            [bytes[i], bytes[i + 1], bytes[i + 2]]
+        };
+        // Output point of a source point on frame `f` (crop x/y snap to even, like yuv420p).
+        let map = |f: usize, sx: f64, sy: f64| {
+            let (x, y, w, _) = frames[f];
+            let k = screen.w as f64 / w as f64;
+            (screen.x as f64 + (sx - (x & !1) as f64) * k, screen.y as f64 + (sy - (y & !1) as f64) * k)
+        };
+        // Centers of the red lines on a row inside the screen rect.
+        let reds = |f: usize, y: u32| {
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for x in screen.x..screen.x + screen.w {
+                let p = px(f, x, y);
+                if p[0] > 140 && p[1] < 110 && p[2] < 110 {
+                    match runs.last_mut() {
+                        Some(r) if r.1 + 1 >= x => r.1 = x,
+                        _ => runs.push((x, x)),
+                    }
+                }
+            }
+            runs.into_iter().map(|(a, b)| (a + b) as f64 / 2.0).collect::<Vec<f64>>()
+        };
+        // Leftmost dark (cursor) pixel on the cursor's rows.
+        let cursor_left = |f: usize| {
+            let (_, y0) = map(f, 0.0, 150.0);
+            (y0 as u32 + 2..y0 as u32 + 12).flat_map(|y| (screen.x..screen.x + screen.w).filter(move |&x| px(f, x, y).iter().all(|&c| c < 60))).min()
+        };
+        let hot = style::render_cursor(style.cursor_scale).hotspot as f64;
+        let origin = |f: usize| map(f, ((200.0 + 7.0 * f as f64 - hot).round() as u32 & !1) as f64, 0.0).0;
+        let offset = cursor_left(0).unwrap() as f64 - origin(0);
+        for f in 0..n {
+            if f < 40 {
+                let got = cursor_left(f).unwrap_or_else(|| panic!("frame {f}: no cursor")) as f64;
+                let want = origin(f) + offset;
+                assert!((got - want).abs() <= 2.0, "frame {f}: cursor at {got}, expected {want:.1}");
+            }
+            let row = map(f, 0.0, 400.0).1 as u32;
+            let lines = reds(f, row);
+            assert_eq!(lines.len(), 2, "frame {f}: red lines {lines:?}");
+            let (want_a, want_b) = (map(f, 400.0, 0.0).0, map(f, 1200.0, 0.0).0);
+            assert!((lines[0] - want_a).abs() <= 1.5 && (lines[1] - want_b).abs() <= 1.5, "frame {f}: lines at {lines:?}, expected {want_a:.1}, {want_b:.1}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A 2× zoom region doubles the size of on-screen content in the export, and the

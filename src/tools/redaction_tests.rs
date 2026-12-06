@@ -1,6 +1,7 @@
 //! Redactions made in the screenshot editor stay hidden through every image tool: compress
 //! (each output format, and the "never larger" fallback), convert (every Export format),
-//! background removal (the cutout pipeline) and PDF export/merge.
+//! Copy (the clipboard's quick PNG), background removal (the cutout pipeline) and PDF
+//! export/merge.
 
 use crate::editor::doc::*;
 use crate::imaging::{codec, compress, decode, pdf};
@@ -87,6 +88,31 @@ fn compress_never_brings_redacted_pixels_back() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copy_keeps_redactions_and_passes_plain_pngs_through() {
+    let dir = tmp("copy");
+    for (k, effect) in EFFECTS.into_iter().enumerate() {
+        for jpeg in [false, true] {
+            let (path, original) = redacted_file(&dir, &format!("shot{k}.{}", if jpeg { "jpg" } else { "png" }), effect, jpeg);
+            let bytes = crate::editor::clipboard_png(&path).unwrap();
+            assert_eq!(decode::Source::sniff(&bytes), decode::Source::Png);
+            assert_ne!(bytes, std::fs::read(&path).unwrap(), "{effect:?}: the original file was copied");
+            let back = decode::load_bytes(&bytes).unwrap().rgba;
+            assert_eq!(back, crate::editor::baked(&path).unwrap(), "{effect:?}: Copy must be the render, losslessly");
+            assert_hidden(&original, &back, &format!("copy {effect:?}"));
+        }
+    }
+    // No project file: a PNG goes as its own bytes; another format becomes a PNG of it.
+    let plain = dir.join("plain.png");
+    secret(800, 400).save(&plain).unwrap();
+    assert_eq!(crate::editor::clipboard_png(&plain).unwrap(), std::fs::read(&plain).unwrap());
+    let jpg = dir.join("plain.jpg");
+    std::fs::write(&jpg, codec::jpg(&secret(800, 400), 95, [255; 3], &codec::Meta::default()).unwrap()).unwrap();
+    let bytes = crate::editor::clipboard_png(&jpg).unwrap();
+    assert_eq!(decode::load_bytes(&bytes).unwrap().rgba, decode::load(&jpg).unwrap().rgba);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -602,11 +602,11 @@ impl Library {
         self.overlay = Overlay::None;
         if it.kind == Kind::Screenshot {
             let p = it.path.clone();
-            let job = cx.background_executor().spawn(async move { crate::editor::baked(&p) });
+            let job = cx.background_executor().spawn(async move { crate::editor::clipboard_png(&p) });
             cx.spawn(async move |this, cx| {
                 let res = job.await;
                 let _ = this.update(cx, |l, cx| {
-                    let ok = res.and_then(|img| crate::editor::copy_image(&img, cx)).is_ok();
+                    let ok = res.map(|bytes| crate::editor::put_png(bytes, cx)).is_ok();
                     l.note(if ok { "Copied" } else { "Couldn't copy the image. Open it and try Copy there." }, cx);
                 });
             })

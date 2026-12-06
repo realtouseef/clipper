@@ -1,14 +1,16 @@
 //! Thumbnail cards after a capture: a small always-on-top window at the bottom-left of the
-//! screen. Newest at the bottom, at most 4 shown (older ones collapse into "+N"). Each card
-//! auto-dismisses after 8 s (paused while hovered); the file stays saved. Delete moves the
-//! file aside with a 5 s Undo toast, then to the Trash. The window is hidden from screen
-//! capture, so it never shows up in the next screenshot.
+//! screen. Each card is the picture with three round buttons on it: Edit (white, top right),
+//! Delete (red, bottom left) and Copy (violet, bottom right; green once copied). Newest at
+//! the bottom, at most 4 shown (older ones collapse into "+N"). Each card auto-dismisses
+//! after 8 s (paused while hovered); the file stays saved. Delete moves the file aside with
+//! a 5 s Undo toast, then to the Trash. The window is hidden from screen capture, so it
+//! never shows up in the next screenshot.
 
 use crate::theme as tk;
 use super::library::{self, Pending};
 use crate::editor::{self, icons};
 use crate::region::Display;
-use crate::ui;
+use crate::ui::{self, OnImage};
 
 use gpui_kit::AnimationExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,16 +20,14 @@ use gpui_kit::{
     AnyWindowHandle, App, ClickEvent, Entity, FontWeight, Global, ObjectFit, RenderImage, Window, WindowBackgroundAppearance,
     WindowBounds, WindowKind, WindowOptions, div, img, point, px, rgb, size,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const W: f32 = 324.0;
 const CARD_W: f32 = 300.0;
-const IMAGE_H: f32 = 170.0;
-const ACTIONS_H: f32 = 52.0;
-/// Image + action row + the shell's padding and border.
-const CARD_H: f32 = IMAGE_H + ACTIONS_H + 12.0;
+/// The picture fills the whole card (cover); the buttons sit on it.
+const CARD_H: f32 = 210.0;
 const GAP: f32 = 10.0;
 const BADGE_H: f32 = 28.0;
 const TOAST_H: f32 = 56.0;
@@ -41,6 +41,7 @@ const BOTTOM: f64 = 96.0;
 
 struct Card {
     path: PathBuf,
+    /// Decoded off the main thread; a flat placeholder until then.
     thumb: Option<Arc<RenderImage>>,
     /// Time left while not hovered.
     left: Duration,
@@ -66,6 +67,8 @@ pub struct Cards {
     display: Display,
     last_tick: Instant,
     notice: Option<(Notice, Instant)>,
+    /// The screenshot being put on the clipboard (its Copy button spins meanwhile).
+    copying: Option<PathBuf>,
     /// The screenshot just copied: its copy button shows a tick (no toast, so the window
     /// keeps its size and the cards don't move).
     copied: Option<(PathBuf, Instant)>,
@@ -74,16 +77,42 @@ pub struct Cards {
 struct Open(Option<(AnyWindowHandle, Entity<Cards>)>);
 impl Global for Open {}
 
-fn thumbnail(path: &PathBuf) -> Option<Arc<RenderImage>> {
+/// The picture at twice the card's size, big enough to cover it. Blocking.
+fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
     let img = image::open(path).ok()?;
-    let t = img.thumbnail((CARD_W * 2.0) as u32, (CARD_H * 2.0) as u32).to_rgba8();
+    let (w, h) = (img.width().max(1) as f32, img.height().max(1) as f32);
+    let s = (CARD_W * 2.0 / w).max(CARD_H * 2.0 / h).min(1.0);
+    let t = img.thumbnail(((w * s).round() as u32).max(1), ((h * s).round() as u32).max(1)).to_rgba8();
     Some(crate::canvas_preview::to_render_image(t))
+}
+
+/// Decodes a card's thumbnail in the background and hands it to the card, so the card shows
+/// the moment the capture is saved instead of after a full-size decode on the main thread.
+fn load_thumb(path: PathBuf, cx: &mut App) {
+    let job = cx.background_executor().spawn({
+        let p = path.clone();
+        async move { thumbnail(&p) }
+    });
+    cx.spawn(async move |cx| {
+        let Some(thumb) = job.await else { return };
+        cx.update(|cx| {
+            let Some((_, cards)) = cx.try_global::<Open>().and_then(|o| o.0.clone()) else { return };
+            cards.update(cx, |c, cx| {
+                if let Some(card) = c.cards.iter_mut().find(|k| k.path == path) {
+                    card.thumb = Some(thumb);
+                    cx.notify();
+                }
+            });
+        });
+    })
+    .detach();
 }
 
 /// Adds a card for a new screenshot (opening the window if needed).
 pub fn show(path: PathBuf, display: Display, cx: &mut App) {
-    let card = Card { thumb: thumbnail(&path), path, left: LIFETIME, hovered: false };
+    let card = Card { thumb: None, path: path.clone(), left: LIFETIME, hovered: false };
     open_with(vec![card], None, display, cx);
+    load_thumb(path, cx);
 }
 
 /// Shows why a screenshot failed, where its card would have been.
@@ -121,7 +150,7 @@ fn open_with(new_cards: Vec<Card>, notice: Option<Notice>, display: Display, cx:
         ..Default::default()
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        let entity = cx.new(|_| Cards { cards: entity_cards, toast: None, display, last_tick: Instant::now(), notice, copied: None });
+        let entity = cx.new(|_| Cards { cards: entity_cards, toast: None, display, last_tick: Instant::now(), notice, copying: None, copied: None });
         crate::selector::overlay_window(window, 25, false, frame(&display, height_of(n, has_notice)));
         entity
     });
@@ -129,15 +158,6 @@ fn open_with(new_cards: Vec<Card>, notice: Option<Notice>, display: Display, cx:
         crate::selector::clear_root(handle, cx);
         start_ticker(entity.clone(), cx);
         cx.set_global(Open(Some((handle, entity))));
-    }
-}
-
-/// "Screenshot_20261107-212538" → "Screenshot · 21:25" (the capture time).
-fn time_label(stem: &str) -> String {
-    let stamp = stem.trim_start_matches("Screenshot_");
-    match stamp.split_once('-') {
-        Some((_, t)) if t.len() >= 4 && t[..4].chars().all(|c| c.is_ascii_digit()) => format!("Screenshot {}:{}", &t[..2], &t[2..4]),
-        _ => "Screenshot".to_string(),
     }
 }
 
@@ -255,8 +275,9 @@ impl Cards {
         if let Some((p, _)) = self.toast.take() {
             match library::undo(&p) {
                 Ok(()) => {
-                    let card = Card { thumb: thumbnail(&p.original), path: p.original.clone(), left: LIFETIME, hovered: false };
-                    self.cards.push(card);
+                    let path = p.original.clone();
+                    self.cards.push(Card { thumb: None, path: path.clone(), left: LIFETIME, hovered: false });
+                    load_thumb(path, cx);
                 }
                 Err(e) => self.notice = Some((Notice::Error(format!("Could not restore: {e}")), Instant::now())),
             }
@@ -265,107 +286,104 @@ impl Cards {
         cx.defer(relayout);
     }
 
+    /// Puts the screenshot on the clipboard. The bytes are read (or rendered, when it was
+    /// edited) off the main thread, so the card never stalls.
     fn copy(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let result = editor::baked(&path).and_then(|img| editor::copy_image(&img, cx));
-        match result {
-            Ok(()) => {
-                self.copied = Some((path, Instant::now()));
-                cx.notify();
-            }
-            Err(e) => {
-                self.notice = Some((Notice::Error(e.to_string()), Instant::now()));
-                cx.notify();
-                cx.defer(relayout);
-            }
+        if self.copying.is_some() {
+            return;
         }
-    }
-
-    fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Screenshot.png").to_string();
-        let rx = cx.prompt_for_new_path(&dir, Some(&name));
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(dest))) = rx.await else { return };
-            let result = editor::baked(&path).and_then(|img| {
-                let format = match dest.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
-                    Some("jpg") | Some("jpeg") => editor::export::Format::Jpg,
-                    Some("webp") => editor::export::Format::Webp,
-                    _ => editor::export::Format::Png,
-                };
-                Ok(std::fs::write(&dest, editor::export::encode(&img, format, 92)?)?)
+        self.copying = Some(path.clone());
+        cx.notify();
+        let job = cx.background_executor().spawn({
+            let p = path.clone();
+            async move { editor::clipboard_png(&p) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |c, cx| {
+                c.copying = None;
+                match result {
+                    Ok(bytes) => {
+                        editor::put_png(bytes, cx);
+                        c.copied = Some((path, Instant::now()));
+                    }
+                    Err(e) => {
+                        c.notice = Some((Notice::Error(e.to_string()), Instant::now()));
+                        cx.defer(relayout);
+                    }
+                }
+                cx.notify();
             });
-            if let Err(e) = result {
-                let _ = weak.update(cx, |c, cx| {
-                    c.notice = Some((Notice::Error(e.to_string()), Instant::now()));
-                    cx.notify();
-                    cx.defer(relayout);
-                });
-            }
         })
         .detach();
     }
 
     fn card(&self, i: usize, c: &Card, cx: &mut Context<Self>) -> impl IntoElement {
         let path = c.path.clone();
-        let (p1, p2, p3, p4, p5, p6) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
-        let name = time_label(path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
+        let (p_open, p_edit, p_copy, p_delete, p_hover) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
         let copied = self.copied.as_ref().is_some_and(|(p, _)| *p == path);
-        let icon_btn = |id: String, icon: gpui_kit::component::Icon, tip: &'static str| {
-            ui::icon_button(gpui_kit::SharedString::from(id), icon, tip).size(px(36.))
-        };
-        // Image on top, actions in their own row: readable whatever the screenshot shows.
-        let image = div()
+        let copying = self.copying.as_ref() == Some(&path);
+        // The picture fills the card; clicking it opens the editor too.
+        let radius = px(tk::R_PANEL - 1.0);
+        let picture = div()
             .id(("card-image", i))
-            .h(px(IMAGE_H))
-            .w_full()
-            .overflow_hidden()
-            .rounded_t(px(tk::R_PANEL - 1.0))
-            .bg(rgb(tk::surface()))
+            .absolute()
+            .inset_0()
             .cursor_pointer()
-            .children(c.thumb.clone().map(|t| img(t).size_full().rounded_t(px(tk::R_PANEL - 1.0)).object_fit(ObjectFit::Cover)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p1.clone(), cx)));
-        let actions = div()
-            .h(px(ACTIONS_H))
-            .px(px(ui::S2))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .border_t_1()
-            .border_color(ui::hairline())
-            .child(
-                ui::sized(Button::new(("edit", i))).cursor_pointer().primary().rounded_full().h(px(36.)).px(px(ui::S3)).font_weight(FontWeight::SEMIBOLD).icon(icons::edit()).label("Edit").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.edit(p2.clone(), cx)
-                })),
-            )
-            .child(div().flex_1().min_w_0().px(px(ui::S2)).text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).truncate().child(name))
-            .child(icon_btn(format!("copy-{i}"), if copied { icons::check() } else { icons::copy() }, if copied { "Copied" } else { "Copy  ⌘C" }).when(copied, |b| b.text_color(rgb(tk::success()))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.copy(p3.clone(), cx)
-            })))
-            .child(icon_btn(format!("save-{i}"), icons::save(), "Save as").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.save_as(p4.clone(), cx)
-            })))
-            // Destructive: last.
-            .child(
-                ui::danger_icon_button(gpui_kit::SharedString::from(format!("delete-{i}")), icons::trash(), "Delete (undo for 5 s)", cx).size(px(36.)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.delete(p5.clone(), cx)
-                })),
-            );
+            .child(match c.thumb.clone() {
+                Some(t) => img(t).size_full().rounded(radius).object_fit(ObjectFit::Cover).into_any_element(),
+                None => ui::skeleton().size_full().rounded(radius).into_any_element(),
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p_open.clone(), cx)));
+        let edit = ui::image_button(
+            ("card-edit", i),
+            icons::pen(),
+            "Edit",
+            OnImage::Primary,
+            false,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p_edit.clone(), cx)),
+            cx,
+        );
+        let delete = ui::image_button(
+            ("card-delete", i),
+            icons::trash(),
+            "Delete (undo for 5 s)",
+            OnImage::Danger,
+            false,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.delete(p_delete.clone(), cx)),
+            cx,
+        );
+        let copy = ui::image_button(
+            ("card-copy", i),
+            if copied { icons::check() } else { icons::duplicate() },
+            if copied { "Copied" } else { "Copy" },
+            if copied { OnImage::Done } else { OnImage::Accent },
+            copying,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.copy(p_copy.clone(), cx)),
+            cx,
+        );
+        let inset = px(ui::S3);
         div()
             .id(("card", i))
+            .relative()
+            .flex_none()
             .w(px(CARD_W))
             .h(px(CARD_H))
+            .rounded(px(tk::R_PANEL))
+            .bg(rgb(tk::surface()))
+            .border_1()
+            .border_color(ui::hairline())
+            .shadow(ui::float_shadow())
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                if let Some(c) = this.cards.iter_mut().find(|c| c.path == p6) {
+                if let Some(c) = this.cards.iter_mut().find(|c| c.path == p_hover) {
                     c.hovered = *h;
                     cx.notify();
                 }
             }))
-            .child(ui::popover().size_full().overflow_hidden().font_family(tk::font()).flex().flex_col().child(image).child(actions))
+            .child(picture)
+            .child(div().absolute().top(inset).right(inset).child(edit))
+            .child(div().absolute().bottom(inset).left(inset).child(delete))
+            .child(div().absolute().bottom(inset).right(inset).child(copy))
             .with_animation(
                 gpui_kit::ElementId::Name(format!("card-in-{}", path.display()).into()),
                 ui::enter(),

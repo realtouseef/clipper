@@ -230,6 +230,65 @@ pub fn danger_icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<S
     sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
 }
 
+/// What a round button over a picture means, said by its fill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OnImage {
+    /// White with a black icon: open it to edit.
+    Primary,
+    /// Violet with a white icon: the highlighted action (Copy).
+    Accent,
+    /// Green with a white icon: just done (Copied).
+    Done,
+    /// Red with a white icon: delete.
+    Danger,
+}
+
+/// Size of a round button over a picture: a comfortable target on a small thumbnail.
+pub const ON_IMAGE_BTN: f32 = tk::BUTTON_H;
+
+/// A solid round icon button floating over the user's pixels (the screenshot cards). The
+/// fill reads on any picture; the soft shadow lifts it off the one under it. `busy` shows
+/// a spinner in place of the icon and ignores clicks.
+pub fn image_button(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    tip: impl Into<SharedString>,
+    tone: OnImage,
+    busy: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let (fill, fg) = match tone {
+        OnImage::Primary => (tk::WHITE, tk::BLACK),
+        OnImage::Accent => (tk::violet(), tk::WHITE),
+        OnImage::Done => (tk::success(), tk::WHITE),
+        OnImage::Danger => (tk::error(), tk::WHITE),
+    };
+    // Solid in every state (a translucent fill would let the picture through). The kit's
+    // custom variant rests at a 20 % wash, so the resting fill is set on the button itself;
+    // hover and press shade it.
+    let base: Hsla = rgb(fill).into();
+    let shade = |d: f32| Hsla { l: (base.l + d).clamp(0.0, 1.0), ..base };
+    let (hover, active) = if tone == OnImage::Primary { (shade(-0.08), shade(-0.14)) } else { (shade(0.06), shade(-0.05)) };
+    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(base).foreground(rgb(fg).into()).hover(hover).active(active);
+    let button = sized(Button::new(id))
+        .cursor_pointer()
+        .custom(v)
+        .bg(base)
+        .rounded_full()
+        .size(px(ON_IMAGE_BTN))
+        .icon(icon)
+        .tooltip(tip)
+        .loading(busy)
+        .on_click(move |e, window, cx| {
+            cx.stop_propagation();
+            if !busy {
+                on_click(e, window, cx);
+            }
+        });
+    div().flex_none().rounded_full().shadow(float_shadow()).child(button)
+}
+
 // ---------- tabs, segmented, chips ----------
 
 /// One pill in a tab row or filter row: violet fill when selected, raised on hover.

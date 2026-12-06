@@ -33,11 +33,26 @@ pub fn load_doc(original: &Path) -> Option<Document> {
     Document::from_json(&s).ok()
 }
 
-/// Puts the image on the clipboard as PNG.
-pub fn copy_image(img: &RgbaImage, cx: &mut App) -> Result<()> {
-    let bytes = export::encode(img, export::Format::Png, 100)?;
+/// What Copy puts on the clipboard for a screenshot, as PNG bytes. Blocking: run it off the
+/// main thread. An unedited PNG goes as its own bytes (no decode, no re-encode, its color
+/// profile kept); anything else is rendered (redactions baked in) and written in one quick
+/// pass.
+pub fn clipboard_png(original: &Path) -> Result<Vec<u8>> {
+    use crate::imaging::{codec, decode};
+    if !Document::sidecar_path(original).exists() {
+        let bytes = std::fs::read(original).map_err(|e| anyhow!("Could not open {}: {e}", original.display()))?;
+        if decode::Source::sniff(&bytes) == decode::Source::Png {
+            return Ok(bytes);
+        }
+        let img = decode::load_bytes(&bytes).map_err(|e| anyhow!("Could not open {}: {e}", original.display()))?.rgba;
+        return codec::png_quick(&img);
+    }
+    codec::png_quick(&baked(original)?)
+}
+
+/// Puts PNG bytes on the clipboard.
+pub fn put_png(bytes: Vec<u8>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
-    Ok(())
 }
 
 /// The one icon set: Lucide outline icons (ISC, `assets/icons/editor/LICENSE-LUCIDE`), drawn

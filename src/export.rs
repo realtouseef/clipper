@@ -129,24 +129,28 @@ pub const CANCELLED: &str = "Export cancelled";
 pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
     let Job { rec, path, style, layout, mirror, fps, captions, cut, redactions } = job;
     let Composite { stills, bg_video, videos, captions: caption_list, ripples, filter } =
-        composite::build(rec, path, style, layout, mirror, fps, captions, cut, redactions)?;
+        composite::build(rec, path, style, layout, mirror, fps, captions, cut, redactions, limit)?;
     // Edited: the mic track cut with crossfades (what the preview plays), as a WAV input.
     let cut_audio = match cut {
         Some(c) => edited_audio(rec, c)?,
         None => None,
     };
 
-    // Run inside the session dir so the sendcmd path needs no escaping.
+    // Run inside the session dir so the sendcmd path needs no escaping. The Retina-size
+    // screen frames are what fill memory: fewer decoder and encoder threads keep fewer of them
+    // in flight (no slower on an 8-core Mac).
+    let (dec_threads, enc_threads) = threads();
     let mut cmd = Command::new("ffmpeg");
     cmd.current_dir(&rec.dir)
-        .args(["-hide_banner", "-v", "error", "-nostdin", "-y", "-i"])
+        .args(["-hide_banner", "-v", "error", "-nostdin", "-y", "-threads", &dec_threads.to_string(), "-i"])
         .arg(&rec.raw);
     let dur = format!("{:.3}", rec.duration.max(0.1));
+    // Stills are single frames the graph repeats (`composite::build`).
     for (i, still) in stills.iter().enumerate() {
         if i == 0 && bg_video {
             cmd.arg("-i").arg(still);
         } else {
-            cmd.args(["-loop", "1", "-framerate", &fps.to_string(), "-t", &dur, "-i"]).arg(still);
+            cmd.args(["-framerate", &fps.to_string(), "-i"]).arg(still);
         }
     }
     for video in &videos {
@@ -190,7 +194,7 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
         cmd.args(["-t", &format!("{t:.3}")]);
     }
     let mut child = cmd
-        .args(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p"])
+        .args(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", "-threads", &enc_threads.to_string()])
         .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])
         .arg(out)
         .stdout(Stdio::piped())
@@ -219,6 +223,13 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
     }
     progress.store(1000, Ordering::Relaxed);
     Ok(())
+}
+
+/// Decoder and x264 threads for a render. ffmpeg's defaults (cores + 1 decoding, 1.5 × cores
+/// encoding) each hold a frame in flight, and at Retina size those add up to gigabytes.
+fn threads() -> (usize, usize) {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    (cores.clamp(2, 4), cores.clamp(2, 6))
 }
 
 /// The raw mic track (aligned like the unedited export) cut to the edit, written next to

@@ -302,6 +302,16 @@ fn png_stream(img: &RgbaImage, level: PngLevel, meta: &Meta) -> Result<Vec<u8>> 
     Ok(out)
 }
 
+/// A PNG for the clipboard: lossless, written in one quick pass (no optimizer trials). A
+/// pasted picture is re-encoded by whatever receives it, so a smaller file buys nothing and
+/// the optimizer's seconds on a Retina screenshot were what made Copy feel slow.
+pub fn png_quick(img: &RgbaImage) -> Result<Vec<u8>> {
+    if img.width() == 0 || img.height() == 0 {
+        return Err(anyhow!("The picture is empty"));
+    }
+    png_stream(img, PngLevel::Fast, &Meta::default())
+}
+
 /// Up to 256 colors (with alpha) with Floyd-Steinberg dithering. `None` when the picture
 /// already has 256 colors or fewer (the lossless optimizer makes a palette by itself).
 pub fn quantize(img: &RgbaImage) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {

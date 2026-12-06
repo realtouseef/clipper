@@ -73,6 +73,18 @@ impl Clipper {
             let files: Vec<PathBuf> = std::env::var("CLIPPER_TOOLS_FILES").map(|v| v.split(',').filter(|s| !s.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
             cx.defer(move |cx| crate::tools::open(mode, files, cx));
         }
+        // Dev: CLIPPER_CARDS=a.png,b.png shows the capture cards for those pictures.
+        #[cfg(debug_assertions)]
+        if let Ok(list) = std::env::var("CLIPPER_CARDS") {
+            let paths: Vec<PathBuf> = list.split(',').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+            cx.defer(move |cx| {
+                if let Some(d) = crate::screenshot::capture::display_under_cursor() {
+                    for p in paths {
+                        crate::screenshot::cards::show(p, d, cx);
+                    }
+                }
+            });
+        }
         // Dev: open the editor on a file at launch.
         #[cfg(debug_assertions)]
         if let Some(p) = std::env::var_os("CLIPPER_EDIT") {

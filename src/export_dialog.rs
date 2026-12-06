@@ -29,6 +29,14 @@ impl Drop for Estimating {
     }
 }
 
+impl Estimating {
+    /// Tells it to stop and hands over its thread, for the export to wait on.
+    fn stop(mut self) -> Option<formats::Stopping> {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.handle.take()
+    }
+}
+
 /// An export in progress: the job and the formats it's making.
 pub struct Running {
     pub job: ExportJob,
@@ -160,10 +168,10 @@ impl Clipper {
             return;
         }
         let Some(input) = self.export_input() else { return };
-        self.export.estimating = None;
+        let after = self.export.estimating.take().and_then(Estimating::stop);
         self.export.error = None;
         self.export.saved.clear();
-        self.export.run = Some(Running { job: ExportJob::start(input, opts.clone(), self.out_dir.clone()), opts });
+        self.export.run = Some(Running { job: ExportJob::start(input, opts.clone(), self.out_dir.clone(), after), opts });
         self.stage = Stage::Exporting;
         cx.notify();
     }

@@ -279,12 +279,19 @@ impl Owned {
     }
 }
 
+/// A size estimate that was told to stop: the export waits for it, since both write the
+/// compositor's files into the session folder (and two renders at once double the memory).
+pub type Stopping = std::thread::JoinHandle<Result<Estimate>>;
+
 impl ExportJob {
-    pub fn start(input: Owned, opts: Options, out_dir: PathBuf) -> Self {
+    pub fn start(input: Owned, opts: Options, out_dir: PathBuf, after: Option<Stopping>) -> Self {
         let progress = Arc::new(Progress::default());
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, c) = (progress.clone(), cancel.clone());
         let handle = std::thread::spawn(move || -> Result<Vec<PathBuf>> {
+            if let Some(h) = after {
+                let _ = h.join();
+            }
             std::fs::create_dir_all(&out_dir).with_context(|| format!("Could not create {}", out_dir.display()))?;
             // A typed name is the file name as is; otherwise `clip_<date-time>`.
             let (name, stamp) = match export::clean_name(&opts.name) {
@@ -515,7 +522,7 @@ mod tests {
         let opts = Options { gif: true, webp: true, name: "demo".into(), ..Options::default() };
         let est = estimate(&input(), &opts, &dir.join("sample.mp4"), &AtomicBool::new(false)).unwrap();
         let out_dir = dir.join("out");
-        let mut job = ExportJob::start(input(), opts, out_dir.clone());
+        let mut job = ExportJob::start(input(), opts, out_dir.clone(), None);
         let saved = loop {
             if let Some(r) = job.poll() {
                 break r.unwrap();

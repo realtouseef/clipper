@@ -1760,7 +1760,12 @@ impl EditorView {
                     Format::Tiff => (gpui_kit::ImageFormat::Tiff, Format::Tiff),
                     _ => (gpui_kit::ImageFormat::Png, Format::Png),
                 };
-                let bytes = export::encode_with(&img, &export::Settings { format, ..settings }, &Default::default());
+                // PNG in one quick pass: the clipboard gains nothing from the optimizer.
+                let bytes = if format == Format::Png {
+                    crate::imaging::codec::png_quick(&img)
+                } else {
+                    export::encode_with(&img, &export::Settings { format, ..settings }, &Default::default())
+                };
                 bytes.map(|b| (kind, format, b))
             }
         });

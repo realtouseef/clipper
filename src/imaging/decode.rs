@@ -18,7 +18,7 @@ pub enum Source {
 }
 
 impl Source {
-    fn sniff(bytes: &[u8]) -> Source {
+    pub fn sniff(bytes: &[u8]) -> Source {
         if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && [b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif"].iter().any(|b| &bytes[8..12] == *b) {
             return Source::Heic;
         }

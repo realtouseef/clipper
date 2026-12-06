@@ -85,6 +85,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_SELECT=1` | Open the region selector. |
 | `CLIPPER_DEMO=1` (+ `CLIPPER_EXPORT=1`) | Record ~9 s of the screen, pause/mute/stop, optionally open Export. Records the real screen. |
 | `CLIPPER_SHOT=<full\|region\|window>` | Take a screenshot at launch. |
+| `CLIPPER_CARDS=a.png,b.png` | Show the after-capture cards (bottom left) for those pictures. |
 | `CLIPPER_EDIT=<image>`, `CLIPPER_EDIT_TOOL`, `CLIPPER_EDIT_SEL` | Open the image editor on a file, with a tool or selection. |
 | `CLIPPER_EDIT_EXPORT=1`, `CLIPPER_EXPORT_FORMAT=<png\|jpg\|heic\|tiff\|pdf\|webp>` | With `CLIPPER_EDIT`: open the Export popover, on a format (not saved). |
 | `CLIPPER_NO_HEIC=1` | Act as if this Mac can't write HEIC (the option shows disabled). |
