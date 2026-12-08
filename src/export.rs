@@ -171,7 +171,9 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
     // ms after its audio because of AAC priming).
     let (v0, has_audio) = recorder::av_layout(&rec.raw);
     let mut filter = filter;
-    if cut.is_some() {
+    // A recording without a mic has no cut audio input: reading `[audio_in:a]` then fails
+    // the whole graph ("Invalid file index").
+    if cut_audio.is_some() {
         let _ = write!(filter, ";[{audio_in}:a]atrim=end={dur}[a]");
     }
     let has_audio = if cut.is_some() { cut_audio.is_some() } else { has_audio };
@@ -396,6 +398,39 @@ mod tests {
             assert!((f - b).abs() < 1.0 / 30.0, "audio off by {:.3}s after the cut", b - f);
         }
         assert!(std::fs::read(&raw).unwrap() == before, "raw recording changed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording made without a mic, trimmed and with a blur box, still exports: the
+    /// graph must not ask for a cut-audio input that was never added.
+    #[test]
+    fn edited_export_without_mic() {
+        use crate::editing::{EditList, apply};
+        use crate::redact::{Area, Redaction};
+        let dir = std::env::temp_dir().join(format!("clipper-edit-nomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("raw.mp4");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=320x240:r=30:d=3"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&raw)
+            .status()
+            .unwrap()
+            .success());
+        let samples: Vec<crate::cursor::Sample> = (0..90).map(|i| crate::cursor::Sample { t: i as f64 / 30.0, x: 160.0, y: 120.0, down: i == 10 }).collect();
+        let rec = Recording { dir: dir.clone(), raw, width: 320, height: 240, duration: 3.0, samples, webcam: None, px_per_pt: 1.0 };
+        let path = CameraPath { crop_w: 320, crop_h: 240, frames: vec![(0, 0, 320, 240); 90] };
+        let edit = EditList { segments: vec![(0.0, 2.5)] };
+        let e = apply(&rec, &path, None, crate::captions::segment::Rules::for_ratio(crate::layout::Ratio::Landscape), &edit);
+        let placed = crate::redact::place(&[Redaction::new(0.0, 2.5, Area { x: 0.1, y: 0.1, w: 0.3, h: 0.3 })], Some(&edit), (320, 240), 1.0);
+        let (style, layout) = (Style::default(), Layout::default());
+        let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: Some(&e.cut), redactions: &placed };
+        let out = dir.join("out.mp4");
+        render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        let len = duration_of(&out);
+        assert!((len - 2.5).abs() < 0.07, "edited length {len}");
+        assert!(!crate::recorder::av_layout(&out).1, "no mic, so no audio stream");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
