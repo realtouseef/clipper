@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::AnimationExt;
-use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, px, rgb};
+use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, ObjectFit, SharedString, Stateful, Window, div, px, rgb};
 
 use crate::theme as tk;
 
@@ -663,14 +663,26 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
 /// clipped by a parent's rounded corners, so they round themselves to this.
 pub const SWATCH_FILL_R: f32 = R_CONTROL - 1.0;
 
-/// A picture stretched to exactly fill its box, corners rounded to `radius`. Use it where the
-/// box's shape differs from the picture's: `img` keeps the picture's aspect ratio even when
-/// given a size, so it grows past the box and its bottom corners get clipped square.
+/// A picture stretched to exactly fill its box, corners rounded to `radius`. Use it (or
+/// `image_cover`) where the box's shape differs from the picture's: `img` keeps the picture's
+/// aspect ratio even when given a size, so it grows past the box and its bottom corners get
+/// clipped square.
 pub fn image_fill(image: std::sync::Arc<gpui_kit::RenderImage>, radius: f32) -> impl IntoElement {
+    image_fit(image, radius, ObjectFit::Fill)
+}
+
+/// Like `image_fill`, but the picture keeps its shape: it covers the box, centered, and what
+/// doesn't fit is cropped.
+pub fn image_cover(image: std::sync::Arc<gpui_kit::RenderImage>, radius: f32) -> impl IntoElement {
+    image_fit(image, radius, ObjectFit::Cover)
+}
+
+fn image_fit(image: std::sync::Arc<gpui_kit::RenderImage>, radius: f32, fit: ObjectFit) -> impl IntoElement {
     gpui_kit::canvas(
         |_, _, _| {},
         move |b, _, window, _| {
-            let _ = window.paint_image(b, b, gpui_kit::Corners::all(px(radius)), image.clone(), 0, false);
+            let picture = fit.get_bounds(b, image.size(0));
+            let _ = window.paint_image(b, picture, gpui_kit::Corners::all(px(radius)), image.clone(), 0, false);
         },
     )
     .size_full()

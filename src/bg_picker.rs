@@ -93,6 +93,9 @@ enum Drag {
 
 const SOLIDS: [Rgb; 14] = tk::content::SOLIDS;
 
+/// Height of the focal point preview.
+const FOCAL_H: f32 = 150.0;
+
 /// Thumbnails, shared by every picker (keyed by preset/image id).
 fn thumbs() -> &'static Mutex<HashMap<String, Arc<RenderImage>>> {
     static T: OnceLock<Mutex<HashMap<String, Arc<RenderImage>>>> = OnceLock::new();
@@ -995,7 +998,7 @@ impl BgPicker {
                 .border_2()
                 .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
                 .cursor_pointer()
-                .children(t.map(|t| img(t).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover)))
+                .children(t.map(|t| ui::image_cover(t, 7.0)))
                 .when(fav, |d| d.child(div().absolute().top(px(1.)).right(px(3.)).text_size(px(tk::T11)).text_color(rgb(tk::content::FAVORITE)).child("★")))
                 .when_some(badge, |d, b| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(b)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1211,12 +1214,17 @@ impl BgPicker {
         out.push(ui::field("Fit", None, ui::segmented("fit", fits)).into_any_element());
         if ib.fit == Fit::Cover {
             // Focal point: click or drag on the image.
-            let key = match &ib.source {
-                ImageSource::Library(id) => format!("i:{id}"),
-                ImageSource::Builtin(i) => format!("w:{i}"),
-                ImageSource::File(p) => format!("f:{}", p.display()),
+            let t = match &ib.source {
+                ImageSource::Library(id) => thumbs().lock().unwrap().get(&format!("i:{id}")).cloned(),
+                // The grid's thumbnail is cropped; the focal point is a fraction of the whole image.
+                ImageSource::Builtin(i) => thumb(&format!("focal:{i}"), || {
+                    let (w, h) = crate::style::wallpaper_size(*i);
+                    let k = (600.0 / w as f32).min(FOCAL_H * 2.0 / h as f32).min(1.0);
+                    let px = |v: u32| ((v as f32 * k).round() as u32).max(1);
+                    Some(crate::style::render_wallpaper(*i, px(w), px(h)))
+                }),
+                ImageSource::File(p) => thumbs().lock().unwrap().get(&format!("f:{}", p.display())).cloned(),
             };
-            let t = thumbs().lock().unwrap().get(&key).cloned();
             let store = self.bounds.clone();
             let (fx, fy) = ib.focal;
             out.push(
@@ -1227,28 +1235,32 @@ impl BgPicker {
                         .id("focal")
                         .relative()
                         .w_full()
-                        .h(px(150.))
+                        .h(px(FOCAL_H))
                         .rounded(px(10.))
                         .overflow_hidden()
                         .bg(rgb(tk::card()))
                         .cursor_pointer()
-                        .children(t.map(|t| img(t).size_full().rounded(px(10.)).object_fit(ObjectFit::Fill)))
-                        .child(gpui_kit::canvas(move |b, _, _| {
-                            store.borrow_mut().insert("focal", b);
-                        }, |_, _, _, _| {}).absolute().size_full())
+                        // The whole picture at its own shape. Clicks (`focal_to`) and the marker
+                        // are measured on the picture, not on the box around it.
                         .child(
-                            div()
-                                .absolute()
-                                .left(gpui_kit::relative(fx))
-                                .top(gpui_kit::relative(fy))
-                                .ml(px(-9.))
-                                .mt(px(-9.))
-                                .size(px(18.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(rgb(tk::WHITE))
-                                .bg(tk::scrim(0.3))
-                                .shadow_md(),
+                            gpui_kit::canvas(
+                                move |b, _, _| {
+                                    let picture = t.as_ref().map_or(b, |t| ObjectFit::Contain.get_bounds(b, t.size(0)));
+                                    store.borrow_mut().insert("focal", picture);
+                                    (t, picture)
+                                },
+                                move |_, (t, b), window, _| {
+                                    if let Some(t) = t {
+                                        let _ = window.paint_image(b, b, gpui_kit::Corners::all(px(10.)), t, 0, false);
+                                    }
+                                    let at = gpui_kit::point(b.origin.x + b.size.width * fx, b.origin.y + b.size.height * fy);
+                                    let dot = Bounds::centered_at(at, gpui_kit::size(px(18.), px(18.)));
+                                    window.paint_drop_shadows(dot, gpui_kit::Corners::all(px(9.)), &ui::contact_shadow());
+                                    window.paint_quad(gpui_kit::quad(dot, px(9.), tk::scrim(0.3), px(2.), rgb(tk::WHITE), gpui_kit::BorderStyle::Solid));
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                             this.drag = Some(Drag::Focal);

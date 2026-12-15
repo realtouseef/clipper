@@ -503,8 +503,8 @@ impl Clipper {
                 )
                 .child(Progress::new("stt").value(pct).color(rgb(tk::selected())))
                 .child(
-                    button("stt-cancel", "Cancel", cx)
-                        .small()
+                    crate::ui::secondary_button("stt-cancel")
+                        .label("Cancel")
                         .w_full()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(j) = &this.stt {
@@ -516,8 +516,8 @@ impl Clipper {
         }
         let can = self.recording.is_some() && matches!(self.stage, Stage::Review);
         let label = if self.captions.is_some() { "Transcribe again" } else { "Transcribe" };
-        let transcribe = button("stt-run", label, cx)
-            .small()
+        let transcribe = crate::ui::secondary_button("stt-run")
+            .label(label)
             .w_full()
             .disabled(!can || self.download.is_some())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_transcription(cx)));

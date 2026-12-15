@@ -61,6 +61,11 @@ pub enum Gesture {
     Trim { end: bool, x: f32, pps: f64, orig: editing::EditList },
     /// Dragging the floating webcam on the preview: pointer offset from its center (output px).
     Cam { grab: (f32, f32) },
+    /// Resizing the floating webcam by its `grip` corner: the opposite corner, which stays
+    /// put, and the pointer's offset from the dragged one (output px).
+    CamSize { grip: crate::layout::Corner, fixed: (f32, f32), grab: (f32, f32) },
+    /// Dragging the edge between a split webcam and the screen: pointer offset from it.
+    Split { grab: f32 },
     /// Holding a settings slider.
     Knob(crate::knob::Knob),
 }
@@ -380,14 +385,21 @@ impl Clipper {
             Gesture::None => {}
             Gesture::Knob(k) => self.knob_to(k, ev.position),
             Gesture::Cam { grab: (ox, oy) } => {
-                // Pointer → canvas fraction, keeping where on the webcam it was grabbed.
-                let b = self.preview_bounds.get();
-                let (cw, ch) = self.layout.canvas();
-                let k = f32::from(b.size.width) / cw as f32;
-                if k > 0.0 {
-                    let x = (f32::from(ev.position.x) - f32::from(b.origin.x)) / k - ox;
-                    let y = (f32::from(ev.position.y) - f32::from(b.origin.y)) / k - oy;
-                    self.layout.cam_pos = Some((x / cw as f32, y / ch as f32));
+                // Keeps where on the webcam it was grabbed.
+                if let Some((x, y)) = self.canvas_point(ev.position) {
+                    let (cw, ch) = self.layout.canvas();
+                    self.layout.cam_pos = Some(((x - ox) / cw as f32, (y - oy) / ch as f32));
+                }
+            }
+            Gesture::CamSize { grip, fixed, grab } => {
+                if let Some((x, y)) = self.canvas_point(ev.position) {
+                    self.layout.resize_cam(grip, fixed, (x - grab.0, y - grab.1));
+                }
+            }
+            Gesture::Split { grab } => {
+                if let Some(at) = self.split_point(ev.position) {
+                    self.layout.set_split_edge(at - grab);
+                    self.recompute();
                 }
             }
             Gesture::Seek => self.seek_output(self.out_at(ev.position.x, window)),

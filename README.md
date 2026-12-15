@@ -42,7 +42,7 @@ macOS 15+ · Apple Silicon · Free and open source
 - **Format:** 9:16 for TikTok, YouTube Shorts and Instagram/Facebook Reels, or 16:9 for YouTube, LinkedIn and X, at 1080p or 720p.
 - **Camera that follows your cursor:** it stays still while you work and moves only when the cursor reaches the edge, so viewers never lose it.
 - **Zooms:** added automatically around your clicks, or by hand on the timeline. Each one follows the cursor or holds a fixed point, at 1.25× to 3×.
-- **Webcam layouts:** a circle or rounded square in any corner, or a split screen.
+- **Webcam layouts:** a circle or a card (square, portrait or wide) in any corner, or a split screen. The webcam always fills its frame; drag it on the preview to move it, or a corner (or the split's edge) to resize it.
 - **Trim and cut:**
   - drag the clip's ends, split at the playhead, delete a part
   - unlimited undo

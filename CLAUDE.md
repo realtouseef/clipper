@@ -32,6 +32,10 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
 - Recordings live in `~/Library/Application Support/Clipper/recordings` (`recorder::working_root`)
   until exported; the save folder only gets exports. Older `~/Movies/Clipper/.sessions` are moved
   there at launch.
+- `src/layout.rs`: output layout, the rects every layer asks for (`Layout::frame`). The webcam
+  always fills its frame (`CamFrame::crop`, used by the preview and the export), never
+  letterboxed; `cam_focus` picks the part that shows. Its handles on the preview are in
+  `src/layout_panel.rs`.
 - `src/home.rs`: the Library (start screen): scans recordings, exports and screenshots,
   background thumbnails cached in `~/Library/Caches/Clipper/thumbs`, virtualized masonry.
 - `src/editing/`: trim/split/cut logic (pure, unit tested); everything downstream reads

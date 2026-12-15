@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Requested capture size; cameras that can't do it fall back to their default mode.
-const CAPTURE: (u32, u32) = (1280, 720);
+pub const CAPTURE: (u32, u32) = (1280, 720);
 /// Live preview frame size (16:9) and rate.
-pub const LIVE_SIZE: (u32, u32) = (320, 180);
+pub const LIVE_SIZE: (u32, u32) = (640, 360);
 const LIVE_FPS: u32 = 15;
 /// A capture that hasn't delivered a frame by then counts as failed (no camera permission,
 /// device busy, or wedged).
@@ -278,38 +278,18 @@ pub fn align(dir: &Path, parts: &[Part], caps: &[Segment]) -> Result<Option<Trac
     Ok(Some(Track { path, width: w, height: h, spans: merged }))
 }
 
-/// A webcam frame for the preview, plus a tiny copy that, drawn large, is the blurred fill
-/// behind a zoomed-out split webcam.
-#[derive(Clone)]
-pub struct CamImage {
-    pub frame: Arc<RenderImage>,
-    pub blur: Arc<RenderImage>,
+/// A BGRA webcam frame as an image for the preview.
+pub fn frame_image(img: RgbaImage) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]))
 }
 
-impl CamImage {
-    /// From a BGRA frame.
-    pub fn from_bgra(img: RgbaImage) -> Self {
-        let (w, h) = img.dimensions();
-        let k = 24.0 / w.max(h).max(1) as f32;
-        let tiny = image::imageops::resize(
-            &img,
-            ((w as f32 * k).round() as u32).max(2),
-            ((h as f32 * k).round() as u32).max(2),
-            image::imageops::FilterType::Triangle,
-        );
-        let wrap = |i: RgbaImage| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(i)]));
-        Self { frame: wrap(img), blur: wrap(tiny) }
-    }
-
-    pub fn images(self) -> [Arc<RenderImage>; 2] {
-        [self.frame, self.blur]
-    }
-}
+/// Width of the editor preview's webcam frames (the same as its screen frames): the webcam
+/// fills its frame, so a tall one shows a third of this width or less.
+const PREVIEW_WIDTH: u32 = crate::export::PREVIEW_WIDTH;
 
 /// Webcam frames for the editor preview, one per preview frame (`fps`), mirrored if asked.
-/// Small (16:9, 320 px wide) since the preview draws the webcam at a fraction of the canvas.
-pub fn decode_preview(track: &Track, fps: f64, count: usize, mirror: bool) -> Result<Vec<CamImage>> {
-    let (w, h) = (320u32, (320 * track.height / track.width.max(1)) / 2 * 2);
+pub fn decode_preview(track: &Track, fps: f64, count: usize, mirror: bool) -> Result<Vec<Arc<RenderImage>>> {
+    let (w, h) = (PREVIEW_WIDTH, (PREVIEW_WIDTH * track.height / track.width.max(1)) / 2 * 2);
     let mut vf = format!("fps={fps:.4},scale={w}:{h}");
     if mirror {
         vf.push_str(",hflip");
@@ -324,10 +304,10 @@ pub fn decode_preview(track: &Track, fps: f64, count: usize, mirror: bool) -> Re
         return Err(anyhow!("Could not decode webcam: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let frame = (w * h * 4) as usize;
-    let mut frames: Vec<CamImage> = out
+    let mut frames: Vec<Arc<RenderImage>> = out
         .stdout
         .chunks_exact(frame)
-        .map(|c| CamImage::from_bgra(RgbaImage::from_raw(w, h, c.to_vec()).unwrap()))
+        .map(|c| frame_image(RgbaImage::from_raw(w, h, c.to_vec()).unwrap()))
         .collect();
     if frames.is_empty() {
         return Err(anyhow!("Webcam track has no frames"));
@@ -342,7 +322,7 @@ pub fn decode_preview(track: &Track, fps: f64, count: usize, mirror: bool) -> Re
 
 // ---------- live preview ----------
 
-/// A running low-res feed of the camera; the newest frame is in `latest`.
+/// A running reduced-size feed of the camera; the newest frame is in `latest`.
 pub struct Live {
     child: Child,
     latest: Arc<Mutex<Option<RgbaImage>>>,

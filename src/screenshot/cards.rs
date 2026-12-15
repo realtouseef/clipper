@@ -17,8 +17,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, ClickEvent, Entity, FontWeight, Global, ObjectFit, RenderImage, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, div, img, point, px, rgb, size,
+    AnyWindowHandle, App, ClickEvent, Entity, FontWeight, Global, RenderImage, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, div, point, px, rgb, size,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -324,15 +324,15 @@ impl Cards {
         let copied = self.copied.as_ref().is_some_and(|(p, _)| *p == path);
         let copying = self.copying.as_ref() == Some(&path);
         // The picture fills the card; clicking it opens the editor too.
-        let radius = px(tk::R_PANEL - 1.0);
+        let radius = tk::R_PANEL - 1.0;
         let picture = div()
             .id(("card-image", i))
             .absolute()
             .inset_0()
             .cursor_pointer()
             .child(match c.thumb.clone() {
-                Some(t) => img(t).size_full().rounded(radius).object_fit(ObjectFit::Cover).into_any_element(),
-                None => ui::skeleton().size_full().rounded(radius).into_any_element(),
+                Some(t) => ui::image_cover(t, radius).into_any_element(),
+                None => ui::skeleton().size_full().rounded(px(radius)).into_any_element(),
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p_open.clone(), cx)));
         let edit = ui::image_button(

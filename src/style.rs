@@ -299,7 +299,7 @@ pub fn render_backdrop(style: &Style, frame: &Frame, scale: f32) -> Backdrop {
     Backdrop { bg, corners, overlay }
 }
 
-/// The floating webcam's frame: drop shadow, border ring and a dark inner fill, drawn under
+/// The floating webcam's frame: drop shadow, border ring and a `fill` inside it, drawn under
 /// the webcam video. `offset` is where the image's top-left sits relative to the webcam
 /// rect's top-left, in scaled pixels (negative: the shadow reaches outside the rect).
 pub struct CamSprite {
@@ -307,20 +307,20 @@ pub struct CamSprite {
     pub offset: (i32, i32),
 }
 
-pub fn render_cam_frame(cam: &CamFrame, border_color: Color, shadow: bool, scale: f32) -> CamSprite {
-    let d = cam.rect.w as f32 * scale;
-    let blur = if shadow { (d * 0.10).max(1.0) } else { 0.0 };
+pub fn render_cam_frame(cam: &CamFrame, border_color: Color, fill: Color, shadow: bool, scale: f32) -> CamSprite {
+    let (w, h) = (cam.rect.w as f32 * scale, cam.rect.h as f32 * scale);
+    let blur = if shadow { (w.min(h) * 0.10).max(1.0) } else { 0.0 };
     let m = (blur * 2.0).ceil() as u32;
-    let size = d.ceil() as u32 + 2 * m;
-    let outer = RoundRect::new(m as f32, m as f32, d, d, cam.radius as f32 * scale);
-    let b = cam.border.min(cam.rect.w / 4) as f32 * scale;
-    let inner = RoundRect::new(m as f32 + b, m as f32 + b, d - 2.0 * b, d - 2.0 * b, cam.inner_radius() as f32 * scale);
+    let (iw, ih) = (w.ceil() as u32 + 2 * m, h.ceil() as u32 + 2 * m);
+    let outer = RoundRect::new(m as f32, m as f32, w, h, cam.radius as f32 * scale);
+    let b = cam.border_px() as f32 * scale;
+    let inner = RoundRect::new(m as f32 + b, m as f32 + b, w - 2.0 * b, h - 2.0 * b, cam.inner_radius() as f32 * scale);
     let shadow_mask: Option<ImageBuffer<Luma<f32>, Vec<f32>>> = shadow.then(|| {
         let shifted = RoundRect { y0: outer.y0 + blur * 0.3, ..outer };
-        let mask = ImageBuffer::from_fn(size, size, |x, y| Luma([shifted.coverage(x as f32 + 0.5, y as f32 + 0.5)]));
+        let mask = ImageBuffer::from_fn(iw, ih, |x, y| Luma([shifted.coverage(x as f32 + 0.5, y as f32 + 0.5)]));
         imageops::fast_blur(&mask, blur / 2.0)
     });
-    let image = RgbaImage::from_fn(size, size, |x, y| {
+    let image = RgbaImage::from_fn(iw, ih, |x, y| {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let mut p = [0.0f32; 4];
         if let Some(mask) = &shadow_mask {
@@ -328,7 +328,7 @@ pub fn render_cam_frame(cam: &CamFrame, border_color: Color, shadow: bool, scale
         }
         let (co, ci) = (outer.coverage(px, py), inner.coverage(px, py));
         over(&mut p, border_color.map(|c| c as f32 / 255.0), co);
-        over(&mut p, CAM_EMPTY.map(|c| c as f32 / 255.0), ci);
+        over(&mut p, fill.map(|c| c as f32 / 255.0), ci);
         Rgba([
             (p[0] * 255.0).round() as u8,
             (p[1] * 255.0).round() as u8,
@@ -547,12 +547,24 @@ mod tests {
         assert_eq!(mask.dimensions(), (float.inner().w, float.inner().h));
         assert_eq!(mask.get_pixel(0, 0)[0], 0);
         assert_eq!(mask.get_pixel(mask.width() / 2, mask.height() / 2)[0], 255);
-        let sprite = render_cam_frame(&float, [255, 255, 255], true, 1.0);
+        let sprite = render_cam_frame(&float, [255, 255, 255], CAM_EMPTY, true, 1.0);
         let (ox, oy) = (-sprite.offset.0 as u32, -sprite.offset.1 as u32);
         // Border ring at the top of the circle, dark fill inside.
         let top = sprite.image.get_pixel(ox + float.rect.w / 2, oy + 1);
         assert!(top[0] > 200 && top[3] > 200, "{top:?}");
         assert_eq!(sprite.image.get_pixel(ox + float.rect.w / 2, oy + float.rect.h / 2).0[..3], CAM_EMPTY);
+
+        // A tall card: the border follows its own width and height.
+        let l = Layout { placement: Placement::Float(Shape::Card, Corner::TopLeft), cam_size: 0.6, cam_aspect: 1.5, ..Layout::default() };
+        let card = l.frame(&style, true).cam.unwrap();
+        let sprite = render_cam_frame(&card, [255, 255, 255], CAM_EMPTY, true, 1.0);
+        let (ox, oy) = (-sprite.offset.0 as u32, -sprite.offset.1 as u32);
+        assert!(card.rect.h > card.rect.w);
+        for (x, y) in [(card.rect.w / 2, 1), (card.rect.w / 2, card.rect.h - 2), (1, card.rect.h / 2), (card.rect.w - 2, card.rect.h / 2)] {
+            let p = sprite.image.get_pixel(ox + x, oy + y);
+            assert!(p[0] > 200 && p[3] > 200, "({x},{y}): {p:?}");
+        }
+        assert_eq!(render_cam_mask(&card).dimensions(), (card.inner().w, card.inner().h));
     }
 
     #[test]

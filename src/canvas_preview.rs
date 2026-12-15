@@ -101,7 +101,10 @@ impl ArtPixels {
         let Rect { x: ix, y: iy, w: iw, h: ih } = frame.screen;
         let cam = frame.cam.map(|cf| {
             let sprite = cf.floating.then(|| {
-                let sp = style::render_cam_frame(&cf, cam_border_color, cam_shadow, physical);
+                // On screen the video and this sprite round to pixels separately: filled like its
+                // border, a pixel left between them doesn't show as a dark line.
+                let fill = if cf.border > 0 { cam_border_color } else { style::CAM_EMPTY };
+                let sp = style::render_cam_frame(&cf, cam_border_color, fill, cam_shadow, physical);
                 let (w, h) = sp.image.dimensions();
                 let rect = (
                     cf.rect.x as f32 * scale + sp.offset.0 as f32 / scale_factor,
@@ -256,7 +259,7 @@ pub enum CamShow {
     Hidden,
     /// The webcam's frame without video (live feed not up yet).
     Placeholder,
-    Frame(crate::webcam::CamImage),
+    Frame(Arc<RenderImage>),
 }
 
 /// A box hiding part of the screen (see `redact`): where it sits on the recorded screen
@@ -297,48 +300,31 @@ pub fn canvas_preview(
         CamShow::Frame(img) => (true, Some(img)),
     };
     let s = art.scale;
-    // A split webcam, framed by `CamFrame::fit` (zoomed out over a blurred fill when its
-    // share is small). Drawn under the corner overlay, which rounds it like the export.
-    let split_video = |cam: &CamArt, image: &crate::webcam::CamImage| {
+    // The webcam video filling its frame, cropped like the export (`CamFrame::crop`). A floating
+    // one is rounded here; a split one is drawn under the corner overlay, which rounds it.
+    let cam_video = |cam: &CamArt, image: &Arc<RenderImage>| {
         let r = cam.frame.inner();
-        let src = image.frame.size(0);
-        let (sw, sh) = (i32::from(src.width).max(1) as u32, i32::from(src.height).max(1) as u32);
-        let fit = cam.frame.fit((sw, sh));
-        let (cw, _, cx, cy) = fit.crop;
-        let d = fit.dst;
-        let k = d.w as f32 / cw.max(1) as f32 * s;
-        let video = div()
-            .absolute()
-            .left(px(d.x as f32 * s))
-            .top(px(d.y as f32 * s))
-            .w(px(d.w as f32 * s))
-            .h(px(d.h as f32 * s))
-            .overflow_hidden()
-            .child(layer(image.frame.clone(), -(cx as f32) * k, -(cy as f32) * k, sw as f32 * k, sh as f32 * k));
-        div()
-            .absolute()
-            .inset_0()
-            .when(fit.fills, |el| {
-                el.child(
-                    img(image.blur.clone())
-                        .absolute()
-                        .left(px(r.x as f32 * s))
-                        .top(px(r.y as f32 * s))
-                        .w(px(r.w as f32 * s))
-                        .h(px(r.h as f32 * s))
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(r.x as f32 * s))
-                        .top(px(r.y as f32 * s))
-                        .w(px(r.w as f32 * s))
-                        .h(px(r.h as f32 * s))
-                        .bg(crate::theme::scrim(1.0 - crate::composite::DIM)),
-                )
-            })
-            .child(video)
+        let size = image.size(0);
+        let (sw, sh) = (i32::from(size.width).max(2) as u32, i32::from(size.height).max(2) as u32);
+        let (cw, ch, cx, cy) = cam.frame.crop((sw, sh));
+        let radius = if cam.frame.floating { cam.frame.inner_radius() as f32 * s } else { 0.0 };
+        let image = image.clone();
+        gpui::canvas(
+            |_, _, _| {},
+            move |b, _, window, _| {
+                let (kx, ky) = (f32::from(b.size.width) / cw as f32, f32::from(b.size.height) / ch as f32);
+                let picture = gpui::Bounds {
+                    origin: gpui::point(b.origin.x - px(cx as f32 * kx), b.origin.y - px(cy as f32 * ky)),
+                    size: gpui::size(px(sw as f32 * kx), px(sh as f32 * ky)),
+                };
+                let _ = window.paint_image(b, picture, gpui::Corners::all(px(radius)), image.clone(), 0, false);
+            },
+        )
+        .absolute()
+        .left(px(r.x as f32 * s))
+        .top(px(r.y as f32 * s))
+        .w(px(r.w as f32 * s))
+        .h(px(r.h as f32 * s))
     };
     let (x, y, cw, ch) = crop;
     let (ix, iy, iw, ih) = art.inner;
@@ -351,19 +337,6 @@ pub fn canvas_preview(
         .and_then(|c| style::cursor_position(c, crop, art.screen))
         .map(|(cx, cy)| (cx as f32 * art.scale - hot, cy as f32 * art.scale - hot));
 
-    // The webcam video, cover-fit and rounded to its inner rect.
-    let cam_video = |cam: &CamArt, image: &crate::webcam::CamImage| {
-        let image = image.frame.clone();
-        let r = cam.frame.inner();
-        img(image)
-            .absolute()
-            .left(px(r.x as f32 * s))
-            .top(px(r.y as f32 * s))
-            .w(px(r.w as f32 * s))
-            .h(px(r.h as f32 * s))
-            .object_fit(ObjectFit::Cover)
-            .rounded(px(cam.frame.inner_radius() as f32 * s))
-    };
     let split = art.cam.as_ref().filter(|c| !c.frame.floating);
     let floating = art.cam.as_ref().filter(|c| c.frame.floating);
 
@@ -403,7 +376,7 @@ pub fn canvas_preview(
                     }
                 })),
         )
-        .when_some(split.zip(webcam.as_ref()), |d, (cam, image)| d.child(split_video(cam, image)))
+        .when_some(split.zip(webcam.as_ref()), |d, (cam, image)| d.child(cam_video(cam, image)))
         .when(anim.is_none(), |d| d.child(stage_layer(art.corners.clone(), art.size)))
         .when_some(anim.as_ref(), |d, (_, patches)| d.children(patches.iter().map(|(img, (x, y, w, h))| layer(img.clone(), *x, *y, *w, *h))))
         .when_some(cursor_at, |d, (cx, cy)| {
@@ -435,7 +408,15 @@ pub fn canvas_preview(
         .when_some(caption, |d, (img, (x, y, w, h))| d.child(layer(img, x, y, w, h)))
         .when_some(floating.filter(|_| show_cam), |d, cam| {
             d.when_some(cam.sprite.clone(), |d, (sprite, (x, y, w, h))| d.child(layer(sprite, x, y, w, h)))
-                .when_some(webcam.as_ref(), |d, image| d.child(cam_video(cam, image)))
+                .map(|d| match webcam.as_ref() {
+                    Some(image) => d.child(cam_video(cam, image)),
+                    None => {
+                        let (r, [cr, cg, cb]) = (cam.frame.inner(), style::CAM_EMPTY);
+                        let dark = gpui::rgb(u32::from_be_bytes([0, cr, cg, cb]));
+                        let spot = div().absolute().left(px(r.x as f32 * s)).top(px(r.y as f32 * s)).w(px(r.w as f32 * s)).h(px(r.h as f32 * s));
+                        d.child(spot.rounded(px(cam.frame.inner_radius() as f32 * s)).bg(dark))
+                    }
+                })
         })
 }
 

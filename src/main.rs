@@ -197,10 +197,10 @@ struct Clipper {
     /// The live webcam bubble while recording.
     bubble: Option<AnyWindowHandle>,
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
-    live_frame: Option<webcam::CamImage>,
+    live_frame: Option<Arc<gpui_kit::RenderImage>>,
     live_mirror: Arc<std::sync::atomic::AtomicBool>,
     /// Webcam frames matching the preview's screen frames.
-    cam_frames: Option<Vec<webcam::CamImage>>,
+    cam_frames: Option<Vec<Arc<gpui_kit::RenderImage>>>,
     /// GPU images to free on the next render.
     stale_images: Vec<Arc<gpui_kit::RenderImage>>,
     /// Auto captions: settings, style, the transcript, and the model download / transcription
@@ -857,7 +857,7 @@ impl Clipper {
                 match frames {
                     Ok(frames) => {
                         if let Some(old) = this.cam_frames.replace(frames) {
-                            this.stale_images.extend(old.into_iter().flat_map(webcam::CamImage::images));
+                            this.stale_images.extend(old);
                         }
                     }
                     Err(e) => eprintln!("Clipper: {e}"),
@@ -1210,7 +1210,7 @@ impl Clipper {
         self.recorder = None;
         self.audio = None;
         if let Some(old) = self.cam_frames.take() {
-            self.stale_images.extend(old.into_iter().flat_map(webcam::CamImage::images));
+            self.stale_images.extend(old);
         }
         self.cam_notice = None;
         self.saved = None;
@@ -1457,12 +1457,12 @@ impl Clipper {
         }
         // Newest live camera frame; the replaced one is freed below.
         if let Some(img) = self.live.take() {
-            if let Some(old) = self.live_frame.replace(webcam::CamImage::from_bgra(img)) {
-                self.stale_images.extend(old.images());
+            if let Some(old) = self.live_frame.replace(webcam::frame_image(img)) {
+                self.stale_images.push(old);
             }
         }
         if !self.webcam.enabled || !matches!(self.stage, Stage::Idle) {
-            self.stale_images.extend(self.live_frame.take().into_iter().flat_map(webcam::CamImage::images));
+            self.stale_images.extend(self.live_frame.take());
         }
         if let Some(cache) = &self.frame_cache {
             self.stale_images.extend(cache.take_evicted());
@@ -1581,36 +1581,8 @@ impl Clipper {
             _ => Some(("Preview appears after recording", false)),
         };
         let idle_empty = matches!(self.stage, Stage::Idle) && !playing;
-        // The floating webcam can be dragged anywhere on the canvas (before and after recording).
         let k = cw / output.0 as f32;
-        let movable = matches!(self.stage, Stage::Idle | Stage::Review) && self.has_webcam();
-        let cam_handle = frame.cam.filter(|c| c.floating && movable).map(|c| {
-            let dragging = matches!(self.gesture, timeline::Gesture::Cam { .. });
-            let (x, y, d) = (c.rect.x as f32 * k, c.rect.y as f32 * k, c.rect.w as f32 * k);
-            div()
-                .id("cam-handle")
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .size(px(d))
-                .rounded(px(c.radius as f32 * k))
-                .border_2()
-                .border_color(if dragging { tk::alpha(tk::WHITE, 0.7) } else { gpui_kit::transparent_black() })
-                .hover(|s| s.border_color(tk::alpha(tk::WHITE, 0.45)))
-                .cursor(if dragging { gpui_kit::CursorStyle::ClosedHand } else { gpui_kit::CursorStyle::OpenHand })
-                .tooltip(tip("Drag to place the webcam anywhere"))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        let b = this.preview_bounds.get();
-                        let px_out = |v: Pixels, o: Pixels| (f32::from(v) - f32::from(o)) / k;
-                        let (cx0, cy0) = ((c.rect.x + c.rect.w / 2) as f32, (c.rect.y + c.rect.h / 2) as f32);
-                        this.gesture = timeline::Gesture::Cam { grab: (px_out(ev.position.x, b.origin.x) - cx0, px_out(ev.position.y, b.origin.y) - cy0) };
-                        cx.notify();
-                    }),
-                )
-        });
+        let cam_handles = self.cam_handles(frame.cam, k, cx);
         let blur_handles = self.blur_handles(k, cx);
         let store = self.preview_bounds.clone();
         div()
@@ -1624,7 +1596,7 @@ impl Clipper {
             // (below `content`), and every pointer mapping would be one preview height off.
             .child(gpui_kit::canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .children(blur_handles)
-            .children(cam_handle)
+            .children(cam_handles)
             .when_some(status, |d, (text, spin)| {
             d.child(
                 div()
@@ -2480,7 +2452,16 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
                         window.draw(cx).clear(cx);
                     });
                 });
-                cx.background_executor().timer(Duration::from_millis(100)).await;
+                // Let the preview's layers catch up (they re-render in the background).
+                for _ in 0..40 {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    let _ = cx.update(|cx| {
+                        let _ = main.update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                    });
+                }
             }
         }
         let _ = cx.update(|cx| {
@@ -2650,7 +2631,7 @@ fn main() {
                 let side = if c.layout.ratio == layout::Ratio::Portrait { layout::Side::Top } else { layout::Side::Left };
                 let placement = match std::env::var("CLIPPER_PLACEMENT").as_deref() {
                     Ok("circle") => Some(layout::Placement::FALLBACK),
-                    Ok("square") => Some(layout::Placement::Float(layout::Shape::Square, layout::Corner::TopRight)),
+                    Ok("square") => Some(layout::Placement::Float(layout::Shape::Card, layout::Corner::TopRight)),
                     Ok("split") => Some(layout::Placement::Split(side)),
                     _ => None,
                 };
@@ -2787,7 +2768,7 @@ fn main() {
                                 (false, false) => image::Rgba([0, 0, 255, 255]), // BGRA: red
                             }
                         });
-                        c.live_frame = Some(webcam::CamImage::from_bgra(card));
+                        c.live_frame = Some(webcam::frame_image(card));
                     }
                 }
             });

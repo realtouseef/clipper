@@ -174,19 +174,6 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
     Ok(Some((path, size, (init[0].clone(), init[1].clone()))))
 }
 
-/// Brightness of the blurred fill behind a zoomed-out split webcam (the preview matches it).
-pub const DIM: f32 = 0.7;
-
-/// Cover-fit crop of a `src` frame to the aspect of `dst`: (w, h, x, y), even sizes.
-pub fn cover_crop(src: (u32, u32), dst: (u32, u32)) -> (u32, u32, u32, u32) {
-    let (sw, sh) = (src.0 as f64, src.1 as f64);
-    let a = dst.0 as f64 / dst.1.max(1) as f64;
-    let (w, h) = if sw / sh > a { (sh * a, sh) } else { (sw, sw / a) };
-    let even = |v: f64, max: u32| (((v / 2.0).floor() as u32) * 2).clamp(2, max);
-    let (w, h) = (even(w, src.0), even(h, src.1));
-    (w, h, (src.0 - w) / 2, (src.1 - h) / 2)
-}
-
 /// Renders an animated background for every output frame (timeline time `i / fps`) at low
 /// resolution into a lossless-ish video; the compositor upscales it.
 fn write_background_video(a: &crate::backgrounds::Animated, canvas: (u32, u32), fps: u32, duration: f64, out: &std::path::Path) -> Result<()> {
@@ -351,7 +338,7 @@ pub fn build(
     filter = filter.replace("@BG@", &bg_chain);
 
     // Webcam: matched to output frames by timestamp (the fps filter duplicates or drops
-    // frames), cover-fit to its rect, shown only while it has real frames.
+    // frames), filling its rect, shown only while it has real frames.
     let cam_layer = webcam.zip(frame.cam);
     let mut top = "a".to_string();
     let mut cam_in = None;
@@ -360,44 +347,14 @@ pub fn build(
         let flip = if mirror { ",hflip" } else { "" };
         let enable = track.enable_expr(rec.duration).map(|e| format!(":enable='{e}'")).unwrap_or_default();
         let idx = 1 + stills.len() + if cf.floating { 2 } else { 0 };
-        let src = (track.width, track.height);
         let cam_src = crate::editing::filter::trimmed(&format!("{idx}:v"), edit, "w");
         let _ = write!(filter, ";{cam_src}fps={fps}{flip}");
+        let (cw, ch, cx, cy) = cf.crop((track.width, track.height));
+        let _ = write!(filter, ",crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=lanczos,setsar=1", r.w, r.h);
         if cf.floating {
-            let (cw, ch, cx, cy) = cover_crop(src, (r.w, r.h));
-            let _ = write!(
-                filter,
-                ",crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=lanczos,setsar=1,format=yuva444p[wc]",
-                r.w, r.h
-            );
+            filter.push_str(",format=yuva444p[wc]");
         } else {
-            let fit = cf.fit(src);
-            let (cw, ch, cx, cy) = fit.crop;
-            let d = fit.dst;
-            if fit.fills {
-                // Zoomed out: the framed webcam over a blurred, dimmed cover-fill of itself.
-                // The blur is a downscale to a few pixels and back (what the preview does).
-                let (bw, bh, bx, by) = cover_crop(src, (r.w, r.h));
-                let tiny = (24.0 * r.w as f64 / r.w.max(r.h) as f64, 24.0 * r.h as f64 / r.w.max(r.h) as f64);
-                let (tw, th) = ((tiny.0.round() as u32).max(2), (tiny.1.round() as u32).max(2));
-                let _ = write!(
-                    filter,
-                    ",split=2[wsrc][wbg];\
-                     [wbg]crop={bw}:{bh}:{bx}:{by},scale={tw}:{th}:flags=area,\
-                     scale={}:{}:flags=bilinear,colorchannelmixer=rr={DIM}:gg={DIM}:bb={DIM},setsar=1[wblur];\
-                     [wsrc]crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=lanczos,setsar=1[wfit];\
-                     [wblur][wfit]overlay=x={}:y={}[wc];\
-                     [a][wc]overlay=x={}:y={}{enable}[aw]",
-                    r.w, r.h, d.w, d.h, d.x - r.x, d.y - r.y, r.x, r.y
-                );
-            } else {
-                let _ = write!(
-                    filter,
-                    ",crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=lanczos,setsar=1[wc];\
-                     [a][wc]overlay=x={}:y={}{enable}[aw]",
-                    d.w, d.h, d.x, d.y
-                );
-            }
+            let _ = write!(filter, "[wc];[a][wc]overlay=x={}:y={}{enable}[aw]", r.x, r.y);
             top = "aw".into();
         }
         cam_in = Some((track.path.clone(), cf, enable, idx));
@@ -421,7 +378,7 @@ pub fn build(
     }
     if let Some((video, cf, enable, idx)) = cam_in {
         if cf.floating {
-            let sprite = style::render_cam_frame(&cf, layout.cam_border_color, layout.cam_shadow, 1.0);
+            let sprite = style::render_cam_frame(&cf, layout.cam_border_color, style::CAM_EMPTY, layout.cam_shadow, 1.0);
             stills.push(save("canvas-cam-frame.png", sprite.image.into())?);
             stills.push(save("canvas-cam-mask.png", style::render_cam_mask(&cf).into())?);
             let (sprite_in, mask_in) = (idx - 2, idx - 1);
@@ -771,13 +728,13 @@ mod tests {
         }
     }
 
-    /// A split webcam shrunk to 25%: the camera is zoomed out (the drawn video is smaller
-    /// than the region and keeps its aspect) and a dimmed blur of it fills the rest.
+    /// A webcam in a frame of another shape (a narrow split, a big tall card) fills it to the
+    /// edges at full brightness, showing the part `cam_focus` picks.
     #[test]
-    fn small_split_webcam_zooms_out_in_export() {
-        use crate::layout::{MIN_SPLIT, Placement, Ratio, Res, Side};
+    fn webcam_fills_a_narrow_frame_in_export() {
+        use crate::layout::{Corner, MIN_SPLIT, Placement, Ratio, Res, Shape, Side};
         use crate::webcam::Track;
-        let dir = std::env::temp_dir().join(format!("clipper-zoomout-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clipper-fill-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ff = |args: &[&str], out: &std::path::Path| {
@@ -797,8 +754,20 @@ mod tests {
         let samples: Vec<Sample> = (0..30).map(|i| Sample { t: i as f64 / 30.0, x: 5.0, y: 5.0, down: false }).collect();
         let style = Style { bg: crate::backgrounds::Background::Solid { color: [20, 200, 60], grain: 0.0 }, shadow_opacity: 0.0, ..Style::default() };
         let near = |p: [u8; 3], c: [u8; 3]| p.iter().zip(c).all(|(a, b)| (*a as i32 - b as i32).abs() < 40);
-        for (ratio, side) in [(Ratio::Portrait, Side::Bottom), (Ratio::Landscape, Side::Left)] {
-            let layout = Layout { ratio, res: Res::P720, placement: Placement::Split(side), split: MIN_SPLIT, ..Layout::default() };
+        let (blue, red) = ([0, 0, 255], [255, 0, 0]);
+        let card = Placement::Float(Shape::Card, Corner::BottomRight);
+        // Mirrored: blue on the left, red on the right.
+        for (n, (ratio, placement, cam_focus, left, right)) in [
+            (Ratio::Portrait, Placement::Split(Side::Bottom), 0.5, blue, red),
+            (Ratio::Landscape, Placement::Split(Side::Left), 0.5, blue, red),
+            (Ratio::Landscape, card, 0.5, blue, red),
+            (Ratio::Landscape, card, 0.0, blue, blue),
+            (Ratio::Landscape, card, 1.0, red, red),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let layout = Layout { ratio, res: Res::P720, placement, split: MIN_SPLIT, cam_size: 0.8, cam_aspect: 5.0 / 3.0, cam_focus, ..Layout::default() };
             let rec = Recording {
                 dir: dir.clone(),
                 raw: raw.clone(),
@@ -811,25 +780,22 @@ mod tests {
             };
             let frame = layout.frame(&style, true);
             let cf = frame.cam.unwrap();
-            let fit = cf.fit((640, 360));
-            assert!(fit.fills, "{ratio:?}");
             let path = crate::camera::compute_with(&rec.samples, 1600, 1000, 1.0, frame.screen.aspect(), crate::camera::FollowConfig::default());
             let out = crate::export::export(&rec, &path, &style, &layout, true, 30, &dir, Arc::new(AtomicU32::new(0)), None, false).unwrap();
-            let png = dir.join(format!("zoomout-{ratio:?}.png"));
+            let png = dir.join(format!("fill-{n}.png"));
             ff(&["-ss", "0.5", "-i", out.to_str().unwrap(), "-frames:v", "1"], &png);
             let f = image::open(&png).unwrap().to_rgb8();
             let px = |x: u32, y: u32| f.get_pixel(x, y).0;
-            let (r, d) = (cf.inner(), fit.dst);
-            // Mirrored webcam inside its drawn rect.
-            let cy = d.y + d.h / 2;
-            assert!(near(px(d.x + d.w / 4, cy), [0, 0, 255]), "{ratio:?} left {:?}", px(d.x + d.w / 4, cy));
-            assert!(near(px(d.x + d.w * 3 / 4, cy), [255, 0, 0]), "{ratio:?} right {:?}", px(d.x + d.w * 3 / 4, cy));
-            // Outside it but inside the region: the dimmed blur (never full brightness).
-            let (bx, by) = if d.w < r.w { (r.x + (d.x - r.x) / 2, cy) } else { (d.x + d.w / 2, r.y + (d.y - r.y) / 2) };
-            let b = px(bx, by);
-            assert!(b.iter().all(|&v| v < 215), "{ratio:?} fill {b:?} at ({bx},{by})");
-            assert!(!near(b, [20, 200, 60]), "{ratio:?} fill shows the background {b:?}");
-            println!("{ratio:?}: region {r:?}, video {d:?}, crop {:?}", fit.crop);
+            let r = cf.inner();
+            // Just inside each edge, and clear of the rounded corners.
+            for (y, at) in [(r.y + 4, "top"), (r.y + r.h / 2, "middle"), (r.y + r.h - 6, "bottom")] {
+                for (x, want, side) in [(r.x + r.w / 4, left, "left"), (r.x + r.w * 3 / 4, right, "right")] {
+                    assert!(near(px(x, y), want), "{ratio:?} {placement:?} focus {cam_focus}, {at} {side}: {:?}", px(x, y));
+                }
+            }
+            for (x, want) in [(r.x + 4, left), (r.x + r.w - 6, right)] {
+                assert!(near(px(x, r.y + r.h / 2), want), "{ratio:?} {placement:?} focus {cam_focus}, at x {x}: {:?}", px(x, r.y + r.h / 2));
+            }
         }
         if std::env::var_os("CLIPPER_KEEP").is_none() {
             let _ = std::fs::remove_dir_all(&dir);

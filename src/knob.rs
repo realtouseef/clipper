@@ -22,6 +22,7 @@ pub enum Knob {
     CamSize,
     CamMargin,
     CamBorder,
+    CamFocus,
     Split,
     ScreenZoom,
     CapSize,
@@ -40,7 +41,7 @@ pub enum Knob {
 }
 
 impl Knob {
-    pub const COUNT: usize = 26;
+    pub const COUNT: usize = 27;
 
     /// (min, max, step).
     fn range(self) -> (f32, f32, f32) {
@@ -53,9 +54,10 @@ impl Knob {
             Knob::ShadowBlur => (0.0, 120.0, 1.0),
             Knob::ShadowOpacity => (0.0, 1.0, 0.05),
             Knob::ZoomIn | Knob::ZoomOut => (0.1, 1.5, 0.05),
-            Knob::CamSize => (0.10, 0.40, 0.01),
+            Knob::CamSize => (crate::layout::MIN_CAM, crate::layout::MAX_CAM, 0.01),
             Knob::CamMargin => (0.0, 120.0, 2.0),
             Knob::CamBorder => (0.0, 16.0, 1.0),
+            Knob::CamFocus => (0.0, 1.0, 0.01),
             Knob::Split => (crate::layout::MIN_SPLIT, crate::layout::MAX_SPLIT, 0.01),
             Knob::ScreenZoom => (1.0, 2.5, 0.05),
             Knob::CapSize => (crate::captions::render::SIZES.0, crate::captions::render::SIZES.1, 1.0),
@@ -87,6 +89,7 @@ impl Knob {
             Knob::CamSize => c.layout.cam_size,
             Knob::CamMargin => c.layout.cam_margin as f32,
             Knob::CamBorder => c.layout.cam_border as f32,
+            Knob::CamFocus => c.layout.cam_focus,
             Knob::Split => c.layout.split,
             Knob::ScreenZoom => c.layout.zoom,
             Knob::CapSize => c.cap_style.size,
@@ -118,6 +121,7 @@ impl Knob {
             Knob::CamSize => c.layout.cam_size = v,
             Knob::CamMargin => c.layout.cam_margin = (v.round() as u32 / 2) * 2,
             Knob::CamBorder => c.layout.cam_border = v.round() as u32,
+            Knob::CamFocus => c.layout.cam_focus = v,
             Knob::Split => c.layout.split = v,
             Knob::ScreenZoom => c.layout.zoom = v,
             Knob::CapSize => c.cap_style.size = v,
@@ -144,6 +148,9 @@ impl Knob {
                 format!("{v:.0} px")
             }
             Knob::CamSize | Knob::Split => format!("{:.0}%", v * 100.0),
+            // How far off center, either way.
+            Knob::CamFocus if (v - 0.5).abs() < 0.005 => "Center".into(),
+            Knob::CamFocus => format!("{:+.0}%", (v - 0.5) * 200.0),
             Knob::ScreenZoom => format!("{v:.2}×"),
             Knob::CapSize => format!("{v:.0} px"),
             Knob::CapOutline => format!("{v:.1} px"),
