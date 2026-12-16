@@ -63,7 +63,6 @@ impl Clipper {
         if self.edit_sel.is_some_and(|i| i >= self.edit.segments.len()) {
             self.edit_sel = None;
         }
-        self.confirm_reset = false;
         self.refresh_edit_derived();
         self.audio_restart = true;
     }
@@ -130,7 +129,6 @@ impl Clipper {
         let d = self.duration();
         self.edit_sel = None;
         self.commit_edit(EditList::full(d));
-        self.confirm_reset = false;
     }
 
     /// A new recording: its saved edit (if any), fresh history.
@@ -139,7 +137,6 @@ impl Clipper {
         self.edit = EditList::load(&rec.dir, rec.duration).unwrap_or_else(|| EditList::full(rec.duration));
         self.edit_history.clear();
         self.edit_sel = None;
-        self.confirm_reset = false;
         self.tl_zoom = 1.0;
         self.tl_scroll = 0.0;
         self.waveform = self.audio.as_ref().map(|t| Arc::new(waveform(t)));

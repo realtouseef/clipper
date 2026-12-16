@@ -283,17 +283,17 @@ impl Clipper {
             ui::tile(("script", id as usize), i + 1, format!("{name}\n{words} words"), Drawing::Teleprompter, active == Some(id)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_script(Some(id), cx)))
         });
         // The scripts scroll sideways past what fits; the mock goes first on a narrow window.
-        let n = self.prompter.scripts.len().min(3) as f32;
-        let tiles_w = (n * (ui::TILE_W + tk::S4) - tk::S4 + if self.prompter.scripts.len() > 3 { 60.0 } else { ui::HERO_PAD }).max(0.0);
+        let n = self.prompter.scripts.len();
+        let tiles_w = if n == 0 { 0.0 } else { ui::tiles_w(n.min(4), n > 3).min(hero_w - ui::HERO_PAD - tk::S7 - 330.0) };
         let mock_w = hero_w - ui::HERO_PAD - 2.0 * tk::S7 - 330.0 - tiles_w;
-        let row = div().id("script-tiles").w(px(tiles_w)).flex_none().flex().gap(px(tk::S4)).overflow_x_scroll().children(scripts).child(div().w(px(tk::S4)).flex_none());
+        let row = ui::tiles("script-tiles", tiles_w, scripts);
         ui::hero()
             .h(px(260.))
             .pl(px(ui::HERO_PAD))
             .gap(px(tk::S7))
             .when(mock_w >= 240.0, |d| d.child(self.island_mock(mock_w.min(340.0))))
             .child(text)
-            .when(n > 0.0, |d| d.child(row))
+            .when(n > 0, |d| d.child(row))
     }
 
     /// The island as it looks while reading, with the script's own first lines.

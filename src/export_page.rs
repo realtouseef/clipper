@@ -236,7 +236,8 @@ impl Clipper {
         let o = &self.export_opts;
         let busy = self.export.run.is_some();
         let picked: Vec<&str> = [("MP4", o.mp4), ("GIF", o.gif), ("WebP", o.webp)].into_iter().filter(|f| f.1).map(|f| f.0).collect();
-        let wide = f32::from(window.viewport_size().width) - crate::nav::width(window) >= 980.0;
+        let page = f32::from(window.viewport_size().width) - crate::nav::width(window);
+        let wide = page >= 980.0;
         let mut parts = Vec::new();
         if self.cap.enabled && self.captions.as_ref().is_some_and(|c| !c.lines.is_empty()) {
             parts.push("captions");
@@ -289,7 +290,7 @@ impl Clipper {
             format("fmt-gif", 2, loops(o.gif_opts.looped, "GIF\nloops", "GIF\nplays once"), Drawing::Gif, o.gif, |o| o.gif = !o.gif, cx),
             format("fmt-webp", 3, "WebP\nanimated", Drawing::Webp, o.webp, |o| o.webp = !o.webp, cx),
         ];
-        ui::hero().h(px(HERO_H)).pl(px(ui::HERO_PAD)).child(text).child(ui::tiles(wide, tiles))
+        ui::hero().h(px(HERO_H)).pl(px(ui::HERO_PAD)).child(text).child(ui::tiles("format-tiles", ui::tiles_w(3, ui::tiles_bleed(page)), tiles))
     }
 
     /// The picked formats' settings, then what they share. Locked during an export.

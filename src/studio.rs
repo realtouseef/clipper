@@ -84,8 +84,8 @@ impl Clipper {
                 "Stop with {}. Clipper's own windows never appear in the recording.",
                 self.hotkey_config.stop.label()
             )));
-        let tiles: Vec<Stateful<Div>> = self.source_tiles(cx).into_iter().take(fit.tiles).collect();
-        ui::hero().h(px(hero_h)).pl(px(ui::HERO_PAD)).gap(px(tk::S7)).child(preview).child(text).child(ui::tiles(fit.bleed, tiles))
+        let tiles = ui::tiles("source-tiles", fit.tiles_w, self.source_tiles(cx));
+        ui::hero().h(px(hero_h)).pl(px(ui::HERO_PAD)).gap(px(tk::S7)).child(preview).child(text).child(tiles)
     }
 
     /// Full screen, a region, and the teleprompter on top of either.
@@ -260,7 +260,6 @@ impl Clipper {
     pub(crate) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = panel;
         self.panel_hidden = false;
-        self.tl_collapsed = false;
         cx.notify();
     }
 

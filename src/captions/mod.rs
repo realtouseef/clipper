@@ -131,11 +131,6 @@ fn srt_time(t: f64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
 
-/// "0:07.4" for the caption list.
-pub fn short_time(t: f64) -> String {
-    format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

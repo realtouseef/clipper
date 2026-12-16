@@ -47,7 +47,10 @@ impl Render for Credits {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(gpui_kit::img(crate::mascot::image(120)).h(px(52.)).w(px(52. * crate::mascot::aspect())))
+                // The mascot is ink: it needs its orange tile on a dark page.
+                .child(
+                    div().size(px(52.)).flex_none().rounded(px(tk::R_TILE)).bg(rgb(tk::accent())).flex().items_center().justify_center().child(gpui_kit::img(crate::mascot::image(80)).h(px(38.)).w(px(38. * crate::mascot::aspect()))),
+                )
                 .child(div().flex().flex_col().child(div().text_size(px(tk::T20)).font_weight(FontWeight::BOLD).child("Credits")).child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child("Clipper is made with these open-source works."))),
         );
         for e in &ENTRIES {

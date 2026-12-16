@@ -24,13 +24,17 @@ const CAM_GROUP: &str = "cam-handles";
 
 impl Clipper {
     pub(crate) fn layout_panel(&self, cx: &mut Context<Self>) -> Div {
+        // A finished recording has its webcam or doesn't; before that, it's the setting.
+        let no_cam = self.recording.as_ref().is_some_and(|r| r.webcam.is_none());
         let mut body = div()
             .flex()
             .flex_col()
             .gap_5()
+            // The Record page has the format in its header.
+            .when(self.recording.is_some(), |d| d.child(section("Format", self.ratio_section(cx))))
             .child(section("Webcam", self.webcam_section(cx)))
-            .child(section("Webcam layout", self.placement_section(cx)));
-        if let Some(extra) = self.placement_settings(cx) {
+            .when(!no_cam, |d| d.child(section("Webcam layout", self.placement_section(cx))));
+        if let Some(extra) = self.placement_settings(cx).filter(|_| !no_cam) {
             body = body.child(section("Webcam style", extra));
         }
         body.child(section(
@@ -74,6 +78,38 @@ impl Clipper {
                 .collect(),
         );
         div().flex().items_center().gap(px(tk::S4)).child(ratios).child(sizes)
+    }
+
+    /// Vertical or landscape: a recording can be either, whichever way it was recorded.
+    fn ratio_section(&self, cx: &mut Context<Self>) -> Div {
+        let ratio = self.layout.ratio;
+        crate::ui::segmented(
+            "clip-ratio",
+            Ratio::ALL
+                .map(|r| {
+                    let on: crate::ui::OnClick = Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_ratio(r, cx)));
+                    (format!("{} {}", r.label(), r.title()).into(), r == ratio, on)
+                })
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    /// The finished clip's resolution, for the preview and the export.
+    pub(crate) fn res_section(&self, cx: &mut Context<Self>) -> Div {
+        let res = self.layout.res;
+        let (w, h) = self.layout.canvas();
+        let pick = crate::ui::segmented(
+            "clip-res",
+            Res::ALL
+                .map(|r| {
+                    let on: crate::ui::OnClick = Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_layout(|l| l.res = r, cx)));
+                    (r.label().into(), r == res, on)
+                })
+                .into_iter()
+                .collect(),
+        );
+        div().flex().flex_col().gap(px(tk::S3)).child(pick).child(note(&format!("Exports at {w} × {h} pixels.")))
     }
 
     /// Records the webcam or not.
@@ -191,6 +227,13 @@ impl Clipper {
                 this.load_cam_frames(cx);
                 cx.notify();
             }));
+        // Recorded already: which camera, and whether, is settled.
+        if let Some(rec) = &self.recording {
+            return match rec.webcam {
+                Some(_) => div().flex().flex_col().gap_3().child(mirror).when_some(self.cam_notice.clone(), |d, n| d.child(note(&n))),
+                None => div().child(note("This recording has no webcam.")),
+            };
+        }
         // A tiny round live preview next to the device picker.
         let preview = div()
             .size(px(56.))

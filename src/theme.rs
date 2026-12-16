@@ -280,6 +280,8 @@ pub const FONT_FALLBACK: &str = ".SystemUIFont";
 /// Radius hierarchy: the live preview, cards and the hero, tiles and pictures, inputs.
 /// Buttons, chips, tabs and the tool bar are pills (`rounded_full`).
 pub const R_STAGE: f32 = 28.0;
+/// A picture that fills most of its stage (the editor's preview).
+pub const R_PICTURE: f32 = 24.0;
 pub const R_PANEL: f32 = 20.0;
 pub const R_TILE: f32 = 14.0;
 pub const R_CONTROL: f32 = 12.0;
@@ -435,6 +437,11 @@ pub fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
         gpui_kit::BoxShadow { color: shadow(0.28), offset: gpui_kit::point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(-4.), inset: false },
         gpui_kit::BoxShadow { color: shadow(0.12), offset: gpui_kit::point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
     ]
+}
+
+/// The editor's preview lifting off its brown stage: one wide, deep shadow.
+pub fn picture_shadow() -> Vec<gpui_kit::BoxShadow> {
+    vec![gpui_kit::BoxShadow { color: shadow(0.4), offset: gpui_kit::point(px(0.), px(20.)), blur_radius: px(50.), spread_radius: px(0.), inset: false }]
 }
 
 /// A tight edge shadow for things drawn in their own small window: the recording bar, the

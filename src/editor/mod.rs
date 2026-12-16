@@ -84,9 +84,9 @@ pub mod icons {
         library => "library", screenshot => "screenshot", corners => "corners", tools => "hammer", script => "script",
         go => "arrow-up-right", person => "person", cutout => "cutout", compress => "compress", document => "document",
         file => "file", mic_off => "mic-off", video => "video", video_off => "video-off",
-        click => "click", captions => "captions", wave => "wave",
+        click => "click", captions => "captions",
         width => "width", clock => "clock", star => "star", alert => "alert", compare => "compare",
         arrow_curved => "arrow-curved", arrow_straight => "arrow-straight", arrow_elbow => "arrow-elbow", arrow_sketch => "arrow-sketch",
-        dots => "drag-dots", play_solid => "play-solid", stop_solid => "stop-solid",
+        dots => "drag-dots", step_back => "chevrons-left", step_forward => "chevrons-right", play_solid => "play-solid", stop_solid => "stop-solid",
     }
 }

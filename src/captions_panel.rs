@@ -552,6 +552,7 @@ impl Clipper {
             self.playing = false;
         }
         self.begin_edit(i, window, cx);
+        self.cap_scroll.picked(i);
         cx.notify();
     }
 

@@ -10,12 +10,12 @@ use crate::timeline::Gesture;
 use crate::{Clipper, Panel, Stage, field, note, section};
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, RenderImage, Stateful, div, px, rgb};
+use gpui_kit::{ClickEvent, CursorStyle, Div, MouseButton, MouseDownEvent, RenderImage, Stateful, div, px, rgb};
 use std::sync::Arc;
 
 /// Height of one lane of the Blur row (overlapping boxes stack in lanes).
-pub const LANE_H: f32 = 22.0;
-const LANE_GAP: f32 = 2.0;
+pub const LANE_H: f32 = 12.0;
+const LANE_GAP: f32 = 3.0;
 /// Largest side of a preview patch (the GPU scales it to the box).
 const PATCH_MAX: u32 = 480;
 /// Corner handles on the preview.
@@ -39,11 +39,6 @@ pub struct BlurKey {
 pub fn row_height(lanes: usize) -> f32 {
     let n = lanes.max(1) as f32;
     n * LANE_H + (n - 1.0) * LANE_GAP
-}
-
-fn clock(t: f64) -> String {
-    let t = t.max(0.0);
-    format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
 
 fn rgba(c: [u8; 3]) -> gpui_kit::Rgba {
@@ -340,7 +335,7 @@ impl Clipper {
                 }),
             )
             .when(editing && self.blurs.is_empty(), |d| {
-                d.flex().items_center().text_size(px(tk::T12)).text_color(rgb(tk::text_faint())).child("Double-click here to hide something")
+                d.flex().items_center().pl(px(crate::timeline::HINT_X)).text_size(px(tk::T11)).line_height(px(LANE_H)).text_color(rgb(tk::text_faint())).child("Double-click here to hide something")
             });
         if !editing {
             return row;
@@ -382,22 +377,12 @@ impl Clipper {
                         .top(px(top))
                         .w(px(bw))
                         .h(px(LANE_H))
-                        .rounded(px(7.))
-                        // A blur is a filled block, a pixelate only its outline.
-                        .when(sel || r.effect != redact::Effect::Pixelate, |d| d.bg(rgb(if sel { tk::selected() } else { tk::raised() })))
+                        .rounded(px(4.))
                         .border_1()
-                        .border_color(if sel { rgb(tk::selected()).into() } else { crate::ui::hairline_strong() })
+                        .border_color(rgb(if sel { tk::selected() } else { tk::text_soft() }))
+                        .when(sel, |d| d.bg(rgb(tk::selected())))
                         .overflow_hidden()
                         .cursor(CursorStyle::OpenHand)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .text_size(px(tk::T12))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if sel { tk::on_selected() } else { tk::text() }))
-                        .when(bw > 64.0, |d| d.child(crate::editor::icons::redact().size(px(tk::ICON_SM))))
-                        .when(bw > 44.0, |d| d.child(div().truncate().child(r.effect.label())))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -502,7 +487,7 @@ impl Clipper {
                     cx.notify();
                 }))
         }));
-        let span = note(&format!("{} to {}, {:.1} s", clock(r.start), clock(r.end), r.len()));
+        let span = note(&self.span_text(r.start, r.end));
         div()
             .flex()
             .flex_col()

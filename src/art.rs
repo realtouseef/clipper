@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Size of a tile drawing.
 pub const W: f32 = 122.0;
 pub const H: f32 = 96.0;
-/// Size of the logo.
-pub const LOGO_W: f32 = 28.0;
-pub const LOGO_H: f32 = 26.0;
+/// Size of the logo: the cursor with a face, beside the app's name.
+pub const LOGO_W: f32 = LOGO_H * 64.0 / 90.0;
+pub const LOGO_H: f32 = 30.0;
 
 macro_rules! drawings {
     ($($name:ident => $file:literal),* $(,)?) => {
@@ -30,7 +30,6 @@ macro_rules! drawings {
 drawings! {
     Vertical => "vertical", Landscape => "landscape", Screenshot => "screenshot",
     FullScreen => "fullscreen", Region => "region", Teleprompter => "teleprompter",
-    Background => "background", Zoom => "zoom", Webcam => "webcam",
     Mp4 => "mp4", Gif => "gif", Webp => "webp",
     Compress => "compress", Cutout => "cutout", Convert => "convert", Pdf => "pdf",
     Screen => "screen", Microphone => "microphone", Camera => "camera",
@@ -68,10 +67,11 @@ mod tests {
     fn every_drawing_renders_in_ink() {
         for &d in Drawing::ALL {
             let img = render(d.svg(), 2.0, tk::WHITE);
-            let want = if d == Drawing::Logo { (56, 52) } else { (244, 192) };
+            let want = if d == Drawing::Logo { (43, 60) } else { (244, 192) };
             assert_eq!(img.dimensions(), want, "{d:?}");
             let ink = img.pixels().filter(|p| p[3] > 200 && p[0] < 40 && p[1] < 40).count();
-            assert!(ink > 50, "{d:?}: {ink}");
+            // The logo is orange; only its pupils and smile are ink.
+            assert!(ink > if d == Drawing::Logo { 30 } else { 50 }, "{d:?}: {ink}");
         }
     }
 }

@@ -122,9 +122,8 @@ impl Clipper {
         let tiles = [(Permission::Screen, "Screen\nRecording", Drawing::Screen), (Permission::Microphone, "Microphone", Drawing::Microphone), (Permission::Camera, "Camera", Drawing::Camera)]
             .into_iter()
             .enumerate()
-            .map(|(i, (p, name, d))| ui::tile(("welcome-tile", i), i + 1, name, d, next == Some(p)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow(p, cx))))
-            .collect();
-        ui::hero().h(px(if vh < 800.0 { 260.0 } else { 310.0 })).pl(px(ui::HERO_PAD)).child(text).child(ui::tiles(vw < 1240.0, tiles))
+            .map(|(i, (p, name, d))| ui::tile(("welcome-tile", i), i + 1, name, d, next == Some(p)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow(p, cx))));
+        ui::hero().h(px(if vh < 800.0 { 260.0 } else { 310.0 })).pl(px(ui::HERO_PAD)).child(text).child(ui::tiles("welcome-tiles", ui::tiles_w(3, vw < 1240.0), tiles))
     }
 
     fn welcome_rows(&self, w: Welcome, cx: &mut Context<Self>) -> Div {

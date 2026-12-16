@@ -179,7 +179,7 @@ fn files_button() -> Div {
 }
 
 fn files_card() -> Div {
-    const MASCOT_H: f32 = 84.0;
+    const MASCOT_H: f32 = 90.0;
     div()
         .mt_auto()
         .relative()
@@ -193,8 +193,8 @@ fn files_card() -> Div {
         .flex()
         .flex_col()
         .gap(px(tk::S2 + 2.0))
-        .child(img(mascot::image(MASCOT_H as u32 * 2)).absolute().top(px(tk::S1)).right_0().h(px(MASCOT_H)).w(px(MASCOT_H * mascot::aspect())))
-        .child(div().pt(px(66.)).font_family(tk::display()).text_size(px(tk::T20)).line_height(px(22.)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(div().child("Everything stays")).child(div().child("on this Mac")))
+        .child(img(mascot::image(MASCOT_H as u32 * 2)).absolute().top(px(tk::S2)).right(px(tk::S4)).h(px(MASCOT_H)).w(px(MASCOT_H * mascot::aspect())))
+        .child(div().pt(px(80.)).font_family(tk::display()).text_size(px(tk::T20)).line_height(px(22.)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(div().child("Everything stays")).child(div().child("on this Mac")))
         .child(div().text_size(px(tk::T13)).line_height(px(18.)).child("No account, no cloud. Captions and cutouts run offline."))
         .child(
             ui::focusable(

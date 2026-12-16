@@ -420,13 +420,15 @@ pub fn canvas_preview(
         })
 }
 
-/// The preview's corner radius (the stage it sits in is rounded the same).
-pub const STAGE_RADIUS: f32 = crate::theme::R_PANEL;
+/// The preview's corner radius at `size`: rounder once it's the big picture on the page.
+pub fn corner_radius(size: (f32, f32)) -> f32 {
+    if size.0.min(size.1) >= 280.0 { crate::theme::R_PICTURE } else { crate::theme::R_PANEL }
+}
 
 /// A full-size layer, rounded to the stage: GPUI clips children to a square box, so a
 /// rounded parent alone would leave square image corners.
 fn stage_layer(image: Arc<RenderImage>, size: (f32, f32)) -> impl IntoElement {
-    img(image).absolute().left_0().top_0().w(px(size.0)).h(px(size.1)).rounded(px(STAGE_RADIUS)).object_fit(ObjectFit::Fill)
+    img(image).absolute().left_0().top_0().w(px(size.0)).h(px(size.1)).rounded(px(corner_radius(size))).object_fit(ObjectFit::Fill)
 }
 
 fn layer(image: Arc<RenderImage>, x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {

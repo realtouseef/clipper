@@ -19,18 +19,21 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   `hero_chip`, `hero_text`, `hero_line`). Deletes are `error` text on dark, never a second fill
   color. Type: Inter (static instances bundled) and "Inter Clipper Display" (`tk::display()`,
   tight tracking baked in, because GPUI has no letter spacing) for headlines and titles; sizes
-  `T11`..`T46`. Radii: `R_STAGE` 28 (media), `R_PANEL` 20 (hero, stage, popovers), `R_TILE` 14
-  (cards, tiles, sliders), `R_CONTROL` 12 (inputs, swatches); buttons, chips and tabs are
-  `rounded_full`. Cards are flat; only popovers, the tool pill and overlays get the soft shadow.
+  `T11`..`T46`. Radii: `R_STAGE` 28 (media), `R_PICTURE` 24 (the editor's preview),
+  `R_PANEL` 20 (hero, stage, popovers), `R_TILE` 14 (cards, tiles, sliders), `R_CONTROL` 12
+  (inputs, swatches); buttons, chips and tabs are `rounded_full`. Cards are flat; only popovers, the tool pill and overlays get the soft shadow.
   Views never hold a hex value or a raw size.
 - `src/ui.rs`: the shared components. Page furniture: `page_header` + `page_title`, `hero` +
-  `hero_eyebrow` + `headline` + `tile`/`tiles` (`hero_fit` decides what fits), `split_page`,
+  `hero_eyebrow` + `headline` + `tile`/`tiles` (a row that scrolls sideways; `tiles_w` and
+  `hero_fit` decide how much of it shows), `split_page`,
   `aside` (the column of cards), `setting_row`/`setting_link` with `ring_icon`, `info_card`, `tag`.
   Buttons: `primary_button` (the one orange pill per screen), `secondary_button`, `hero_button`
   (on the hero), `small_button` (on the page), `card_button` (on a card), `paper_button` (white),
-  `disc_button`/`icon_button`, `danger_button`/`danger_icon_button`/`danger_menu_item` for
-  anything that deletes. Choices: `pill_tabs`, `segmented`, `choice_card`, `icon_choice`, `picker`,
-  `chip`, `swatch`. Also `card`, `popover`/`menu`, `toast_pill`, `dialog`, `focusable` (the focus
+  `disc_button`/`icon_button`, `tool_button`/`tool_icon_button`/`outline_button` (a toolbar over
+  the timeline), `hero_disc_button`/`play_button` (playback), and `danger_button`/
+  `danger_icon_button`/`danger_menu_item` for anything that deletes. Choices: `pill_tabs`,
+  `wrap_tabs` (a narrow column), `segmented`, `choice_card`, `icon_choice`, `picker`, `chip`,
+  `swatch`. Also `card`, `popover`/`menu`, `toast_pill`, `dialog`, `focusable` (the focus
   ring), `slider`/`slider_sized` (drag anywhere; the track is page color on a card, card color on
   the page). Kit buttons go through `ui::sized`. GPUI clips to rectangles: round the children of a
   rounded box yourself.
@@ -38,12 +41,16 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   windows reach the main one (`nav::go`, `nav::with_main`). Library, Record, Image tools and
   Teleprompter are pages of the main window (`Screen` in `main.rs`); "Screenshots" is the Library
   with its filter set, and the screenshot editor is a window of its own with the same sidebar.
-- `src/studio.rs` (the Record page), `src/edit_page.rs` (the editor: hero with the preview, timeline,
-  and a column that shows the transcript or a settings `Panel`), `src/export_page.rs` (Export:
+- `src/studio.rs` (the Record page), `src/edit_page.rs` (the editor: the brown stage with the
+  preview, vertical or landscape, and playback under it; a column with a tab per `Panel`, where
+  Captions opens on the transcript; the timeline across the page. While a take runs, is being
+  prepared or failed, a hero says so instead), `src/export_page.rs` (Export:
   formats, settings, and the running export; a page, not a dialog), `src/teleprompter_panel.rs` (the
   Teleprompter page), `src/welcome.rs` + `src/permissions.rs` (the first-launch page: shown once,
   while Screen Recording isn't allowed). `src/art.rs` draws the hero tiles and the logo from
-  `assets/art`; `src/mascot.rs` the app icon and the sidebar's mascot.
+  `assets/art`; `src/mascot.rs` the app icon and the sidebar's mascot. The logo is one character,
+  the cursor with a face: ink on orange (`assets/brand/mascot.svg`), orange on dark
+  (`assets/art/logo.svg`), one color for the menu bar (`assets/brand/menubar.svg`).
 - `src/control_bar.rs`: the recording bar. Its window follows its size (wider while paused, taller
   with the "webcam disconnected" notice). Resizing a GPUI window from its own update needs
   `window.bounds_changed(cx)` after the frame is set.
@@ -129,7 +136,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
-| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. They go to the main window, or to the image editor with `CLIPPER_EDIT`, or the region selector with `CLIPPER_SELECT`. |
+| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[,dx][;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. They go to the main window, or to the image editor with `CLIPPER_EDIT`, or the region selector with `CLIPPER_SELECT`. |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and
 `preview/` next to the recording (the raw files are never modified).

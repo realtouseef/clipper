@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/brand/mascot.svg" width="112" alt="Clipper's clapperboard mascot">
+<img src="assets/art/logo.svg" width="84" alt="Clipper's mascot: a cursor with eyes and a smile">
 
 # Clipper
 
@@ -39,7 +39,7 @@ macOS 15+ · Apple Silicon · Free and open source
 
 ### Editing a recording
 
-- **Format:** 9:16 for TikTok, YouTube Shorts and Instagram/Facebook Reels, or 16:9 for YouTube, LinkedIn and X, at 1080p or 720p.
+- **Format:** 9:16 for TikTok, YouTube Shorts and Instagram/Facebook Reels, or 16:9 for YouTube, LinkedIn and X, at 1080p or 720p. Switch at any time, also after recording.
 - **Camera that follows your cursor:** it stays still while you work and moves only when the cursor reaches the edge, so viewers never lose it.
 - **Zooms:** added automatically around your clicks, or by hand on the timeline. Each one follows the cursor or holds a fixed point, at 1.25× to 3×.
 - **Webcam layouts:** a circle or a card (square, portrait or wide) in any corner, or a split screen. The webcam always fills its frame; drag it on the preview to move it, or a corner (or the split's edge) to resize it.
@@ -48,7 +48,7 @@ macOS 15+ · Apple Silicon · Free and open source
   - unlimited undo
   - 15 ms audio crossfades, so there are no pops at a cut
   - your original recording is never modified
-- **Timeline:** thumbnails, an audio waveform to spot mistakes and silence, plus webcam and caption tracks.
+- **Timeline:** thumbnails and an audio waveform to spot mistakes and silence, with your zooms, captions and blurs in rows under the clip.
 - **Captions:**
   - transcribed on your Mac (whisper.cpp), never uploaded
   - editable line by line
@@ -188,7 +188,8 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 | Undo / redo | ⌘Z / ⌘⇧Z (or ⌘Y) |
 | Step one frame / one second | ← → / ⇧← ⇧→ |
 | Start / end | Home / End |
-| Add a zoom | Z |
+| Add a zoom / a blur | Z / B |
+| Hide or show the right column / the timeline | ⌘. / ⌘J |
 | Zoom the timeline | ⌃ + scroll, − / + |
 
 **Screenshot editor**

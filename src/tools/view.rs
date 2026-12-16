@@ -288,7 +288,7 @@ impl Tools {
             };
             ui::tile(("tool", i), i + 1, title, art, self.mode == m).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.set_mode(m, cx)))
         });
-        let row = div().id("tool-tiles").flex_1().min_w_0().flex().gap(px(ui::S4)).overflow_x_scroll().track_scroll(&self.tiles).children(tiles).child(div().w(px(ui::S4)).flex_none());
+        let row = ui::tiles("tool-tiles", tiles_w, tiles).flex_1().min_w_0().track_scroll(&self.tiles);
         let text = div()
             .w(px(TEXT))
             .flex_none()

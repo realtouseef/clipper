@@ -882,7 +882,8 @@ impl Library {
 
     /// The band at the top: what the app is for, its two actions, and three ways to start.
     fn hero(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = f32::from(window.viewport_size().width) - crate::nav::width(window) >= 980.0;
+        let page = f32::from(window.viewport_size().width) - crate::nav::width(window);
+        let wide = page >= 980.0;
         let me = cx.weak_entity();
         let record = move |ratio: crate::layout::Ratio| {
             let me = me.clone();
@@ -923,7 +924,7 @@ impl Library {
             ui::tile("t-landscape", 2, "Landscape\n16:9", Drawing::Landscape, true).on_click(record(crate::layout::Ratio::Landscape)),
             shot_tile,
         ];
-        ui::hero().h(px(HERO_H)).pl(px(36.)).child(text).child(ui::tiles(wide, tiles))
+        ui::hero().h(px(HERO_H)).pl(px(36.)).child(text).child(ui::tiles("start-tiles", ui::tiles_w(3, ui::tiles_bleed(page)), tiles).restrict_scroll_to_axis())
     }
 
     fn filters(&self, cx: &mut Context<Self>) -> Div {
@@ -1497,6 +1498,8 @@ impl Render for Library {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            // A sideways swipe is for the tiles on the hero, never a scroll down the page.
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()

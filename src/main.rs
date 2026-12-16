@@ -68,11 +68,10 @@ use control_bar::BarState;
 use export::Preview;
 use gpui::PathPromptOptions;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, ClickEvent, Div, FocusHandle, FontWeight, Hsla, MouseButton, Pixels,
+    AnyWindowHandle, App, Bounds, ClickEvent, Div, FocusHandle, FontWeight, MouseButton, Pixels,
     Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
 };
 use std::cell::Cell;
@@ -86,13 +85,8 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
-
 /// The app's name, as people see it.
 pub const APP_NAME: &str = "Clipper";
-
-fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
-}
 
 /// The app's top-level lifecycle (see docs/state-machines.md for every machine).
 ///
@@ -227,6 +221,8 @@ struct Clipper {
     cap_error: Option<String>,
     /// The caption being typed in, in the transcript.
     cap_edit: Option<captions_panel::CaptionEdit>,
+    /// Where the transcript is scrolled to, following the clip.
+    cap_scroll: edit_page::TranscriptScroll,
     /// Rendered caption for the preview and the inputs it was made from.
     cap_art: Option<(String, Arc<gpui_kit::RenderImage>, (f32, f32, f32, f32))>,
     cap_dropdowns: captions_panel::CaptionDropdowns,
@@ -306,10 +302,8 @@ struct Clipper {
     tl_scroll: f32,
     /// The timeline shows only its toolbar.
     tl_collapsed: bool,
-    /// The column on the right is hidden (the timeline takes the room).
+    /// The column on the right is hidden (the preview takes the room).
     panel_hidden: bool,
-    /// "Reset all edits" asked; waiting for the confirmation click.
-    confirm_reset: bool,
     /// Full-rate frames around the playhead, and whether the preview shows one (rather
     /// than the nearest thumbnail while it decodes).
     frame_cache: Option<frames::FrameCache>,
@@ -565,6 +559,7 @@ impl Clipper {
             stt: None,
             cap_error: None,
             cap_edit: None,
+            cap_scroll: Default::default(),
             cap_art: None,
             cap_dropdowns,
             knob_bounds: knob::new_bounds(),
@@ -598,7 +593,6 @@ impl Clipper {
             tl_scroll: 0.0,
             tl_collapsed: false,
             panel_hidden: false,
-            confirm_reset: false,
             frame_cache: None,
             showing_exact: true,
             playhead: 0.0,
@@ -1172,6 +1166,7 @@ impl Clipper {
         self.screen = Screen::Studio;
         self.name_sync = self.project_name();
         self.cap_art = None;
+        self.cap_scroll = Default::default();
         let have_captions = captions.is_some();
         self.captions = captions;
         self.load_edit();
@@ -1642,14 +1637,6 @@ impl Clipper {
             ),
         };
 
-        let status = match self.stage {
-            _ if playing => None,
-            Stage::Starting => Some(("Starting...", true)),
-            Stage::Recording => Some(("Recording...", false)),
-            Stage::Processing => Some(("Preparing the preview...", true)),
-            Stage::Error(_) => Some(("Something went wrong", false)),
-            _ => None,
-        };
         let k = cw / output.0 as f32;
         let cam_handles = self.cam_handles(frame.cam, k, cx);
         let blur_handles = self.blur_handles(k, cx);
@@ -1658,7 +1645,7 @@ impl Clipper {
             .relative()
             .w(px(cw))
             .h(px(ch))
-            .rounded(px(canvas_preview::STAGE_RADIUS))
+            .rounded(px(canvas_preview::corner_radius((cw, ch))))
             .overflow_hidden()
             .child(content)
             // Pinned to the top-left: without an inset an absolute child sits where it would flow
@@ -1666,23 +1653,6 @@ impl Clipper {
             .child(gpui_kit::canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .children(blur_handles)
             .children(cam_handles)
-            .when_some(status, |d, (text, spin)| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .text_size(px(tk::T12))
-                    .text_color(rgb(tk::ON_VIDEO))
-                    .when(spin, |d| d.child(Spinner::new().color(c(tk::ON_VIDEO))))
-                    .bg(tk::scrim(0.45))
-                    .child(text),
-            )
-        })
     }
 
     // ---------- settings (right) ----------
@@ -1702,6 +1672,8 @@ impl Clipper {
             Panel::Zoom => stack().child(self.zoom_panel(cx)).child(section("Camera follow", self.camera_section(cx))).child(section("Cursor", self.cursor_section(cx))),
             Panel::Blur => self.blur_panel(cx),
             Panel::Captions => self.captions_panel(cx),
+            // A finished recording: what its exports are like. The rest is about recording.
+            Panel::Output if self.recording.is_some() => stack().child(section("Resolution", self.res_section(cx))).child(section("Save folder", self.folder_button(cx))),
             Panel::Output => stack()
                 .child(section("Display", self.source_section(cx)))
                 .child(section("Microphone", div().child(self.mic.clone())))
@@ -1872,7 +1844,17 @@ impl Clipper {
                 .into_iter()
                 .collect(),
         );
-        let folder = ui::card_button("folder", cx)
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field("Frame rate", fps))
+            .child(field("Save folder", self.folder_button(cx)))
+    }
+
+    /// Where exports go; click to pick another folder.
+    fn folder_button(&self, cx: &mut Context<Self>) -> gpui_kit::component::button::Button {
+        ui::card_button("folder", cx)
             .rounded(px(tk::R_CONTROL))
             .w_full()
             .h(px(tk::BUTTON_H))
@@ -1886,13 +1868,7 @@ impl Clipper {
                     .text_size(px(tk::T13))
                     .child(div().truncate().child(display_path(&self.out_dir)))
                     .child(div().text_color(rgb(tk::text_soft())).child("Change")),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(field("Frame rate", fps))
-            .child(field("Save folder", folder))
+            )
     }
 }
 
@@ -2018,20 +1994,21 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
         // region selector's window.
         let out_main = main;
         let main = if std::env::var_os("CLIPPER_EDIT").is_some() || std::env::var_os("CLIPPER_SELECT").is_some() { cx.update(|cx| cx.windows().into_iter().rfind(|w| *w != main)).unwrap_or(main) } else { main };
-        // CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;x,y,dy...]: wheel scrolls (points) into the main
+        // CLIPPER_SNAPSHOT_SCROLL=x,y,dy[,dx][;...]: scrolls (points; dx sideways) into the main
         // window before the capture, to check scroll areas.
         if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_SCROLL") {
             for one in spec.split(';') {
                 let v: Vec<f32> = one.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-                if v.len() != 3 {
+                if !(3..=4).contains(&v.len()) {
                     continue;
                 }
+                let dx = v.get(3).copied().unwrap_or(0.0);
                 for _ in 0..20 {
                     let _ = cx.update(|cx| {
                         let _ = main.update(cx, |_, window, cx| {
                             let ev = gpui::ScrollEvent {
                                 position: point(px(v[0]), px(v[1])),
-                                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(v[2] / 20.0))),
+                                delta: gpui::ScrollDelta::Pixels(point(px(dx / 20.0), px(v[2] / 20.0))),
                                 ..Default::default()
                             };
                             window.dispatch_event(gpui::PlatformInput::Scroll(ev), cx);

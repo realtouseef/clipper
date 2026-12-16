@@ -336,6 +336,48 @@ pub fn disc_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedSt
     icon_sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::card())).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
 }
 
+/// `disc_button` on the hero band: a lighter brown disc with a white icon.
+pub fn hero_disc_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::hero_chip())).foreground(c(tk::WHITE)).hover(c(tk::hero_line())).active(c(tk::hero_line()));
+    icon_sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::hero_chip())).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
+}
+
+/// Play or pause under the preview: the big orange disc. Space does the same from anywhere on
+/// the page, so it isn't a Tab stop (a focused button would take Space a second time).
+pub fn play_button(id: impl Into<ElementId>, playing: bool) -> Button {
+    use crate::editor::icons;
+    let (icon, tip) = if playing { (icons::pause(), "Pause  Space") } else { (icons::play_solid(), "Play  Space") };
+    Button::new(id).with_size(px(tk::BUTTON_XL * 0.46 / 0.75)).cursor_pointer().primary().rounded_full().size(px(tk::BUTTON_XL)).icon(icon).tooltip(tip).tab_stop(false)
+}
+
+/// A pill in a page's toolbar (over the timeline): the card's gray, small text, then its
+/// shortcut, dimmer.
+pub fn tool_button(id: impl Into<ElementId>, label: impl Into<SharedString>, key: Option<&'static str>, cx: &App) -> Button {
+    tool_pill(id, cx).px(px(S3)).gap(px(S1)).text_size(px(tk::T12)).label(label).children(key.map(|k| div().text_color(rgb(tk::text_faint())).child(k)))
+}
+
+/// `tool_button` with only an icon: a round one, with a tooltip.
+pub fn tool_icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>, cx: &App) -> Button {
+    tool_pill(id, cx).with_size(px(14.0 / 0.75)).size(px(tk::CONTROL_H)).icon(icon).tooltip(tip)
+}
+
+fn tool_pill(id: impl Into<ElementId>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::card())).foreground(c(tk::text())).hover(c(tk::pressed())).active(c(tk::line_strong()));
+    sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::card())).rounded_full().h(px(tk::CONTROL_H))
+}
+
+/// The toolbar pill that stands out from its neighbors: an orange edge and text, no fill.
+pub fn outline_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+    let v = ButtonCustomVariant::new(cx)
+        .color(gpui_kit::transparent_black())
+        .foreground(rgb(tk::accent_soft()).into())
+        .hover(tk::alpha(tk::accent(), 0.14))
+        .active(tk::alpha(tk::accent(), 0.22));
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H)).px(px(S3)).border_1().border_color(rgb(tk::accent())).text_size(px(tk::T12)).label(label)
+}
+
 /// A round icon-only button inside a bar, with no fill until hovered, with a tooltip.
 pub fn icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>) -> Button {
     icon_sized(Button::new(id)).cursor_pointer().ghost().rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
@@ -447,6 +489,14 @@ pub fn pill_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
     row
 }
 
+/// `pill_tabs` for a narrow column: smaller pills in a track that wraps onto a second line.
+pub fn wrap_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
+    let id: ElementId = id.into();
+    div().flex().flex_wrap().gap(px(2.)).p(px(S1)).rounded(px(R_PANEL)).bg(rgb(tk::card())).children(items.into_iter().enumerate().map(|(i, (label, selected, on))| {
+        pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected).px(px(S3)).text_size(px(tk::T12)).on_click(move |e, w, cx| on(e, w, cx))
+    }))
+}
+
 /// `pill_tabs` with the orange selected pill: the choice the whole screen turns on (the
 /// recording's format).
 pub fn accent_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
@@ -498,11 +548,6 @@ pub fn tag(label: impl Into<SharedString>, dot: Option<u32>) -> Div {
         .text_color(rgb(tk::text()))
         .children(dot.map(|c| div().size(px(6.)).rounded_full().bg(rgb(c))))
         .child(label.into())
-}
-
-/// A count on the hero band ("3 zooms").
-pub fn hero_tag(label: impl Into<SharedString>, dot: bool) -> Div {
-    tag(label, dot.then_some(tk::accent())).bg(rgb(tk::hero_chip())).text_color(rgb(tk::hero_chip_text()))
 }
 
 /// A segmented control: equal segments in a dark track; the selected one is the light pill.
@@ -818,9 +863,42 @@ pub fn tile(id: impl Into<ElementId>, n: usize, title: impl Into<SharedString>, 
     .child(div().mt_auto().child(img(crate::art::image(drawing, selected)).w(px(crate::art::W)).h(px(crate::art::H))))
 }
 
-/// The row of tiles at the right of the hero. `bleed` lets the last one run off the edge.
-pub fn tiles(bleed: bool, items: Vec<Stateful<Div>>) -> Div {
-    div().flex().flex_none().gap(px(S4)).when(bleed, |d| d.mr(px(-TILE_BLEED))).when(!bleed, |d| d.mr(px(HERO_PAD))).children(items)
+/// The row of tiles at the right of the hero, `w` wide (`tiles_w`). It runs to the hero's edge and
+/// scrolls sideways when there are more tiles than that. On a page that scrolls under the hero,
+/// add `restrict_scroll_to_axis`, so an up-and-down scroll over the tiles still moves the page.
+pub fn tiles(id: &'static str, w: f32, items: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(w))
+        .flex_none()
+        .flex()
+        .gap(px(S4))
+        // What scrolls is clipped to its box: room for the focus ring.
+        .py(px(S1))
+        .pl(px(S1))
+        .ml(px(-S1))
+        .overflow_x_scroll()
+        // A sideways swipe is the row's alone; the page under it stays put.
+        .on_scroll(|ev, window, cx| {
+            let d = ev.delta.pixel_delta(window.line_height());
+            if d.x.abs() > d.y.abs() {
+                cx.stop_propagation();
+            }
+        })
+        .children(items)
+        .child(div().w(px(HERO_PAD - S4)).flex_none())
+}
+
+/// Width of a row of `n` tiles: all of them, or with the last one running off the hero's edge.
+pub fn tiles_w(n: usize, bleed: bool) -> f32 {
+    let row = n as f32 * TILE_W + n.saturating_sub(1) as f32 * S4;
+    S1 + if bleed { row - TILE_BLEED } else { row + HERO_PAD }
+}
+
+/// On a hero with only text beside its three tiles: the last one runs off the edge, until the
+/// page (without the sidebar) has room to spare. A narrow one has the smaller headline instead.
+pub fn tiles_bleed(page: f32) -> bool {
+    (980.0..1300.0).contains(&page)
 }
 
 /// An icon in a ring: orange when what it stands for is on, gray when off.
@@ -870,41 +948,38 @@ fn row_text(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> [
     ]
 }
 
-/// How a hero band with a picture on its left fits its width: the picture's size, how many
-/// tiles there's room for, and the headline's size.
+/// How a hero band with a picture on its left fits its width: the picture's size, the width of
+/// its row of three tiles (the rest of them scroll), and the headline's size.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct HeroFit {
     pub picture: (f32, f32),
-    pub tiles: usize,
-    /// The last tile runs off the edge.
-    pub bleed: bool,
+    pub tiles_w: f32,
     pub headline: f32,
 }
 
-/// Fits a picture of `aspect` (width over height), at least `text_w` of text and up to three
-/// tiles into a `w` × `h` hero. Tiles go first when the picture would get small.
+/// Fits a picture of `aspect` (width over height), at least `text_w` of text and three tiles
+/// into a `w` × `h` hero. The tiles show less of their row when the picture would get small.
 pub fn hero_fit(w: f32, h: f32, aspect: f32, text_w: f32) -> HeroFit {
     // A short hero gives the picture half its margins.
     let full = (h - if h < 340.0 { HERO_PAD } else { 2.0 * HERO_PAD }).max(120.0);
-    let row = |n: usize| n as f32 * TILE_W + n.saturating_sub(1) as f32 * S4;
     let mut best = None;
-    for (tiles, bleed) in [(3, false), (3, true), (2, false), (1, false), (0, false)] {
-        let right = if bleed { row(tiles) - TILE_BLEED } else { row(tiles) + HERO_PAD };
+    for (tiles, bleed) in [(3, false), (3, true), (2, true)] {
+        let right = tiles_w(tiles, bleed);
         let free = w - HERO_PAD - S7 - text_w - S7 - right;
         let cw = (full * aspect).min(free);
         // The last tile runs off the edge before the headline gives up its size.
-        if tiles == 3 && !bleed && text_w + free - cw < tk::T44 * 8.2 {
+        if !bleed && text_w + free - cw < tk::T44 * 8.2 {
             continue;
         }
-        if cw >= full * aspect * 0.62 || tiles == 0 {
+        if cw >= full * aspect * 0.62 || tiles == 2 {
             let cw = cw.max(80.0);
-            best = Some((cw, tiles, bleed, text_w + (free - cw).max(0.0)));
+            best = Some((cw, right, text_w + (free - cw).max(0.0)));
             break;
         }
     }
-    let (cw, tiles, bleed, text) = best.expect("the last option always fits");
+    let (cw, tiles_w, text) = best.expect("the last option always fits");
     let headline = [tk::T44, tk::T36, tk::T32].into_iter().find(|s| s * 8.2 <= text).unwrap_or(tk::T25);
-    HeroFit { picture: (cw.floor(), (cw / aspect).floor()), tiles, bleed, headline }
+    HeroFit { picture: (cw.floor(), (cw / aspect).floor()), tiles_w, headline }
 }
 
 /// Space around the hero's content.
@@ -1179,14 +1254,15 @@ mod tests {
     fn a_hero_fits_its_picture_text_and_tiles() {
         // The design's size: a 9:16 picture at full height and a third tile off the edge.
         let f = hero_fit(1143.0, 420.0, 9.0 / 16.0, 330.0);
-        assert_eq!((f.picture, f.tiles, f.bleed, f.headline), ((200.0, 356.0), 3, true, tk::T44));
+        assert_eq!((f.picture, f.tiles_w, f.headline), ((200.0, 356.0), tiles_w(3, true), tk::T44));
         // Nothing overlaps, from the smallest window up, in both shapes.
         for w in [960.0, 1000.0, 1143.0, 1400.0, 2000.0] {
             for h in [240.0, 300.0, 420.0, 600.0] {
                 for aspect in [9.0 / 16.0, 16.0 / 9.0] {
                     let f = hero_fit(w, h, aspect, 300.0);
-                    let tiles = f.tiles as f32 * TILE_W + f.tiles.saturating_sub(1) as f32 * S4 - if f.bleed { TILE_BLEED } else { 0.0 };
-                    assert!(f.picture.0 + tiles + 300.0 <= w, "{w}x{h} {aspect}: {f:?}");
+                    assert!(f.picture.0 + f.tiles_w + 300.0 <= w, "{w}x{h} {aspect}: {f:?}");
+                    // A tile and part of the next one always show, so the row reads as scrollable.
+                    assert!(f.tiles_w > TILE_W + S4 + 40.0, "{w}x{h} {aspect}: {f:?}");
                     assert!(f.picture.1 <= h && f.picture.1 > 60.0, "{w}x{h} {aspect}: {f:?}");
                 }
             }
