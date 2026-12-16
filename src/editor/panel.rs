@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::switch::Switch;
+use crate::ui::Switch;
 use gpui_kit::component::{Selectable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, ClickEvent, Div, FontWeight, ObjectFit, PathPromptOptions, Window, div, img, px, rgb};
@@ -26,29 +26,34 @@ thread_local! {
     static BREAKS: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Starts a new card titled `title` at the end of `v` (the panel splits its list there).
+/// Starts a new group titled `title` at the end of `v` (the panel splits its list there).
 fn section(v: &mut Vec<AnyElement>, title: &str) {
     BREAKS.with(|b| b.borrow_mut().push((v.len(), title.to_string())));
 }
 
-/// Splits a tool's list at its section breaks into floating cards (the first one carries
-/// the panel's title).
-fn into_cards(head: Div, body: Vec<AnyElement>, breaks: Vec<(usize, String)>) -> Vec<Div> {
-    let mut cards = vec![ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(head)];
+/// A tool's list with each group's title over it, a line between groups.
+fn into_groups(body: Vec<AnyElement>, breaks: Vec<(usize, String)>) -> Div {
+    let group = || div().flex().flex_col().gap(px(S4));
+    let titled = |title: String, first: bool| {
+        group()
+            .when(!first, |d| d.pt(px(S4)).border_t_1().border_color(ui::hairline()))
+            .child(div().text_size(px(tk::T14)).font_weight(FontWeight::SEMIBOLD).child(title))
+    };
+    let mut groups: Vec<Div> = Vec::new();
     let mut next = breaks.into_iter().peekable();
     for (i, el) in body.into_iter().enumerate() {
         while next.peek().is_some_and(|(at, _)| *at <= i) {
             let (_, title) = next.next().unwrap();
-            cards.push(ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(ui::heading(title)));
+            groups.push(titled(title, groups.is_empty()));
         }
-        let last = cards.pop().unwrap();
-        cards.push(last.child(el));
+        let last = groups.pop().unwrap_or_else(group);
+        groups.push(last.child(el));
     }
     // A break at the very end (nothing after it) still shows its title.
     for (_, title) in next {
-        cards.push(ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3)).child(ui::heading(title)));
+        groups.push(titled(title, groups.is_empty()));
     }
-    cards
+    group().children(groups)
 }
 
 fn hex(c: Rgba) -> u32 {
@@ -81,48 +86,52 @@ fn context(v: &EditorView) -> Tool {
 
 impl EditorView {
     fn slider(&self, prop: Prop, label: &str, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
-        let v = self.prop_get(prop);
-        let _ = v;
-        self.slider_el(prop, label, cx)
+        // On the page, not on a card: the track takes the card gray.
+        self.slider_el(prop, label, cx).bg(rgb(tk::card()))
     }
 
     fn swatches(&self, slot: Slot, allow_none: bool, palette: &[Rgba], cx: &mut Context<Self>) -> Div {
         let current = self.color_get(slot);
-        let mut grid = div().flex().flex_wrap().gap(px(6.)).items_center();
+        let custom = current.is_some_and(|c| !palette.iter().any(|p| p[..3] == c[..3]));
+        // 32 px squares; the current one has a light edge with a gap, readable on any color.
+        let square = |id: (&'static str, usize), on: bool| {
+            ui::focusable(
+                div()
+                    .id(id)
+                    .size(px(tk::CONTROL_H))
+                    .flex_none()
+                    .rounded(px(tk::R_CONTROL))
+                    .cursor_pointer()
+                    .when(on, |d| d.border_2().border_color(rgb(tk::text())).p(px(2.))),
+            )
+        };
+        let mut grid = div().flex().flex_wrap().gap(px(S2)).items_center();
         if allow_none {
             let on = current.is_none();
             grid = grid.child(
-                div()
-                    .id(("none", slot as usize))
-                    .size(px(26.))
-                    .rounded(px(7.))
-                    .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline_strong() })
-                    .bg(rgb(tk::surface()))
+                square(("none", slot as usize), on)
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("None").build(w, cx))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(tk::T11))
-                    .text_color(rgb(tk::text_soft()))
-                    .cursor_pointer()
-                    .child("∅")
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(if on { tk::R_CONTROL - 4.0 } else { tk::R_CONTROL }))
+                            .border_1()
+                            .border_color(ui::hairline_strong())
+                            .bg(rgb(tk::card()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(tk::text_soft()))
+                            .child(super::icons::close().size(px(14.))),
+                    )
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| v.set_color(slot, None, cx))),
             );
         }
         for (i, c) in palette.iter().copied().enumerate() {
             let on = current.is_some_and(|k| k[..3] == c[..3]);
             grid = grid.child(
-                // Selected: a light ring with a gap, readable on any swatch color.
-                div()
-                    .id(("sw", slot as usize * 100 + i))
-                    .size(px(26.))
-                    .p(px(2.))
-                    .rounded(px(8.))
-                    .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { gpui_kit::transparent_black() })
-                    .cursor_pointer()
-                    .child(div().size_full().rounded(px(5.)).bg(rgb(hex(c))).border_1().border_color(ui::hairline()))
+                square(("sw", slot as usize * 100 + i), on)
+                    .child(div().size_full().rounded(px(if on { tk::R_CONTROL - 4.0 } else { tk::R_CONTROL })).bg(rgb(hex(c))).border_1().border_color(ui::hairline_strong()))
                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                         let keep_alpha = v.color_get(slot).map(|k| k[3]).filter(|a| *a < 255 && slot != Slot::Solid);
                         v.set_color(slot, Some([c[0], c[1], c[2], keep_alpha.unwrap_or(c[3])]), cx)
@@ -133,7 +142,12 @@ impl EditorView {
             div()
                 .id(("custom", slot as usize))
                 .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Custom color").build(w, cx))
-                .child(ColorPicker::new(&self.pickers[&slot]).cursor_pointer().small().accessibility_label("Custom color")),
+                .relative()
+                .child(ColorPicker::new(&self.pickers[&slot]).cursor_pointer().with_size(px(tk::CONTROL_H)).accessibility_label("Custom color"))
+                // A plus until the color comes from here.
+                .when(!custom, |d| {
+                    d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(rgb(tk::text_soft())).child(super::icons::plus().size(px(tk::ICON_SM))))
+                }),
         )
     }
 
@@ -153,17 +167,38 @@ impl EditorView {
                 (label.into(), val == current, handler)
             })
             .collect();
-        ui::segmented(id, items)
+        // On the page, not on a card: the track takes the card gray.
+        ui::segmented(id, items).bg(rgb(tk::card()))
+    }
+
+    /// A choice as a card that opens its list (Head, Stroke).
+    fn choice<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        options: &[(T, &'static str)],
+        current: T,
+        cx: &mut Context<Self>,
+        on: fn(&mut EditorView, T, &mut Context<EditorView>),
+    ) -> AnyElement {
+        let value = options.iter().find(|(v, _)| *v == current).map_or("", |(_, l)| l);
+        let items = options
+            .iter()
+            .copied()
+            .map(|(val, label)| {
+                let handler: ui::OnClick = Box::new(cx.listener(move |v, _: &ClickEvent, _, cx| on(v, val, cx)));
+                (label.into(), val == current, handler)
+            })
+            .collect();
+        ui::choice_card(id, name, value, (tk::ASIDE_W - 2.0 * tk::S7 - S2 - 2.0) / 2.0, items, cx)
     }
 
     fn switch(&self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, f: fn(&mut EditorView, bool, &mut Context<EditorView>)) -> Div {
         let this = cx.entity().downgrade();
-        div().flex().items_center().justify_between().child(div().text_size(px(tk::T13)).child(label)).child(
-            Switch::new(id).cursor_pointer().large().checked(on).on_click(move |checked: &bool, _, cx| {
-                let checked = *checked;
-                let _ = this.update(cx, |v, cx| f(v, checked, cx));
-            }),
-        )
+        div().child(Switch::new(id).checked(on).label(label).on_click(move |checked: &bool, _, cx| {
+            let checked = *checked;
+            let _ = this.update(cx, |v, cx| f(v, checked, cx));
+        }))
     }
 
     fn hint(text: &str) -> Div {
@@ -174,33 +209,27 @@ impl EditorView {
         let ctx = context(self);
         let locked = self.selected().is_some_and(|o| o.locked);
         let title = match (self.selected().is_some(), ctx) {
-            (_, Tool::Background) => "Background".to_string(),
             (true, t) if locked => format!("{}, locked", t.label()),
             (_, t) => t.label().to_string(),
         };
+        let tip = match ctx {
+            _ if locked => "Unlock it to change it",
+            Tool::Arrow if self.selected().is_some() => "Drag the line to bend it",
+            Tool::Arrow | Tool::Line | Tool::Rect | Tool::RoundRect | Tool::Ellipse | Tool::Pen | Tool::Highlight if self.selected().is_none() => "Drag to draw",
+            Tool::Text if self.selected().is_none() => "Click to type",
+            _ => "",
+        };
         let head = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child(title))
-                .when(ctx != Tool::Background, |d| {
-                    d.child(
-                        div()
-                            .id("back-to-bg")
-                            .text_size(px(tk::T13))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(tk::text_soft()))
-                            .cursor_pointer()
-                            .hover(|d| d.text_color(rgb(tk::text())))
-                            .tab_index(0)
-                            .focus_visible(|s| s.shadow(ui::focus_ring()))
-                            .child("Back to background")
-                            .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
-                                v.select(None, w, cx);
-                                v.set_tool(Tool::Select, w, cx);
-                            })),
-                    )
-                });
+            .flex_none()
+            .px(px(tk::S7))
+            .pt(px(tk::S6))
+            .pb(px(S4))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(S2))
+            .child(ui::heading(title).min_w_0())
+            .when(!tip.is_empty(), |d| d.child(div().flex_none().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(tip)));
         BREAKS.with(|b| b.borrow_mut().clear());
         let body: Vec<AnyElement> = match ctx {
             Tool::Select => vec![Self::hint("Click an object to edit it. Drag the handles to resize or rotate.").into_any_element()],
@@ -266,52 +295,70 @@ impl EditorView {
             Tool::Background => self.background_panel(window, cx),
         };
         let breaks = BREAKS.with(|b| std::mem::take(&mut *b.borrow_mut()));
-        // The context as a stack of floating cards: the tool or selection, its sections, then
-        // Arrange for a selected object.
-        let mut cards = into_cards(head, body, breaks);
-        if let Some(o) = self.selected() {
-            let mut col = ui::card().p(px(S4)).flex().flex_col().gap(px(tk::S3));
-            let locked = o.locked;
-            let act = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::icon_button(id, icon, tip);
-            col = col.child(
-                ui::field(
-                    "Arrange",
-                    None,
-                    div()
-                        .flex()
-                        .gap(px(2.))
-                        .child(act("dup", super::icons::duplicate(), "Duplicate  ⌘D").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("duplicate", w, cx))))
-                        .child(act("front", super::icons::front(), "Bring to front  ⇧⌘]").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("front", w, cx))))
-                        .child(act("fwd", super::icons::forward(), "Bring forward  ⌘]").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("forward", w, cx))))
-                        .child(act("bwd", super::icons::backward(), "Send backward  ⌘[").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("backward", w, cx))))
-                        .child(act("back", super::icons::back(), "Send to back  ⇧⌘[").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("back", w, cx))))
-                        .child(
-                            act("lock", if locked { super::icons::unlock() } else { super::icons::lock() }, if locked { "Unlock  ⌘L" } else { "Lock  ⌘L" })
-                                .on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("lock", w, cx))),
-                        )
-                ),
-            );
-            // Destructive, so apart from the rest and in the danger color.
-            if !locked {
-                col = col.child(
-                    ui::danger_button("del", cx)
-                        .w_full()
-                        .icon(super::icons::trash())
-                        .label("Delete")
-                        .tooltip("Delete  ⌫")
-                        .on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("delete", w, cx))),
-                );
-            }
-            cards.push(col);
-        }
-        let col = div().flex().flex_col().gap(px(tk::S3)).pb(px(S2)).children(cards);
+        let body = into_groups(body, breaks);
+        // Always in reach at the bottom: back to the background, and the selected object's order.
+        let line = |name: &'static str, detail: String| {
+            [div().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).child(name), div().flex_none().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(detail)]
+        };
+        let background = (ctx != Tool::Background).then(|| {
+            ui::focusable(div().id("to-background").min_h(px(tk::BUTTON_M)).flex().items_center().justify_between().gap(px(S2)).rounded(px(tk::S2)).cursor_pointer().hover(|d| d.opacity(0.8)))
+                .children(line("Background and frame", self.frame_summary()))
+                .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
+                    v.select(None, w, cx);
+                    v.set_tool(Tool::Background, w, cx);
+                }))
+        });
+        let arrange = self.selected().is_some().then(|| {
+            let act = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str, what: &'static str, cx: &mut Context<Self>| {
+                ui::icon_button(id, icon, tip).on_click(cx.listener(move |v, _: &ClickEvent, w, cx| v.object_action(what, w, cx)))
+            };
+            use super::icons;
+            let n = self.doc.objects.len();
+            let buttons = div()
+                .flex()
+                .items_center()
+                .ml(px(-(S2 + 2.0)))
+                .child(act("dup", icons::duplicate(), "Duplicate  ⌘D", "duplicate", cx))
+                .child(act("front", icons::front(), "Bring to front  ⇧⌘]", "front", cx))
+                .child(act("fwd", icons::forward(), "Bring forward  ⌘]", "forward", cx))
+                .child(act("bwd", icons::backward(), "Send backward  ⌘[", "backward", cx))
+                .child(act("back", icons::back(), "Send to back  ⇧⌘[", "back", cx))
+                .child(act("lock", if locked { icons::unlock() } else { icons::lock() }, if locked { "Unlock  ⌘L" } else { "Lock  ⌘L" }, "lock", cx))
+                // Destructive, so apart from the rest and in the danger color.
+                .when(!locked, |d| {
+                    d.child(div().flex_1()).child(ui::danger_icon_button("del", icons::trash(), "Delete  ⌫", cx).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.object_action("delete", w, cx))))
+                });
+            div()
+                .child(div().min_h(px(tk::BUTTON_M)).flex().items_center().justify_between().gap(px(S2)).children(line("Arrange", format!("{n} object{}", if n == 1 { "" } else { "s" }))))
+                .child(buttons)
+        });
+        let footer = (background.is_some() || arrange.is_some()).then(|| {
+            div().flex_none().mx(px(tk::S7)).pt(px(tk::S3)).pb(px(tk::S6)).border_t_1().border_color(ui::hairline()).flex().flex_col().gap(px(tk::S1)).children(background).children(arrange)
+        });
         div()
-            .id("panel")
-            .w(px(tk::PANEL_W))
+            .w(px(tk::ASIDE_W))
             .flex_none()
             .h_full()
-            .overflow_y_scrollbar()
-            .child(col)
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(div().flex_1().min_h_0().child(div().id("panel").size_full().overflow_y_scrollbar().child(body.px(px(tk::S7)).pb(px(tk::S6)))))
+            .children(footer)
+    }
+
+    /// What the picture sits on ("Ember · window bar"), for the panel's last row.
+    fn frame_summary(&self) -> String {
+        let f = &self.doc.frame;
+        if !f.enabled && self.doc.board.is_none() {
+            return "Off".into();
+        }
+        let mut name = crate::studio::background_name(&f.background);
+        match f.window {
+            WindowStyle::None => {}
+            WindowStyle::Mac => name.push_str(" · window bar"),
+            WindowStyle::Browser => name.push_str(" · browser bar"),
+        }
+        name
     }
 
     fn arrow_panel(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -321,41 +368,52 @@ impl EditorView {
             _ => None,
         };
         let (style, head, double, dashed, shadow) = sel.as_ref().map_or((d.arrow_style, d.head, d.double, d.dashed, d.arrow_shadow), |a| (a.style, a.head, a.double, a.dashed, a.shadow));
-        let styles: Vec<(ArrowStyle, &'static str)> = ArrowStyle::ALL.iter().map(|s| (*s, if *s == ArrowStyle::Hand { "Hand" } else { s.label() })).collect();
-        let mut v = vec![
-            row(
-                "Type",
-                self.seg("arrow-style", &styles, style, cx, |v, st, _, cx| {
-                    v.defaults.arrow_style = st;
-                    v.edit_selected(cx, |o| {
-                        if let Kind::Arrow(a) = &mut o.kind {
-                            a.materialize();
-                            a.style = st;
-                            if st == ArrowStyle::Hand && a.roughness == 0.0 {
-                                a.roughness = 0.5;
-                            }
+        let attach = d.attach;
+        let styles = ArrowStyle::ALL.into_iter().enumerate().map(|(i, st)| {
+            let icon = match st {
+                ArrowStyle::Curved => super::icons::arrow_curved(),
+                ArrowStyle::Straight => super::icons::arrow_straight(),
+                ArrowStyle::Elbow => super::icons::arrow_elbow(),
+                ArrowStyle::Hand => super::icons::arrow_sketch(),
+            };
+            ui::icon_choice(("arrow-style", i), icon, st.label(), st == style).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                v.defaults.arrow_style = st;
+                v.edit_selected(cx, |o| {
+                    if let Kind::Arrow(a) = &mut o.kind {
+                        a.materialize();
+                        a.style = st;
+                        if st == ArrowStyle::Hand && a.roughness == 0.0 {
+                            a.roughness = 0.5;
                         }
-                    });
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
+                    }
+                });
+                cx.notify();
+            }))
+        });
+        let styles = div().flex().gap(px(S2)).children(styles);
+        let head = self.choice("head", "Head", &[(Head::Filled, "Filled"), (Head::Open, "Open"), (Head::None, "None")], head, cx, |v, h, cx| {
+            v.defaults.head = h;
+            v.edit_selected(cx, |o| {
+                if let Kind::Arrow(a) = &mut o.kind {
+                    a.head = h
+                }
+            });
+            cx.notify();
+        });
+        let stroke = self.choice("stroke", "Stroke", &[(false, "Solid"), (true, "Dashed")], dashed, cx, |v, on, cx| {
+            v.defaults.dashed = on;
+            v.edit_selected(cx, |o| {
+                if let Kind::Arrow(a) = &mut o.kind {
+                    a.dashed = on
+                }
+            });
+            cx.notify();
+        });
+        let mut v = vec![
+            row("Type", styles).into_any_element(),
             row("Color", self.swatches(Slot::Stroke, false, &super::view::palette(), cx)).into_any_element(),
             self.slider(Prop::Width, "Thickness", cx).into_any_element(),
-            row(
-                "Head",
-                self.seg("head", &[(Head::Filled, "Filled"), (Head::Open, "Open"), (Head::None, "None")], head, cx, |v, h, _, cx| {
-                    v.defaults.head = h;
-                    v.edit_selected(cx, |o| {
-                        if let Kind::Arrow(a) = &mut o.kind {
-                            a.head = h
-                        }
-                    });
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-            self.slider(Prop::HeadSize, "Head size", cx).into_any_element(),
+            div().flex().gap(px(S2 + 2.0)).child(head).child(stroke).into_any_element(),
             self.switch("double", "Double ended", double, cx, |v, on, cx| {
                 v.defaults.double = on;
                 v.edit_selected(cx, |o| {
@@ -366,13 +424,8 @@ impl EditorView {
                 cx.notify();
             })
             .into_any_element(),
-            self.switch("dashed", "Dashed", dashed, cx, |v, on, cx| {
-                v.defaults.dashed = on;
-                v.edit_selected(cx, |o| {
-                    if let Kind::Arrow(a) = &mut o.kind {
-                        a.dashed = on
-                    }
-                });
+            self.switch("attach", "Attach ends to objects", attach, cx, |v, on, cx| {
+                v.defaults.attach = on;
                 cx.notify();
             })
             .into_any_element(),
@@ -386,6 +439,7 @@ impl EditorView {
                 cx.notify();
             })
             .into_any_element(),
+            self.slider(Prop::HeadSize, "Head size", cx).into_any_element(),
             self.slider(Prop::Roughness, "Roughness", cx).into_any_element(),
         ];
         if sel.is_some() {
@@ -549,9 +603,9 @@ impl EditorView {
             .flex()
             .flex_col()
             .gap(px(S2))
-            .child(Button::new("p-compare").cursor_pointer().secondary().small().w_full().label("Compare two screenshots").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::Compare, cx))))
-            .child(Button::new("p-side").cursor_pointer().secondary().small().w_full().label("Side by side").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::SideBySide, cx))))
-            .child(Button::new("p-single").cursor_pointer().secondary().small().w_full().label("Single callout").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::SingleCallout, cx))));
+            .child(ui::small_button("p-compare", cx).w_full().label("Compare two screenshots").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::Compare, cx))))
+            .child(ui::small_button("p-side", cx).w_full().label("Side by side").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::SideBySide, cx))))
+            .child(ui::small_button("p-single", cx).w_full().label("Single callout").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.apply_preset(super::view::Preset::SingleCallout, cx))));
         let Some(board) = self.doc.board.clone() else {
             v.push(Self::hint("Add more pictures to merge them with this screenshot: stack them, put them side by side or place them freely. Drop files on the canvas or paste with ⌘V too.").into_any_element());
             v.push(add.into_any_element());
@@ -615,10 +669,7 @@ impl EditorView {
             );
             v.push(row("Separator", self.swatches(Slot::Separator, true, &super::view::palette(), cx)).into_any_element());
             v.push(
-                Button::new("b-swap")
-                    .cursor_pointer()
-                    .secondary()
-                    .small()
+                ui::small_button("b-swap", cx)
                     .w_full()
                     .label("Swap order")
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
@@ -655,10 +706,7 @@ impl EditorView {
                 .into_any_element(),
         );
         v.push(
-            Button::new("b-fit")
-                .cursor_pointer()
-                .secondary()
-                .small()
+            ui::small_button("b-fit", cx)
                 .w_full()
                 .label("Fit to pictures")
                 .selected(!fixed)
@@ -699,7 +747,7 @@ impl EditorView {
                         .py_1()
                         .rounded(px(8.))
                         .bg(rgb(tk::warning_bg()))
-                        .text_size(px(tk::T11))
+                        .text_size(px(tk::T12))
                         .text_color(rgb(tk::warning()))
                         .child(format!("Low resolution: shown at {:.1}× its pixels", img.scale()))
                         .into_any_element(),
@@ -821,7 +869,7 @@ impl EditorView {
                     .items_center()
                     .justify_center()
                     .rounded(px(8.))
-                    .text_size(px(tk::T24))
+                    .text_size(px(tk::T20))
                     .cursor_pointer()
                     .when(on, |d| d.bg(rgb(tk::card())))
                     .hover(|d| d.bg(rgb(tk::card())))
@@ -884,7 +932,7 @@ impl EditorView {
             let cat = category(&src);
             if cat != last_cat && stickers::CATEGORIES.contains(&cat) {
                 last_cat = cat;
-                grid = grid.child(div().w_full().pt_1().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(cat));
+                grid = grid.child(div().w_full().pt_1().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(cat));
             }
             let on = src == current;
             let thumb = self.thumbs.get(&src).cloned();
@@ -895,7 +943,7 @@ impl EditorView {
                     .p(px(6.))
                     .rounded(px(10.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::accent())) } else { ui::hairline() })
                     .bg(rgb(tk::card()))
                     .cursor_pointer()
                     .children(thumb.map(|t| img(t).size_full().rounded(px(8.)).object_fit(ObjectFit::Contain)))
@@ -1030,42 +1078,38 @@ impl EditorView {
     fn crop_panel(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let presets: [(Option<f32>, &'static str); 5] =
             [(None, "Free"), (Some(1.0), "1:1"), (Some(4.0 / 5.0), "4:5"), (Some(16.0 / 9.0), "16:9"), (Some(9.0 / 16.0), "9:16")];
-        let mut seg = div().flex().flex_wrap().gap_1();
-        for (i, (a, label)) in presets.into_iter().enumerate() {
-            seg = seg.child(
-                Button::new(("aspect", i)).cursor_pointer().secondary().small().label(label).selected(self.crop_aspect == a).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                    v.crop_aspect = a;
-                    if let Some(a) = a {
-                        v.doc_action(|d| d.crop_to_aspect(a), cx);
-                    }
-                    cx.notify();
-                })),
-            );
-        }
+        let seg = self.seg("aspect", &presets, self.crop_aspect, cx, |v, a, _, cx| {
+            v.crop_aspect = a;
+            if let Some(a) = a {
+                v.doc_action(|d| d.crop_to_aspect(a), cx);
+            }
+            cx.notify();
+        });
         let c = self.doc.crop;
-        let ib = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::secondary_button(id).w(px(ui::ICON_BTN)).px(px(0.)).icon(icon).tooltip(tip);
+        let ib = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::disc_button(id, icon, tip, cx);
         vec![
             row("Aspect", seg).into_any_element(),
             row(
                 "Rotate and flip",
                 div()
                     .flex()
-                    .gap_1()
+                    .gap(px(S2))
                     .child(ib("rot-l", super::icons::rotate_left(), "Rotate left").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.doc_action(|d| d.rotate_image(false), cx))))
                     .child(ib("rot-r", super::icons::rotate_right(), "Rotate right").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.doc_action(|d| d.rotate_image(true), cx))))
                     .child(ib("flip-h", super::icons::flip_h(), "Flip horizontally").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.doc_action(|d| d.flip(true), cx))))
                     .child(ib("flip-v", super::icons::flip_v(), "Flip vertically").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.doc_action(|d| d.flip(false), cx)))),
             )
             .into_any_element(),
-            div().text_size(px(tk::T13)).child(format!("{} × {} px", c.w.round(), c.h.round())).into_any_element(),
             div()
                 .flex()
-                .gap_2()
-                .child(Button::new("crop-reset").cursor_pointer().secondary().small().label("Reset").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                .items_center()
+                .gap(px(S2))
+                .child(div().flex_1().text_size(px(tk::T13)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).child(format!("{} × {} px", c.w.round(), c.h.round())))
+                .child(ui::secondary_button("crop-reset").label("Reset").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                     v.crop_aspect = None;
                     v.doc_action(|d| d.reset_crop(), cx)
                 })))
-                .child(Button::new("crop-done").cursor_pointer().primary().small().label("Done  ↵").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.set_tool(Tool::Select, w, cx))))
+                .child(ui::paper_button("crop-done", cx).h(px(tk::BUTTON_M)).px(px(S4)).label("Done  ↵").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.set_tool(Tool::Select, w, cx))))
                 .into_any_element(),
             Self::hint("Drag the frame or its handles. Drag past the image edge to add canvas around it.").into_any_element(),
         ]
@@ -1078,7 +1122,7 @@ impl EditorView {
         if self.doc.board.is_some() {
             return vec![
                 Self::hint("The background fills the canvas around the pictures. Set the space around them in Layout.").into_any_element(),
-                self.bg_picker.clone().into_any_element(),
+                ui::card().p(px(S4)).child(self.bg_picker.clone()).into_any_element(),
             ];
         }
         let mut v = vec![self
@@ -1088,10 +1132,10 @@ impl EditorView {
         // Always here: picking one turns the background on, no switch needed first.
         if !f.enabled {
             v.push(Self::hint("Pick a background to add it, with padding, rounded corners and a shadow.").into_any_element());
-            v.push(self.bg_picker.clone().into_any_element());
+            v.push(ui::card().p(px(S4)).child(self.bg_picker.clone()).into_any_element());
             return v;
         }
-        v.push(self.bg_picker.clone().into_any_element());
+        v.push(ui::card().p(px(S4)).child(self.bg_picker.clone()).into_any_element());
         section(&mut v, "Frame");
         v.push(self.slider(Prop::Padding, "Padding", cx).into_any_element());
         v.push(self.slider(Prop::Corner, "Corner radius", cx).into_any_element());
@@ -1151,7 +1195,7 @@ impl EditorView {
             v.push(Self::hint("The screenshot is centered and fitted inside. Press Enter to apply.").into_any_element());
         }
         let (w, h) = self.doc.layout().canvas;
-        v.push(div().text_size(px(tk::T11)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).child(format!("Output {w} × {h} px")).into_any_element());
+        v.push(div().text_size(px(tk::T12)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).child(format!("Output {w} × {h} px")).into_any_element());
         v
     }
 }

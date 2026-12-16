@@ -11,24 +11,42 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
 `editor::view::RenderState`, …), never a set of booleans. Debug builds print
 `state invariant broken: …` on stderr when `Stage` and its data disagree.
 
-- `src/theme.rs`: every design token. Dark only this release (`LIGHT` is kept for later):
-  void, surface, card, raised, line, text, text-soft, text-faint, violet, violet-soft,
-  violet-wash, rec, success/warning/error. Neutrals carry no tint; violet is the one accent
-  (fills; violet-soft for violet text); rec red only on the recording dot and Stop. Type:
-  Manrope 500..800 (static instances bundled), sizes `T11`..`T44`, headline 44/800. Radii:
-  `R_STAGE` 28 (media, stage), `R_PANEL` 20 (floating cards), `R_CONTROL` 12 (inputs,
-  swatches); buttons, chips, tabs and the tool pill are `rounded_full`. Cards are flat (color
-  and a 1 px line); only popovers and the tool pill get the soft shadow. Views never hold a
-  hex value or a raw size.
-- `src/ui.rs`: the shared components (`primary_button` = the one white pill per screen,
-  `secondary_button`, `ghost_button`, `violet_button`, `card` + `spring_in`, `section` (a card),
-  `pill_tabs`, `segmented`, `chip`, `swatch`, `popover`/`menu`, `toast_pill`, `dialog`,
-  `focusable` with the 2 px white focus ring, `danger_button`/`danger_icon_button`/
-  `danger_menu_item` for anything that deletes). Kit buttons go through `ui::sized` so their
-  icons draw at `tk::ICON` (22 px; Lucide at a 2.5 px stroke). Switches are `.large()`,
-  inputs `.large()`, sliders are `ui::slider` (a light track that fills lighter).
-- `src/studio.rs`: the recording screen (hero headline, true-aspect preview, Record pill,
-  floating cards around it; docks into one column below 1200 px).
+- `src/theme.rs`: every design token (after the "Clipper desktop redesign" canvas). Dark only
+  this release (`LIGHT` is kept for later): void (the page), surface, card, raised, pressed,
+  line, text, text-soft, text-faint; neutrals carry no tint. One accent, orange `#FF6039`: the
+  primary action, what's on or selected, progress, the recording dot. Ink text on it
+  (`on_accent`); `accent_soft` is its hover. The brown hero band has its own set (`hero`,
+  `hero_chip`, `hero_text`, `hero_line`). Deletes are `error` text on dark, never a second fill
+  color. Type: Inter (static instances bundled) and "Inter Clipper Display" (`tk::display()`,
+  tight tracking baked in, because GPUI has no letter spacing) for headlines and titles; sizes
+  `T11`..`T46`. Radii: `R_STAGE` 28 (media), `R_PANEL` 20 (hero, stage, popovers), `R_TILE` 14
+  (cards, tiles, sliders), `R_CONTROL` 12 (inputs, swatches); buttons, chips and tabs are
+  `rounded_full`. Cards are flat; only popovers, the tool pill and overlays get the soft shadow.
+  Views never hold a hex value or a raw size.
+- `src/ui.rs`: the shared components. Page furniture: `page_header` + `page_title`, `hero` +
+  `hero_eyebrow` + `headline` + `tile`/`tiles` (`hero_fit` decides what fits), `split_page`,
+  `aside` (the column of cards), `setting_row`/`setting_link` with `ring_icon`, `info_card`, `tag`.
+  Buttons: `primary_button` (the one orange pill per screen), `secondary_button`, `hero_button`
+  (on the hero), `small_button` (on the page), `card_button` (on a card), `paper_button` (white),
+  `disc_button`/`icon_button`, `danger_button`/`danger_icon_button`/`danger_menu_item` for
+  anything that deletes. Choices: `pill_tabs`, `segmented`, `choice_card`, `icon_choice`, `picker`,
+  `chip`, `swatch`. Also `card`, `popover`/`menu`, `toast_pill`, `dialog`, `focusable` (the focus
+  ring), `slider`/`slider_sized` (drag anywhere; the track is page color on a card, card color on
+  the page). Kit buttons go through `ui::sized`. GPUI clips to rectangles: round the children of a
+  rounded box yourself.
+- `src/nav.rs`: the sidebar every window shares (a rail of icons below 1240 px) and the way other
+  windows reach the main one (`nav::go`, `nav::with_main`). Library, Record, Image tools and
+  Teleprompter are pages of the main window (`Screen` in `main.rs`); "Screenshots" is the Library
+  with its filter set, and the screenshot editor is a window of its own with the same sidebar.
+- `src/studio.rs` (the Record page), `src/edit_page.rs` (the editor: hero with the preview, timeline,
+  and a column that shows the transcript or a settings `Panel`), `src/export_page.rs` (Export:
+  formats, settings, and the running export; a page, not a dialog), `src/teleprompter_panel.rs` (the
+  Teleprompter page), `src/welcome.rs` + `src/permissions.rs` (the first-launch page: shown once,
+  while Screen Recording isn't allowed). `src/art.rs` draws the hero tiles and the logo from
+  `assets/art`; `src/mascot.rs` the app icon and the sidebar's mascot.
+- `src/control_bar.rs`: the recording bar. Its window follows its size (wider while paused, taller
+  with the "webcam disconnected" notice). Resizing a GPUI window from its own update needs
+  `window.bounds_changed(cx)` after the frame is set.
 - Recordings live in `~/Library/Application Support/Clipper/recordings` (`recorder::working_root`)
   until exported; the save folder only gets exports. Older `~/Movies/Clipper/.sessions` are moved
   there at launch.
@@ -45,7 +63,7 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   `spring` (fixed-step springs, one `MOTION` config), `machine` (states, choreography),
   `layout` (shapes, snap points), `platform` (window flags behind a trait), `view` (the
   window). `src/teleprompter/`: scripts store and the scroll engine; `src/teleprompter_panel.rs`
-  is the Settings group and the glue to `Clipper`. Island colors: `tk::island`. At the top-center snap the island docks: it hangs from the
+  is its page and the glue to `Clipper`. Island colors: `tk::island`. At the top-center snap the island docks: it hangs from the
   top edge of the screen as a notch (flat top, concave ears, `layout::outline`), drawn as a path.
 - `src/redact.rs`: blur boxes (blur / pixelate / solid) that hide sensitive parts of a recording:
   a box in screen fractions (follows zooms) over a raw-time span; lanes, the preview patch and
@@ -64,8 +82,9 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   the `Masker` trait; `onnx` (ort, CPU unless the `coreml` feature); `refine` (guided upsample,
   shift, feather, brushes, spill, compose; pure, tested); `vision` drives `helpers/vision.swift`.
   Models download through `models::Download::start_one` (resume, SHA256, delete).
-- `src/tools/`: the Image tools window (Compress, Convert, Remove background, Merge to PDF), opened from
-  the Library (Tools, Create, picked cards) and the editor (More → Remove background).
+- `src/tools/`: the Image tools page (Compress, Convert, Remove background, Merge to PDF), opened from
+  the sidebar, the Library (Tools, Create, picked cards) and the editor (More → Remove
+  background). While a recording is open it gets a window of its own.
   `redaction_tests.rs` proves redactions survive every tool; `perf.rs` holds the opt-in timings.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
@@ -84,16 +103,17 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_BLUR_DEMO=1` | With `CLIPPER_OPEN`: add a blur, a pixelate and a solid box (not saved), the first selected. |
 | `CLIPPER_PANEL=<scene\|layout\|zoom\|captions\|output>` | Open the recording setup on a settings tab. |
 | `CLIPPER_STUDIO=1` | Open the recording setup instead of the Library. |
+| `CLIPPER_PAGE=<welcome\|screenshots\|tools\|teleprompter>` | Start on that page. (Any `CLIPPER_…` variable also keeps the first-launch page away.) |
 | `CLIPPER_SIZE=WxH` | Initial window size (clamped to the 1100x680 minimum). |
 | `CLIPPER_BG=<gradient\|animated\|image\|color>` | Pick a background type. |
 | `CLIPPER_RATIO=16:9`, `CLIPPER_PLACEMENT=<circle\|square\|split>`, `CLIPPER_SPLIT=<0..1>`, `CLIPPER_FAKE_CAM=1` | Layout and a test-card webcam without a camera. |
 | `CLIPPER_CAPTIONS=1`, `CLIPPER_CAP_MODEL=<id>`, `CLIPPER_FAKE_CAPTIONS=<session dir>` | Captions on, model, a long sample transcript (not saved). |
 | `CLIPPER_SELECT=1` | Open the region selector. |
 | `CLIPPER_DEMO=1` (+ `CLIPPER_EXPORT=1`) | Record ~9 s of the screen, pause/mute/stop, optionally open Export. Records the real screen. |
-| `CLIPPER_BAR=1` | Show the recording control bar without recording (drag it by its grip). |
+| `CLIPPER_BAR=<1\|paused\|lost>` | Show the recording control bar without recording: running, paused, or with the webcam disconnected. |
 | `CLIPPER_SHOT=<full\|region\|window>` | Take a screenshot at launch. |
 | `CLIPPER_CARDS=a.png,b.png` | Show the after-capture cards (bottom left) for those pictures. |
-| `CLIPPER_EDIT=<image>`, `CLIPPER_EDIT_TOOL`, `CLIPPER_EDIT_SEL` | Open the image editor on a file, with a tool or selection. |
+| `CLIPPER_EDIT=<image>`, `CLIPPER_EDIT_TOOL`, `CLIPPER_EDIT_SEL` | Open the image editor on a file, with a tool (its shortcut key, like `a`) or selection. |
 | `CLIPPER_EDIT_EXPORT=1`, `CLIPPER_EXPORT_FORMAT=<png\|jpg\|heic\|tiff\|pdf\|webp>` | With `CLIPPER_EDIT`: open the Export popover, on a format (not saved). |
 | `CLIPPER_EDIT_MENU=<more\|shortcuts>` | With `CLIPPER_EDIT`: open the header's "…" menu or the shortcuts popover. |
 | `CLIPPER_NO_HEIC=1` | Act as if this Mac can't write HEIC (the option shows disabled). |
@@ -109,7 +129,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
-| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. |
+| `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. They go to the main window, or to the image editor with `CLIPPER_EDIT`, or the region selector with `CLIPPER_SELECT`. |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and
 `preview/` next to the recording (the raw files are never modified).

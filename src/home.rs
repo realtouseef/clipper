@@ -6,17 +6,17 @@
 //! on disk (`~/Library/Caches/Clipper/thumbs`); only the cards in view are laid out as
 //! elements, and decoded thumbnails far from the view are released.
 
+use crate::art::Drawing;
 use crate::editor::icons;
 use crate::screenshot::library as shots;
 use crate::theme as tk;
 use crate::ui;
-use gpui_kit::component::{Disableable, Sizable};
-use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::Sizable;
 use gpui_kit::{AnimationExt, Focusable};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage, ScrollHandle, SharedString,
+    App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage, ScrollHandle, SharedString,
     Subscription, Task, WeakEntity, Window, div, img, point, px, rgb,
 };
 use std::collections::{HashMap, HashSet};
@@ -189,17 +189,25 @@ pub fn scan(sessions: &Path, exports: &Path, screenshots: &Path) -> Vec<Item> {
 
 // ---------- masonry ----------
 
-/// Search field height.
-const SEARCH_H: f32 = 48.0;
 /// Room under each card for its name and kind.
 const LABEL_H: f32 = 44.0;
+/// Space between cards.
+const CARD_GAP: f32 = 18.0;
+/// The hero band, and where the grid starts in the page (all of it scrolls): the hero with
+/// its margins, the divider, then the section's title row.
+const HERO_H: f32 = 276.0;
+const GRID_TOP: f32 = tk::S7 + HERO_H + tk::S7 + 1.0 + tk::S6 + ui::ICON_BTN + tk::S5;
+/// The Tools column.
+const ASIDE_W: f32 = 320.0;
+/// Room left under the grid, so the pick bar never covers the last row.
+const GRID_END: f32 = 96.0;
 
 /// Card placement for a grid `width` wide: 2 to 6 columns, `gap` between, each card in the
 /// shortest column at its own aspect (clamped so a sliver or a banner stays usable), with
 /// `label` px under each card for its name (as on Pinterest).
 /// Returns (columns, media rects as (x, y, w, h), total height).
 pub fn masonry(aspects: &[f32], width: f32, gap: f32, label: f32) -> (usize, Vec<(f32, f32, f32, f32)>, f32) {
-    const MIN_CARD: f32 = 220.0;
+    const MIN_CARD: f32 = 186.0;
     let cols = (((width + gap) / (MIN_CARD + gap)).floor() as usize).clamp(2, 6);
     let cw = ((width - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
     let mut heights = vec![0.0f32; cols];
@@ -354,9 +362,6 @@ enum Toast {
 #[derive(Clone, PartialEq)]
 enum Overlay {
     None,
-    Create,
-    /// The Tools menu (image tools).
-    Tools,
     /// The "…" menu of a card.
     Menu(PathBuf),
     Rename(PathBuf),
@@ -388,14 +393,14 @@ pub struct Library {
     focus: FocusHandle,
     /// Recordings, exports and screenshots folders (set by the main window).
     folders: (PathBuf, PathBuf, PathBuf),
-    /// The screenshot shortcut, shown in the Create menu.
-    shot_key: String,
+    /// The screenshot and stop shortcuts, shown in the header.
+    keys: (String, String),
     _scan: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl Library {
-    pub fn new(clipper: WeakEntity<crate::Clipper>, exports: PathBuf, screenshots: PathBuf, shot_key: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(clipper: WeakEntity<crate::Clipper>, exports: PathBuf, screenshots: PathBuf, keys: (String, String), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let subs = vec![
@@ -432,7 +437,7 @@ impl Library {
             toast_seq: 0,
             focus: cx.focus_handle(),
             folders: (crate::recorder::working_root(), exports, screenshots),
-            shot_key,
+            keys,
             _scan: None,
             _subs: subs,
         }
@@ -440,6 +445,20 @@ impl Library {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// Shows one kind of item (the sidebar's Library and Screenshots).
+    pub fn set_filter(&mut self, f: Filter, cx: &mut Context<Self>) {
+        if self.filter != f {
+            self.filter = f;
+            self.cursor = None;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
+    pub fn filter(&self) -> Filter {
+        self.filter
     }
 
     /// The save folder or screenshots folder changed.
@@ -747,9 +766,9 @@ impl Library {
         if list.is_empty() {
             return;
         }
-        let width = f32::from(self.scroll.bounds().size.width).max(400.0);
+        let width = self.grid_width(window);
         let aspects: Vec<f32> = list.iter().map(|i| self.aspect(i)).collect();
-        let (_, rects, _) = masonry(&aspects, width, tk::S4, LABEL_H);
+        let (_, rects, _) = masonry(&aspects, width, CARD_GAP, LABEL_H);
         let cur = self.cursor.unwrap_or(0).min(list.len() - 1);
         // Arrow keys move to the nearest card in that direction.
         let pick = |dx: f32, dy: f32| -> Option<usize> {
@@ -795,6 +814,8 @@ impl Library {
             self.cursor = Some(i);
             // Keep it in view.
             let (_, y, _, h) = rects[i];
+            let y = y + GRID_TOP;
+            let h = h + LABEL_H;
             let view = f32::from(self.scroll.bounds().size.height);
             let off = -f32::from(self.scroll.offset().y);
             if y < off {
@@ -809,226 +830,292 @@ impl Library {
 
     // ---------- render pieces ----------
 
-    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let create_open = self.overlay == Overlay::Create;
-        // While the Library is empty its own "Record screen" is the one white pill.
-        let empty = self.scanned && self.items.is_empty();
-        div()
-            .h(px(tk::HEADER_H + 8.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(tk::S4))
-            .pl(px(tk::TRAFFIC_INSET))
-            .pr(px(tk::S6))
-            .child(
-                div().flex_none().text_size(px(tk::T18)).font_weight(FontWeight::EXTRA_BOLD).child(crate::APP_NAME),
-            )
-            .child(
-                div().flex_1().flex().justify_center().child(
-                    // A big, easy search field (Pinterest's is the widest thing in its bar).
-                    div()
-                        .w_full()
-                        .max_w(px(640.))
-                        .h(px(SEARCH_H))
-                        .flex()
-                        .items_center()
-                        .gap(px(tk::S2))
-                        .pl(px(tk::S4))
-                        .pr(px(tk::S2))
-                        .rounded_full()
-                        .bg(rgb(tk::card()))
-                        .border_1()
-                        .border_color(ui::hairline())
-                        .child(icons::search().size(px(tk::ICON)).text_color(rgb(tk::text_soft())))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).cleanable(true).large().text_size(px(tk::T15)))),
-                ),
-            )
-            .child(
-                ui::secondary_button("tools")
-                    .h(px(tk::BUTTON_H))
-                    .px(px(tk::S4))
-                    .icon(icons::sparkles().size(px(tk::ICON)))
-                    .label("Tools")
-                    .tooltip("Compress, remove backgrounds, merge into a PDF")
-                    .on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.overlay = if l.overlay == Overlay::Tools { Overlay::None } else { Overlay::Tools };
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div().relative().child(
-                    // The screen's one white pill: Create, with its menu.
-                    if empty { ui::secondary_button("create").h(px(tk::BUTTON_H)).px(px(tk::S6)) } else { ui::primary_button("create") }
-                        .icon(icons::plus().size(px(tk::ICON)))
-                        .label("Create")
-                        .tooltip("Create")
-                        .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
-                            l.overlay = if create_open { Overlay::None } else { Overlay::Create };
-                            cx.notify();
-                        })),
-                ),
-            )
+    /// Width of the grid: the page without the Tools column and the margins.
+    fn grid_width(&self, window: &Window) -> f32 {
+        let page = f32::from(window.viewport_size().width) - crate::nav::width(window);
+        (page - ASIDE_W - tk::PAGE_X * 2.0).max(380.0)
     }
 
-    fn filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Search on the left; on the right the two shortcuts that work from anywhere, and Import.
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = |icon: gpui_kit::component::Icon, fill: u32, label: String| {
+            div()
+                .h(px(36.))
+                .pl(px(tk::S1 + 1.0))
+                .pr(px(tk::S3 + 2.0))
+                .flex()
+                .items_center()
+                .gap(px(tk::S2))
+                .rounded_full()
+                .text_size(px(tk::T13))
+                .text_color(rgb(tk::text()))
+                .child(div().size(px(26.)).flex_none().rounded_full().bg(rgb(fill)).flex().items_center().justify_center().child(icon.size(px(14.)).text_color(rgb(tk::INK))))
+                .child(label)
+        };
+        let keys = div()
+            .flex()
+            .items_center()
+            .p(px(tk::S1))
+            .rounded_full()
+            .bg(rgb(tk::card()))
+            .child(
+                ui::focusable(key(icons::corners(), tk::accent(), format!("{} screenshot", self.keys.0)).id("key-shot").cursor_pointer().hover(|d| d.bg(rgb(tk::pressed()))).tooltip(crate::tip("Take a screenshot")))
+                    .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx)))),
+            )
+            .child(ui::vdivider(20.).mx(px(tk::S1)).bg(rgb(tk::line_strong())))
+            .child(key(icons::stop(), tk::PAPER, format!("{} stop", self.keys.1)).id("key-stop").tooltip(crate::tip("Stops a recording from any app")));
+        let search = div()
+            .w_full()
+            .max_w(px(480.))
+            .flex()
+            .items_center()
+            .gap(px(tk::S2))
+            .child(icons::search().size(px(tk::ICON)).text_color(rgb(tk::text_soft())))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).cleanable(true).text_size(px(tk::T14))));
+        let import = ui::secondary_button("import")
+            .icon(icons::import())
+            .label("Import")
+            .tooltip("Edit images from your Mac")
+            .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.with_clipper(cx, |c, cx| c.choose_images(cx))));
+        ui::page_header(search, div().flex().items_center().gap(px(tk::S4)).child(keys).child(import))
+    }
+
+    /// The band at the top: what the app is for, its two actions, and three ways to start.
+    fn hero(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = f32::from(window.viewport_size().width) - crate::nav::width(window) >= 980.0;
+        let me = cx.weak_entity();
+        let record = move |ratio: crate::layout::Ratio| {
+            let me = me.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = me.update(cx, |l, cx| {
+                    l.with_clipper(cx, move |c, cx| {
+                        c.set_ratio(ratio, cx);
+                        c.show_studio(cx);
+                    })
+                });
+            }
+        };
+        let shot = || cx.listener(|l: &mut Self, _: &ClickEvent, _, cx| l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx)));
+        let shot_tile = ui::tile("t-shot", 3, "Screenshot\nto edit", Drawing::Screenshot, false).on_click(shot());
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(tk::S4 - 2.0))
+            .child(ui::hero_eyebrow("Vertical demos with captions, webcam and zoom"))
+            .child(ui::headline("Record once.\nPost everywhere.", if wide { tk::T46 } else { tk::T36 }))
+            .child(
+                div()
+                    .pt(px(tk::S3))
+                    .flex()
+                    .gap(px(tk::S3))
+                    .child(
+                        ui::primary_button("hero-record")
+                            .child(div().size(px(10.)).rounded_full().bg(rgb(tk::on_accent())))
+                            .child("Record screen")
+                            .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.with_clipper(cx, |c, cx| c.show_studio(cx)))),
+                    )
+                    .child(ui::hero_button("hero-shot", cx).icon(icons::corners()).label("Take screenshot").on_click(shot())),
+            );
+        let tiles = vec![
+            ui::tile("t-vertical", 1, "Vertical\n9:16", Drawing::Vertical, false).on_click(record(crate::layout::Ratio::Portrait)),
+            ui::tile("t-landscape", 2, "Landscape\n16:9", Drawing::Landscape, true).on_click(record(crate::layout::Ratio::Landscape)),
+            shot_tile,
+        ];
+        ui::hero().h(px(HERO_H)).pl(px(36.)).child(text).child(ui::tiles(wide, tiles))
+    }
+
+    fn filters(&self, cx: &mut Context<Self>) -> Div {
         let items = Filter::ALL
             .into_iter()
             .map(|f| {
                 let on: ui::OnClick = Box::new(cx.listener(move |l, _: &ClickEvent, _, cx| {
                     l.filter = f;
                     l.cursor = None;
-                    l.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }));
                 (SharedString::from(f.label()), self.filter == f, on)
             })
             .collect();
-        div().px(px(tk::S6)).pb(px(tk::S4)).child(ui::pill_tabs("lib-filter", items))
+        ui::pill_tabs("lib-filter", items)
     }
 
-    fn create_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shot_key = self.shot_key.clone();
-        // Each choice says what it makes, in one line under its name.
-        let row = |id: &'static str, icon: gpui_kit::component::Icon, title: &'static str, detail: String| {
-            ui::focusable(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap(px(tk::S3))
-                    .p(px(tk::S2))
-                    .rounded(px(tk::R_CONTROL + 4.0))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(tk::raised()))),
-            )
-            .child(
-                div()
-                    .size(px(tk::BUTTON_H))
-                    .flex_none()
-                    .rounded(px(tk::R_CONTROL))
-                    .bg(rgb(tk::raised()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon.size(px(tk::ICON)).text_color(rgb(tk::text()))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(div().text_size(px(tk::T15)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).child(title))
-                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(detail)),
-            )
-        };
-        div()
-            .absolute()
-            .top(px(tk::HEADER_H + tk::S2))
-            .right(px(tk::S6))
-            .occlude()
-            .child(
-                ui::popover()
-                    .w(px(360.))
-                    .p(px(tk::S2))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().px(px(tk::S2)).pt(px(tk::S2)).pb(px(tk::S1)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text_soft())).child("Create"))
-                    .child(row("c-record", icons::record(), "Record screen", "With your webcam, captions and zooms".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.overlay = Overlay::None;
-                        l.with_clipper(cx, |c, cx| c.show_studio(cx));
-                    })))
-                    .child(row("c-shot", icons::camera(), "Take screenshot", format!("A region, a window or the full screen ({shot_key})")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.overlay = Overlay::None;
-                        l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx));
-                    })))
-                    .child(row("c-import", icons::import(), "Import", "Edit images from your Mac".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.overlay = Overlay::None;
-                        l.with_clipper(cx, |c, cx| c.choose_images(cx));
-                    })))
-                    .child(row("c-compress", icons::minimize(), "Compress images", "Smaller PNG, JPG and WebP files".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Compress, cx))))
-                    .child(row("c-convert", icons::convert(), "Convert images", "PNG, JPG, WebP, HEIC, AVIF and more".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Convert, cx))))
-                    .child(row("c-cutout", icons::scissors(), "Remove background", "Cut out the subject of a picture".into()).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(crate::tools::Mode::Cutout, cx))))
-                    .with_animation("create-menu", ui::enter(), |el, t| el.opacity(t)),
-            )
-    }
-
-    fn tools_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The column at the right: the image tools, and a place to drop pictures to edit.
+    fn aside(&self, cx: &mut Context<Self>) -> Div {
         use crate::tools::Mode;
         let picked = self.picked.len();
-        let detail = |what: &str| if picked > 0 { format!("{what} ({picked} picked)") } else { what.to_string() };
+        let tool = |id: &'static str, icon: gpui_kit::component::Icon, title: &'static str, detail: &'static str, mode: Mode, cx: &mut Context<Self>| {
+            ui::focusable(ui::card().id(id).p(px(tk::S3 + 2.0)).flex().items_center().gap(px(tk::S3)).cursor_pointer().hover(|d| d.bg(rgb(tk::pressed()))))
+                .child(ui::ring_icon(icon, true))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::text_soft())).child(if picked > 0 { format!("{picked} picked") } else { detail.to_string() })),
+                )
+                .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.send_picked(mode, cx)))
+        };
+        let drop = ui::focusable(
+            div()
+                .id("drop-edit")
+                .min_h(px(78.))
+                .px(px(tk::S4))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_center()
+                .rounded(px(tk::R_TILE))
+                .border_1()
+                .border_dashed()
+                .border_color(ui::hairline_strong())
+                .cursor_pointer()
+                .text_size(px(tk::T13))
+                .line_height(px(18.))
+                .text_color(rgb(tk::text_soft()))
+                .hover(|d| d.border_color(rgb(tk::PAPER_SOFT)).text_color(rgb(tk::text())))
+                .drag_over::<ExternalPaths>(|d, _, _, _| d.border_color(rgb(tk::accent())).text_color(rgb(tk::text()))),
+        )
+        .child(div().w(px(220.)).child("Drop PNG, JPG, HEIC and more here to open them in the editor"))
+        .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.with_clipper(cx, |c, cx| c.choose_images(cx))));
         div()
-            .absolute()
-            .top(px(tk::HEADER_H + tk::S2))
-            .right(px(tk::S6 + 120.0))
-            .occlude()
-            .child(
-                ui::menu(280.)
-                    .child(ui::menu_item("t-compress", Some(icons::minimize()), detail("Compress images")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Compress, cx))))
-                    .child(ui::menu_item("t-convert", Some(icons::convert()), detail("Convert format")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Convert, cx))))
-                    .child(ui::menu_item("t-cutout", Some(icons::scissors()), detail("Remove background")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Cutout, cx))))
-                    .child(ui::menu_item("t-pdf", Some(icons::file_text()), detail("Merge into one PDF")).on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.send_picked(Mode::Pdf, cx))))
-                    .with_animation("tools-menu", ui::enter(), |el, t| el.opacity(t)),
-            )
+            .w(px(ASIDE_W))
+            .flex_none()
+            .border_l_1()
+            .border_color(ui::hairline())
+            .px(px(tk::S7))
+            .pt(px(tk::S6))
+            .pb(px(tk::S7))
+            .flex()
+            .flex_col()
+            .gap(px(tk::S2 + 2.0))
+            .child(ui::heading("Tools").pb(px(tk::S1)))
+            .child(tool("t-compress", icons::compress(), "Compress", "Smaller PNG, JPG and WebP files", Mode::Compress, cx))
+            .child(tool("t-convert", icons::convert(), "Convert", "PNG, JPG, WebP, HEIC, AVIF and more", Mode::Convert, cx))
+            .child(tool("t-cutout", icons::cutout(), "Remove background", "Cut out the subject of a picture", Mode::Cutout, cx))
+            .child(tool("t-pdf", icons::document(), "Merge into one PDF", "Reorder pages, A4 or Letter", Mode::Pdf, cx))
+            .child(ui::eyebrow("Edit images from your Mac").pt(px(tk::S4)))
+            .child(drop)
     }
 
-    /// The bar over the grid while pictures are picked.
+    /// Puts the picked pictures on a new board and opens it in the editor.
+    fn merge_picked(&mut self, cx: &mut Context<Self>) {
+        let most = crate::editor::merge::MAX_IMAGES;
+        if self.picked.len() > most {
+            self.note(&format!("A merge holds up to {most} pictures."), cx);
+            return;
+        }
+        let paths = std::mem::take(&mut self.picked);
+        let folder = self.folders.2.clone();
+        let work = cx.background_executor().spawn(async move {
+            let made = crate::editor::view::new_merge(&paths, &folder);
+            (paths, made)
+        });
+        cx.spawn(async move |this, cx| {
+            let (paths, made) = work.await;
+            let _ = this.update(cx, |l, cx| {
+                match made {
+                    // After this update: the editor's window reads the Library.
+                    Ok(path) => cx.defer(move |cx| crate::editor::view::open(path, cx)),
+                    Err(e) => {
+                        // Picked again, unless another pick started meanwhile.
+                        if l.picked.is_empty() {
+                            l.picked = paths;
+                        }
+                        l.note(&format!("Couldn't merge these pictures: {e}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The light bar over the grid while pictures are picked.
     fn pick_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::tools::Mode;
         let n = self.picked.len();
-        let action = |id: &'static str, icon: gpui_kit::component::Icon, label: &'static str, mode: Mode| {
-            ui::ghost_button(id).icon(icon).label(label).on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.send_picked(mode, cx)))
+        // GPUI takes one hover style per element, so it comes in here.
+        let item = |id: &'static str, label: &'static str, hover: u32| {
+            ui::focusable(
+                div()
+                    .id(id)
+                    .h(px(38.))
+                    .px(px(tk::S3 + 2.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(px(tk::T13))
+                    .hover(|d| d.bg(rgb(hover))),
+            )
+            .child(label)
         };
-        div().absolute().bottom(px(tk::S6)).left_0().right_0().flex().justify_center().child(
+        let send = |id: &'static str, label: &'static str, mode: Mode, cx: &mut Context<Self>| item(id, label, tk::PAPER_PRESSED).on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.send_picked(mode, cx)));
+        // Merging needs two pictures; with one, the first tool is the main action.
+        let merge = (n >= 2).then(|| {
+            item("p-merge", "Merge", tk::accent_soft())
+                .bg(rgb(tk::accent()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(crate::tip("On one canvas, in the editor"))
+                .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.merge_picked(cx)))
+        });
+        div().absolute().bottom(px(tk::S6)).left(px(tk::PAGE_X)).right(px(tk::PAGE_X)).flex().child(
             div()
                 .occlude()
                 .flex()
                 .items_center()
-                .gap(px(tk::S2))
-                .pl(px(tk::S4))
-                .pr(px(tk::S2))
-                .h(px(56.))
+                .gap(px(tk::S1))
+                .pl(px(tk::S4 + 2.0))
+                .pr(px(6.))
+                .h(px(50.))
                 .rounded_full()
-                .bg(rgb(tk::card()))
-                .border_1()
-                .border_color(ui::hairline())
+                .bg(rgb(tk::PAPER))
+                .text_color(rgb(tk::INK))
                 .shadow(ui::float_shadow())
-                .child(div().px(px(tk::S2)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{n} picked")))
-                .child(ui::vdivider(20.))
-                .child(action("p-pdf", icons::file_text(), "Merge into one PDF", Mode::Pdf))
-                .child(action("p-compress", icons::minimize(), "Compress", Mode::Compress))
-                .child(action("p-convert", icons::convert(), "Convert", Mode::Convert))
-                .child(action("p-cutout", icons::scissors(), "Remove background", Mode::Cutout))
-                .child(ui::icon_button("p-clear", icons::close(), "Clear  Esc").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                    l.picked.clear();
-                    cx.notify();
-                })))
+                .child(div().flex_none().pr(px(tk::S2 + 2.0)).text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{n} picture{} picked", if n == 1 { "" } else { "s" })))
+                .children(merge)
+                .child(send("p-compress", "Compress", Mode::Compress, cx))
+                .child(send("p-convert", "Convert", Mode::Convert, cx))
+                .child(send("p-cutout", "Remove background", Mode::Cutout, cx))
+                .child(send("p-pdf", "Merge into PDF", Mode::Pdf, cx))
+                .child(
+                    item("p-clear", "Clear", tk::PAPER_PRESSED)
+                        .gap(px(tk::S1))
+                        .bg(rgb(tk::PAPER_PRESSED))
+                        .child(div().text_color(rgb(tk::PAPER_SOFT)).child("Esc"))
+                        .on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
+                            l.picked.clear();
+                            cx.notify();
+                        })),
+                )
                 .with_animation("pick-bar", ui::enter(), |el, t| el.opacity(t)),
         )
     }
 
-    fn empty(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let col = div().size_full().flex().flex_col().items_center().justify_center().gap(px(tk::S3));
-        if searching {
-            return col
-                .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child("No matches"))
-                .child(ui::hint("Try another name, or pick All above."));
-        }
-        col.child(ui::headline("Make your first vertical demo", tk::T44).text_center())
-            .child(div().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child("Record your screen, or take a screenshot to edit."))
-            .child(
-                div()
-                    .pt(px(tk::S4))
-                    .flex()
-                    .gap(px(tk::S2))
-                    .child(ui::primary_button("empty-record").child(div().size(px(10.)).rounded_full().bg(rgb(tk::rec()))).child("Record screen").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.with_clipper(cx, |c, cx| c.show_studio(cx));
-                    })))
-                    .child(ui::secondary_button("empty-shot").h(px(tk::BUTTON_H)).px(px(tk::S6)).icon(icons::camera()).label("Take screenshot").on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                        l.with_clipper(cx, |c, cx| c.take_screenshot(true, cx));
-                    }))),
-            )
+    fn empty(&self, searching: bool) -> impl IntoElement {
+        let (title, hint) = if searching {
+            ("No matches", "Try another name, or pick All above.")
+        } else {
+            ("Nothing here yet", "Record your screen or take a screenshot. Everything you make shows up here.")
+        };
+        div()
+            .w_full()
+            .min_h(px(220.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(tk::S2))
+            .rounded(px(tk::R_TILE))
+            .border_1()
+            .border_dashed()
+            .border_color(ui::hairline_strong())
+            .child(ui::heading(title))
+            .child(ui::hint(hint).text_size(px(tk::T13)).text_center())
     }
 
     fn card(&self, i: usize, it: &Item, (x, y, w, h): (f32, f32, f32, f32), cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -1036,65 +1123,38 @@ impl Library {
             Some(Slot::Ready(t)) => Some(t),
             _ => None,
         };
-        let meta = match (it.kind, thumb.and_then(|t| t.duration)) {
-            (_, Some(d)) => {
-                let s = d.round() as u64;
-                format!("{}:{:02}", s / 60, s % 60)
-            }
-            _ => human_size(it.bytes),
-        };
+        let duration = thumb.and_then(|t| t.duration).map(|d| {
+            let s = d.round() as u64;
+            format!("{}:{:02}", s / 60, s % 60)
+        });
+        let meta = card_meta(it, self.aspect(it), SystemTime::now());
         let selected = self.cursor == Some(i);
         let picked = self.picked.contains(&it.path);
-        let picking = !self.picked.is_empty();
         let menu_open = self.overlay == Overlay::Menu(it.path.clone());
         let group: SharedString = format!("card-{i}").into();
         let id = gpui_kit::ElementId::Name(format!("card:{}", it.path.display()).into());
         let action = |key: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| {
-            ui::sized(gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("{key}:{i}").into())))
-                .cursor_pointer()
-                .rounded_full()
-                .size(px(ui::ICON_BTN))
-                .icon(icon)
-                .tooltip(tip)
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(tk::alpha(tk::WHITE, 0.92))
-                        .foreground(gpui_kit::rgb(tk::BLACK).into())
-                        .hover(tk::alpha(tk::WHITE, 1.0))
-                        .active(tk::alpha(tk::WHITE, 0.8)),
-                )
+            ui::disc_button(gpui_kit::ElementId::Name(format!("{key}:{i}").into()), icon, tip, cx).size(px(tk::CONTROL_H)).bg(rgb(tk::DARK.void))
         };
         let (a, b, c, d) = (it.clone(), it.clone(), it.clone(), it.clone());
         let edit_label = match it.kind {
             Kind::Export => "Open",
             _ => "Edit",
         };
-        // Pinterest-style hover: the picture dims, the main action is a white pill at the
-        // top right, the rest are round buttons at the bottom right.
+        // On hover the picture dims and its actions show: the main one at the top right, the
+        // rest at the bottom right.
         let overlay = div()
             .absolute()
             .inset_0()
-            .rounded(px(tk::R_STAGE))
-            .bg(tk::scrim(0.32))
+            .rounded(px(tk::R_TILE))
+            .bg(tk::scrim(0.4))
             .opacity(if selected || menu_open { 1.0 } else { 0.0 })
             .group_hover(group.clone(), |s| s.opacity(1.0))
             .child(
-                div().absolute().top(px(tk::S3)).right(px(tk::S3)).child(
-                    ui::sized(gpui_kit::component::button::Button::new(gpui_kit::ElementId::Name(format!("edit:{i}").into())))
-                        .cursor_pointer()
-                        .rounded_full()
-                        .h(px(ui::ICON_BTN))
-                        .px(px(tk::S4))
-                        .font_weight(FontWeight::SEMIBOLD)
+                div().absolute().top(px(tk::S2 + 2.0)).right(px(tk::S2 + 2.0)).child(
+                    ui::paper_button(gpui_kit::ElementId::Name(format!("edit:{i}").into()), cx)
                         .label(edit_label)
                         .tooltip(if it.kind == Kind::Export { "Open in its app" } else { "Edit  Return" })
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(tk::alpha(tk::WHITE, 0.95))
-                                .foreground(gpui_kit::rgb(tk::BLACK).into())
-                                .hover(tk::alpha(tk::WHITE, 1.0))
-                                .active(tk::alpha(tk::WHITE, 0.8)),
-                        )
                         .on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             l.open(&a, false, cx);
@@ -1104,35 +1164,30 @@ impl Library {
             .child(
                 div()
                     .absolute()
-                    .bottom(px(tk::S3))
-                    .right(px(tk::S3))
+                    .bottom(px(tk::S2 + 2.0))
+                    .right(px(tk::S2 + 2.0))
                     .flex()
-                    .gap(px(tk::S2))
+                    .gap(px(tk::S1 + 2.0))
                     .child(action("copy", icons::copy(), "Copy  ⌘C").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         l.copy(&b, cx);
                     })))
-                    .child(
-                        action("export", icons::export(), "Export  ⌘E").disabled(it.kind == Kind::Export).on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
+                    .when(it.kind != Kind::Export, |row| {
+                        row.child(action("export", icons::export(), "Export  ⌘E").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             l.open(&c, true, cx);
-                        })),
-                    )
+                        })))
+                    })
                     .child(action("more", icons::more(), "More").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         l.overlay = if l.overlay == Overlay::Menu(d.path.clone()) { Overlay::None } else { Overlay::Menu(d.path.clone()) };
                         cx.notify();
                     }))),
             );
-        let kind = match it.kind {
-            Kind::Video => "Recording",
-            Kind::Screenshot => "Screenshot",
-            Kind::Export => "Export",
-        };
         let open_item = it.clone();
         let pick_item = it.clone();
         let picture = Self::is_picture(it);
-        let pick_group = group.clone();
+        let dur_group = group.clone();
         div()
             .id(id)
             .group(group)
@@ -1143,41 +1198,57 @@ impl Library {
             .h(px(h + LABEL_H))
             .tab_index(0)
             .cursor_pointer()
-            .hover(move |s| s.top(px(y - tk::LIFT)))
             .child(
                 div()
                     .relative()
                     .w(px(w))
                     .h(px(h))
-                    .rounded(px(tk::R_STAGE))
+                    .rounded(px(tk::R_TILE))
                     .overflow_hidden()
-                    .bg(rgb(tk::raised()))
+                    .bg(rgb(tk::card()))
                     .when(selected, |d| d.shadow(ui::focus_ring()))
-                    .when(picked, |d| d.border_2().border_color(rgb(tk::selected())))
-                    .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_STAGE)).object_fit(ObjectFit::Cover)))
+                    .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_TILE)).object_fit(ObjectFit::Cover)))
                     .when(thumb.is_none() && matches!(self.thumbs.get(&it.path), Some(Slot::Failed)), |d| {
                         d.flex().items_center().justify_center().child(if it.is_movie() { icons::film() } else { icons::image() }.size(px(28.)).text_color(rgb(tk::text_soft())))
                     })
+                    .children(duration.map(|d| {
+                        div()
+                            .absolute()
+                            .right(px(tk::S2))
+                            .bottom(px(tk::S2))
+                            .h(px(20.))
+                            .px(px(tk::S2))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(tk::alpha(tk::DARK.void, 0.85))
+                            .text_size(px(tk::T11))
+                            .font_weight(FontWeight::MEDIUM)
+                            .font_features(ui::tnum())
+                            .text_color(rgb(tk::DARK.text))
+                            .group_hover(dur_group, |s| s.opacity(0.0))
+                            .when(selected || menu_open, |d| d.opacity(0.0))
+                            .child(d)
+                    }))
                     .child(overlay)
-                    // Pick for the image tools: a round check at the top left (on hover, or
-                    // always while picking).
+                    .when(picked, |d| d.child(div().absolute().inset_0().rounded(px(tk::R_TILE)).border_2().border_color(rgb(tk::accent()))))
+                    // Pick for the image tools: a round check at the top left.
                     .when(picture, |d| {
                         d.child(
                             div()
                                 .id(gpui_kit::ElementId::Name(format!("pick:{i}").into()))
                                 .absolute()
-                                .top(px(tk::S3))
-                                .left(px(tk::S3))
-                                .size(px(28.))
+                                .top(px(tk::S2 + 2.0))
+                                .left(px(tk::S2 + 2.0))
+                                .size(px(24.))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .when(picked, |d| d.bg(rgb(tk::selected())).child(icons::check().size(px(16.)).text_color(rgb(tk::on_selected()))))
-                                .when(!picked, |d| d.border_2().border_color(tk::alpha(tk::WHITE, 0.9)).bg(tk::scrim(0.3)))
-                                .opacity(if picked || picking { 1.0 } else { 0.0 })
-                                .group_hover(pick_group.clone(), |s| s.opacity(1.0))
+                                .when(picked, |d| d.bg(rgb(tk::selected())).child(icons::check().size(px(14.)).text_color(rgb(tk::on_selected()))))
+                                .when(!picked, |d| d.border_1().border_color(tk::alpha(tk::WHITE, 0.75)).bg(tk::scrim(0.35)).hover(|d| d.bg(tk::scrim(0.6))))
+                                .tooltip(crate::tip("Pick for the image tools"))
                                 .on_click(cx.listener(move |l, ev: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     l.toggle_pick(&pick_item, ev.modifiers().shift, cx);
@@ -1192,8 +1263,8 @@ impl Library {
                     .px(px(tk::S1))
                     .flex()
                     .flex_col()
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).truncate().child(it.name.clone()))
-                    .child(div().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(format!("{kind}, {meta}"))),
+                    .child(div().text_size(px(tk::T13)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text())).truncate().child(it.name.clone()))
+                    .child(div().text_size(px(tk::T12)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(meta)),
             )
             .focus_visible(|s| s.shadow(ui::focus_ring()))
             .on_click(cx.listener(move |l, ev: &ClickEvent, _, cx| {
@@ -1253,7 +1324,7 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(px(tk::S3))
-                    .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child("Rename"))
+                    .child(ui::heading("Rename"))
                     .child(Input::new(&self.rename).large())
                     .child(
                         div()
@@ -1298,6 +1369,69 @@ pub fn rename_item(path: &Path, name: &str) -> anyhow::Result<PathBuf> {
     Ok(new)
 }
 
+/// The line under a card's name: its shape or kind, its size for finished files, and when it
+/// was made ("9:16 · Today", "GIF · 4.1 MB · Mon").
+fn card_meta(it: &Item, aspect: f32, now: SystemTime) -> String {
+    let shape = if aspect < 0.7 { "9:16" } else if aspect > 1.45 { "16:9" } else { "1:1" };
+    let what = match it.kind {
+        Kind::Video => "Recording".to_string(),
+        Kind::Screenshot => "Screenshot".to_string(),
+        Kind::Export if it.is_movie() => format!("{} · {shape}", ext(&it.path).to_uppercase()),
+        Kind::Export => ext(&it.path).to_uppercase().replace("JPEG", "JPG").replace("WEBP", "WebP"),
+    };
+    let size = (it.kind != Kind::Screenshot).then(|| human_size(it.bytes));
+    [Some(what), size, Some(day_label(it.modified, now))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// "Today", "Yesterday", a weekday this week, else "Nov 14".
+pub(crate) fn day_label(t: SystemTime, now: SystemTime) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (then, today) = (local_day(t), local_day(now));
+    match today.number - then.number {
+        i64::MIN..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => DAYS[then.weekday % 7].into(),
+        _ => format!("{} {}", MONTHS[then.month % 12], then.day),
+    }
+}
+
+/// A calendar day where this Mac is.
+struct LocalDay {
+    /// Days since January 1, 1970.
+    number: i64,
+    month: usize,
+    day: i32,
+    weekday: usize,
+}
+
+fn local_day(t: SystemTime) -> LocalDay {
+    /// The C library's `struct tm` (macOS).
+    #[repr(C)]
+    #[derive(Default)]
+    struct Tm {
+        sec: i32,
+        min: i32,
+        hour: i32,
+        mday: i32,
+        mon: i32,
+        year: i32,
+        wday: i32,
+        yday: i32,
+        isdst: i32,
+        gmtoff: i64,
+        zone: usize,
+    }
+    unsafe extern "C" {
+        fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    let secs = t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut tm = Tm::default();
+    // SAFETY: both pointers are valid for the call and `Tm` has the C struct's layout.
+    unsafe { localtime_r(&secs, &mut tm) };
+    LocalDay { number: (secs + tm.gmtoff).div_euclid(86_400), month: tm.mon.max(0) as usize, day: tm.mday, weekday: tm.wday.max(0) as usize }
+}
+
 fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
@@ -1318,19 +1452,14 @@ impl Render for Library {
             self.refresh(cx);
         }
         let list = self.visible_items(cx);
-        let bounds = self.scroll.bounds();
-        let vp = window.viewport_size();
-        let width = {
-            let w = f32::from(bounds.size.width);
-            if w > 10.0 { w - tk::S6 * 2.0 } else { f32::from(vp.width) - tk::S6 * 2.0 }
-        };
+        let width = self.grid_width(window);
         let view_h = {
-            let h = f32::from(bounds.size.height);
-            if h > 10.0 { h } else { f32::from(vp.height) }
+            let h = f32::from(self.scroll.bounds().size.height);
+            if h > 10.0 { h } else { f32::from(window.viewport_size().height) }
         };
         let aspects: Vec<f32> = list.iter().map(|i| self.aspect(i)).collect();
-        let (_, rects, total) = masonry(&aspects, width, tk::S4, LABEL_H);
-        let top = -f32::from(self.scroll.offset().y);
+        let (_, rects, total) = masonry(&aspects, width, CARD_GAP, LABEL_H);
+        let top = -f32::from(self.scroll.offset().y) - GRID_TOP;
         let (lo, hi) = (top - view_h * 0.5, top + view_h * 1.5);
         let shown: Vec<usize> = (0..list.len()).filter(|&i| rects[i].1 + rects[i].3 >= lo && rects[i].1 <= hi).collect();
         // Thumbnails: what's on screen first, then a little ahead.
@@ -1343,7 +1472,7 @@ impl Render for Library {
         self.evict(&order, shown.first().copied().unwrap_or(0));
 
         let searching = !self.query.read(cx).value().is_empty() || self.filter != Filter::All;
-        let mut grid = div().relative().w(px(width)).h(px(total + tk::S6));
+        let mut grid = div().relative().w(px(width)).h(px(total + GRID_END));
         for &i in &shown {
             grid = grid.child(self.card(i, &list[i], rects[i], cx));
         }
@@ -1351,23 +1480,32 @@ impl Render for Library {
             Overlay::Menu(p) => list.iter().position(|i| &i.path == p).map(|i| self.card_menu(&list[i], rects[i], cx).into_any_element()),
             _ => None,
         };
-        let body = if list.is_empty() && self.scanned {
-            div().flex_1().min_h_0().child(self.empty(searching, cx)).into_any_element()
-        } else {
-            div()
-                .id("library-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                .px(px(tk::S6))
-                .child(grid.children(menu))
-                .into_any_element()
-        };
+        let grid = if list.is_empty() && self.scanned { self.empty(searching).into_any_element() } else { grid.children(menu).into_any_element() };
+        let section = div()
+            .flex_1()
+            .min_w_0()
+            .px(px(tk::PAGE_X))
+            .pt(px(tk::S6))
+            .flex()
+            .flex_col()
+            .gap(px(tk::S5))
+            .child(div().h(px(ui::ICON_BTN)).flex_none().flex().items_center().justify_between().gap(px(tk::S3)).child(ui::heading("Library")).child(self.filters(cx)))
+            .child(grid);
+        // The whole page scrolls; only the search bar stays.
+        let body = div()
+            .id("library-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .flex()
+            .flex_col()
+            .child(self.hero(window, cx))
+            .child(div().flex_1().flex_shrink_0().mt(px(tk::S7)).border_t_1().border_color(ui::hairline()).flex().child(section).child(self.aside(cx)));
         let toast = self.toast.as_ref().map(|(t, seq)| {
             let pill = match t {
-                Toast::Deleted => ui::toast_pill().child("Deleted").child(ui::ghost_button("undo-delete").label("Undo").on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.undo_delete(cx)))),
+                Toast::Deleted => ui::toast_pill().child("Deleted").child(ui::paper_button("undo-delete", cx).label("Undo").on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.undo_delete(cx)))),
                 Toast::Note(s) => ui::toast_pill().pr(px(tk::S4)).child(s.clone()),
             };
             ui::toast_layer(gpui_kit::ElementId::Name(format!("lib-toast-{seq}").into()), pill)
@@ -1382,23 +1520,13 @@ impl Render for Library {
             .text_color(rgb(tk::text()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            // Pictures dropped anywhere on the page open in the editor.
+            .on_drop(cx.listener(|l, paths: &ExternalPaths, _, cx| {
+                let paths = paths.paths().to_vec();
+                l.with_clipper(cx, move |c, cx| c.edit_images(paths, cx));
+            }))
             .child(self.top_bar(cx))
-            .child(self.filters(cx))
             .child(body)
-            .when(self.overlay == Overlay::Create, |d| {
-                d.child(div().id("create-dismiss").absolute().inset_0().on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                    l.overlay = Overlay::None;
-                    cx.notify();
-                })))
-                .child(self.create_menu(cx))
-            })
-            .when(self.overlay == Overlay::Tools, |d| {
-                d.child(div().id("tools-dismiss").absolute().inset_0().on_click(cx.listener(|l, _: &ClickEvent, _, cx| {
-                    l.overlay = Overlay::None;
-                    cx.notify();
-                })))
-                .child(self.tools_menu(cx))
-            })
             .when(matches!(self.overlay, Overlay::Rename(_)), |d| d.child(self.rename_dialog(cx)))
             .when(!self.picked.is_empty() && self.toast.is_none(), |d| d.child(self.pick_bar(cx)))
             .children(toast)
@@ -1412,7 +1540,7 @@ mod tests {
     #[test]
     fn masonry_columns_follow_width_and_keep_aspect() {
         let a = vec![16.0 / 9.0, 9.0 / 16.0, 1.0, 16.0 / 9.0];
-        let (cols, rects, total) = masonry(&a, 1000.0, 16.0, 0.0);
+        let (cols, rects, total) = masonry(&a, 822.0, 18.0, 0.0);
         assert_eq!(cols, 4);
         for (r, &asp) in rects.iter().zip(&a) {
             assert!((r.2 / r.3 - asp).abs() < 0.02, "{r:?} vs {asp}");
@@ -1422,10 +1550,10 @@ mod tests {
         assert_eq!(masonry(&a, 5000.0, 16.0, 0.0).0, 6, "never more than 6");
         // Cards go to the shortest column, so columns stay even.
         let many = vec![1.0; 12];
-        let (_, r, _) = masonry(&many, 1000.0, 16.0, 0.0);
+        let (_, r, _) = masonry(&many, 822.0, 16.0, 0.0);
         assert_eq!(r[4].1, r[0].1 + r[0].3 + 16.0);
         // The name under each card pushes the next one down.
-        let (_, r, _) = masonry(&many, 1000.0, 16.0, 44.0);
+        let (_, r, _) = masonry(&many, 822.0, 16.0, 44.0);
         assert_eq!(r[4].1, r[0].1 + r[0].3 + 44.0 + 16.0);
     }
 

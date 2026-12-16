@@ -19,6 +19,8 @@ use gpui_kit::{
     AnyWindowHandle, App, Entity, FontWeight, MouseButton, MouseDownEvent, ScrollEvent, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, rgb, size,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 // Spring channels.
@@ -32,10 +34,19 @@ const SHADOW: usize = 6;
 /// 0 floating, 1 hanging from the top edge of the screen (see `layout::docks`).
 const DOCK: usize = 7;
 
-/// Teleprompter content: side padding, control row height, progress bar thickness.
-const TEXT_PAD: f64 = 24.0;
-const CONTROLS_H: f64 = 44.0;
-const PROGRESS_H: f32 = 2.0;
+/// Teleprompter content: side padding, the header row (time, script, line), the script under
+/// it, and the controls at the bottom.
+const TEXT_PAD: f64 = 28.0;
+const HEADER: (f64, f64) = (12.0, 18.0);
+const TEXT_TOP: f64 = 40.0;
+const TEXT_H: f64 = 148.0;
+const CONTROL: f32 = 44.0;
+const CONTROLS_BOTTOM: f32 = 18.0;
+const SPEED_W: f32 = 190.0;
+/// The other lines' text size next to the line being read, and how far (in lines) it grows
+/// into it.
+const SIDE_SCALE: f64 = 0.82;
+const GROW: f64 = 0.25;
 /// A press that moves less than this is a click, not a drag.
 const DRAG_SLOP: f64 = 4.0;
 /// How long a control's ring shows after its hotkey.
@@ -55,8 +66,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Play,
-    Slower,
-    Faster,
+    Speed,
     Smaller,
     Larger,
     Collapse,
@@ -70,15 +80,25 @@ pub struct Feed {
     pub mic: Option<String>,
     pub muted: bool,
     pub settings: Settings,
+    /// The active script's name.
+    pub name: String,
     /// Bumped whenever the active script's text changes.
     pub rev: u64,
     pub keys: hotkeys::Config,
+}
+
+/// What a press holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    Island,
+    Speed,
 }
 
 /// A press on the island: the pointer's offset from the island position, and whether it has
 /// moved far enough to be a drag.
 #[derive(Clone, Copy, Debug)]
 struct Press {
+    held: Held,
     grab: (f64, f64),
     from: (f64, f64),
     moved: bool,
@@ -105,6 +125,8 @@ pub struct Island {
     screen: Screen,
     anchor: Anchor,
     press: Option<Press>,
+    /// Where the speed slider was last drawn (in the window).
+    speed_at: Rc<Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
     /// The window's frame and click-through as last set.
     frame: Option<Rect>,
     through: Option<bool>,
@@ -179,6 +201,7 @@ pub fn open(clipper: Entity<Clipper>, mode: Mode, display: u32, first: Event, sc
                 screen,
                 anchor,
                 press: None,
+                speed_at: Rc::default(),
                 frame: Some(frame),
                 through: Some(true),
                 rect: Rect::new(start.0 - w / 2.0, start.1, w, h),
@@ -262,8 +285,7 @@ impl Island {
                 self.scroller.toggle();
                 self.ring = Some((Control::Play, Instant::now()));
             }
-            A::Faster => self.ring = Some((Control::Faster, Instant::now())),
-            A::Slower => self.ring = Some((Control::Slower, Instant::now())),
+            A::Faster | A::Slower => self.ring = Some((Control::Speed, Instant::now())),
             A::Rewind => self.scroller.rewind(teleprompter::scroll::REWIND_SECS, wpm),
             A::Restart => self.scroller.restart(),
             _ => {}
@@ -276,8 +298,8 @@ impl Island {
     fn control(&mut self, c: Control, cx: &mut Context<Self>) {
         match c {
             Control::Play => self.scroller.toggle(),
-            Control::Slower => self.clipper.update(cx, |p, cx| p.prompter_wpm_step(-1, cx)),
-            Control::Faster => self.clipper.update(cx, |p, cx| p.prompter_wpm_step(1, cx)),
+            // Dragged, not clicked (see `Held::Speed`).
+            Control::Speed => {}
             Control::Smaller => self.clipper.update(cx, |p, cx| p.prompter_text_step(-1, cx)),
             Control::Larger => self.clipper.update(cx, |p, cx| p.prompter_text_step(1, cx)),
             Control::Collapse => {
@@ -382,7 +404,8 @@ impl Island {
         let line_h = (size * teleprompter::LINE_HEIGHT as f64).round();
         let wrap_w = s.width.clamp(layout::WIDTH_MIN, layout::WIDTH_MAX) - 2.0 * TEXT_PAD;
         let mut font = gpui::font(tk::font());
-        font.weight = FontWeight::MEDIUM;
+        // The line being read is the widest: semibold, at full size.
+        font.weight = FontWeight::SEMIBOLD;
         let mut wrapper = window.text_system().line_wrapper(font, px(size as f32));
         let laid = Layout::wrap(&text, line_h, |para| {
             wrapper
@@ -430,12 +453,30 @@ impl Render for Island {
         let dt = self.last_frame.map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         self.last_frame = Some(now);
         let t = self.now();
-        let feed = self.clipper.read(cx).island_feed(cx);
-        let s = feed.settings.clone();
+        let mut feed = self.clipper.read(cx).island_feed(cx);
 
         if let Some(e) = machine::due(self.state, t) {
             self.send(e, false, cx);
         }
+        // Drag: follow the pointer; release when the button is up.
+        if let Some(mut p) = self.press {
+            if !platform().left_button_down() {
+                self.release(cx);
+            } else {
+                let c = platform().cursor();
+                if p.held == Held::Speed {
+                    let x = px((c.0 - self.frame.map_or(0.0, |f| f.x)) as f32);
+                    let f = crate::ui::slider_fraction(self.speed_at.get(), x);
+                    self.clipper.update(cx, |p, cx| p.set_prompter_speed(f, cx));
+                    feed = self.clipper.read(cx).island_feed(cx);
+                } else if !p.moved && ((c.0 - p.from.0).powi(2) + (c.1 - p.from.1).powi(2)).sqrt() > DRAG_SLOP {
+                    p.moved = true;
+                }
+                self.press = Some(p);
+            }
+        }
+
+        let s = feed.settings.clone();
         self.ensure_layout(&feed, window, cx);
         // The script was cleared while expanded: back to the pill.
         if self.text.is_none() && machine::face(self.state) == Face::Prompter {
@@ -449,19 +490,6 @@ impl Render for Island {
             Some((_, l)) => self.scroller.update(clock, s.wpm, l),
             None => false,
         };
-
-        // Drag: follow the pointer; release when the button is up.
-        if let Some(mut p) = self.press {
-            if !platform().left_button_down() {
-                self.release(cx);
-            } else {
-                let c = platform().cursor();
-                if !p.moved && ((c.0 - p.from.0).powi(2) + (c.1 - p.from.1).powi(2)).sqrt() > DRAG_SLOP {
-                    p.moved = true;
-                }
-                self.press = Some(p);
-            }
-        }
 
         let reduced = tk::reduce_motion();
         self.set_drives(reduced);
@@ -524,7 +552,7 @@ impl Render for Island {
             window.defer(cx, |window, _| close_window(window));
         }
         let scrolling = moving && self.shown == Face::Prompter;
-        if !self.closing && (!settled || scrolling || self.press.is_some_and(|p| p.moved)) {
+        if !self.closing && (!settled || scrolling || self.press.is_some_and(|p| p.moved || p.held == Held::Speed)) {
             window.request_animation_frame();
         }
 
@@ -609,7 +637,7 @@ impl Render for Island {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     let c = platform().cursor();
                     let pos = (this.springs.s[X].pos, this.springs.s[Y].pos);
-                    this.press = Some(Press { grab: (c.0 - pos.0, c.1 - pos.1), from: c, moved: false });
+                    this.press = Some(Press { held: Held::Island, grab: (c.0 - pos.0, c.1 - pos.1), from: c, moved: false });
                     this.last_frame = None;
                     cx.notify();
                 }))
@@ -648,62 +676,98 @@ impl Island {
                     .font_features(crate::ui::tnum())
                     .child(self.digit.unwrap_or(1).to_string()),
             ),
-            Face::Saved => base.flex().items_center().justify_center().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child("Saved"),
+            Face::Saved => base
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(tk::S2 + 2.0))
+                .child(
+                    div()
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(rgb(is::ACCENT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::editor::icons::check().size(px(12.)).text_color(rgb(is::ON_ACCENT))),
+                )
+                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child("Saved")),
             Face::Compact => base.child(self.compact(feed)),
             Face::Prompter => base.child(self.prompter(feed, cx)),
         }
     }
 
-    fn compact(&self, feed: &Feed) -> gpui_kit::Div {
+    /// The recording dot (two bars while paused) and the time.
+    fn clock(&self, size: f32) -> gpui_kit::Div {
         let paused = matches!(self.state, State::Paused { .. });
         let secs = self.label_secs;
-        let indicator = if paused { pause_glyph(is::TEXT_DIM) } else { div().size(px(8.)).rounded_full().bg(rgb(tk::DARK.rec)) };
-        // Three bars that rise with the input level.
-        let level = if feed.muted || feed.mic.is_none() { 0.0 } else { self.level };
-        let bars = [0.6f32, 1.0, 0.75].map(|k| {
-            let h = 3.0 + 11.0 * (level * k).clamp(0.0, 1.0);
-            div().w(px(3.)).h(px(h)).rounded_full().bg(rgb(if feed.muted { is::HOVER } else { is::TEXT_DIM }))
-        });
         div()
-            .size_full()
             .flex()
+            .flex_none()
             .items_center()
-            .justify_center()
-            .gap(px(tk::S2))
-            .child(indicator)
+            .gap(px(tk::S2 + 2.0))
+            .child(if paused { pause_glyph(is::TEXT_DIM) } else { div().size(px(8.)).rounded_full().bg(rgb(tk::DARK.rec)) })
             .child(
                 div()
-                    .text_size(px(tk::T13))
+                    .text_size(px(size))
                     .font_weight(FontWeight::SEMIBOLD)
                     .font_features(crate::ui::tnum())
                     .text_color(rgb(if paused { is::TEXT_DIM } else { is::TEXT }))
-                    .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                    .child(format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)),
             )
-            .child(div().h(px(14.)).flex().items_center().gap(px(2.)).children(bars))
+    }
+
+    /// Three bars that rise with the input level (nothing without a microphone).
+    fn level_bars(&self, feed: &Feed) -> Option<gpui_kit::Div> {
+        feed.mic.as_ref()?;
+        let level = if feed.muted { 0.0 } else { self.level };
+        let bars = [0.6f32, 1.0, 0.75].map(|k| {
+            let h = 3.0 + 11.0 * (level * k).clamp(0.0, 1.0);
+            div().w(px(3.)).h(px(h)).rounded_full().bg(rgb(if feed.muted { is::PRESSED } else { is::TEXT_DIM }))
+        });
+        Some(div().h(px(14.)).flex().flex_none().items_center().gap(px(2.)).children(bars))
+    }
+
+    fn compact(&self, feed: &Feed) -> gpui_kit::Div {
+        div()
+            .size_full()
+            .px(px(tk::S4))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(tk::S2 + 2.0))
+            .child(self.clock(tk::T13))
+            .when(!feed.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(px(tk::T12)).text_color(rgb(is::TEXT_DIM)).child(feed.name.clone())))
+            .children(self.level_bars(feed))
     }
 
     fn prompter(&self, feed: &Feed, cx: &mut Context<Self>) -> gpui_kit::Div {
         let s = &feed.settings;
         let width = s.width.clamp(layout::WIDTH_MIN, layout::WIDTH_MAX);
-        let text_h = layout::PROMPTER_H - CONTROLS_H;
-        let reading_y = text_h / 3.0;
         let paused = matches!(self.state, State::Paused { .. });
-        let mut area = div().absolute().left_0().top_0().w(px(width as f32)).h(px(text_h as f32)).overflow_hidden();
-        let mut progress = 0.0;
+        let mut area = div().absolute().left_0().top(px(TEXT_TOP as f32)).w(px(width as f32)).h(px(TEXT_H as f32)).overflow_hidden();
+        let mut place = String::new();
         if let Some((_, l)) = &self.text {
             let pos = l.px_at(self.scroller.words);
             let lh = l.line_h;
+            // Whole lines over the one being read, which never sits below the middle.
+            let reading_y = ((TEXT_H / 3.0 / lh).round() * lh).min((TEXT_H - lh) / 2.0).max(0.0);
             let current = l.reading_line(self.scroller.words);
             let first = (((pos - reading_y) / lh).floor() - 1.0).max(0.0) as usize;
-            let last = (((pos - reading_y + text_h) / lh).ceil() + 1.0).max(0.0) as usize;
-            let below = (1.0 + s.dim) / 2.0;
+            let last = (((pos - reading_y + TEXT_H) / lh).ceil() + 1.0).max(0.0) as usize;
             for i in first..last.min(l.lines.len()) {
                 let y = reading_y + i as f64 * lh - pos;
+                // 1 while it's the line being read, easing to 0 a quarter line either side.
+                let past = (reading_y - y) / lh;
+                let k = (1.0 - (-past).max(past - 1.0).max(0.0) / GROW).clamp(0.0, 1.0);
+                let size = s.text_size as f64 * (SIDE_SCALE + (1.0 - SIDE_SCALE) * k);
                 let (color, alpha) = match () {
                     _ if paused => (is::TEXT_DIM, 1.0),
                     _ if i == current => (is::TEXT, 1.0),
-                    _ if i < current => (is::TEXT, s.dim),
-                    _ => (is::TEXT, below),
+                    // Already read: fainter than what comes next.
+                    _ if i < current => (is::TEXT, s.dim * 0.7),
+                    _ => (is::TEXT, s.dim),
                 };
                 area = area.child(
                     div()
@@ -713,9 +777,10 @@ impl Island {
                         .right(px(TEXT_PAD as f32))
                         .h(px(lh as f32))
                         .whitespace_nowrap()
-                        .text_size(px(s.text_size))
+                        // Half-pixel steps: every size is rasterized once.
+                        .text_size(px(((size * 2.0).round() / 2.0) as f32))
                         .line_height(px(lh as f32))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(if i == current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                         .text_color(tk::alpha(color, alpha))
                         .when(s.align == Align::Center, |d| d.text_center())
                         .child(l.lines[i].text.clone()),
@@ -728,70 +793,102 @@ impl Island {
                         .top(px((reading_y + l.height() - pos) as f32))
                         .left(px(TEXT_PAD as f32))
                         .right(px(TEXT_PAD as f32))
-                        .text_size(px(tk::T15))
+                        .text_size(px(tk::T14))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(is::TEXT_DIM))
                         .when(s.align == Align::Center, |d| d.text_center())
                         .child("End of script"),
                 );
             }
-            progress = if l.total() > 0.0 { (self.scroller.words / l.total()).clamp(0.0, 1.0) } else { 0.0 };
+            // Blank lines between paragraphs don't count.
+            let spoken = |n: usize| l.lines[..n].iter().filter(|x| !x.text.trim().is_empty()).count();
+            place = format!("Line {} of {}", spoken((current + 1).min(l.lines.len())).max(1), spoken(l.lines.len()).max(1));
         }
+        let header = div()
+            .absolute()
+            .left(px(TEXT_PAD as f32))
+            .right(px(TEXT_PAD as f32))
+            .top(px(HEADER.0 as f32))
+            .h(px(HEADER.1 as f32))
+            .flex()
+            .items_center()
+            .gap(px(tk::S2 + 2.0))
+            .text_size(px(tk::T12))
+            .text_color(rgb(is::TEXT_DIM))
+            .child(self.clock(tk::T12))
+            .child(div().flex_1().min_w_0().truncate().child(if feed.name.is_empty() { String::new() } else { format!("· {}", feed.name) }))
+            .children(self.level_bars(feed))
+            .child(div().flex_none().font_features(crate::ui::tnum()).child(place));
         let k = &feed.keys;
         let tip = |what: &str, key: hotkeys::Hotkey| format!("{what}  {}", key.label());
         let playing = self.scroller.playing;
         let controls = div()
             .absolute()
             .left_0()
-            .bottom(px(6.))
+            .bottom(px(CONTROLS_BOTTOM))
             .w(px(width as f32))
-            .h(px((CONTROLS_H - 10.0) as f32))
+            .h(px(CONTROL))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(tk::S1))
-            .when(paused, |d| d.child(div().mr(px(tk::S2)).child(pause_glyph(is::TEXT_DIM))))
-            .child(self.button(Control::Play, if playing { crate::editor::icons::pause() } else { crate::editor::icons::play() }, tip(if playing { "Pause scrolling" } else { "Play scrolling" }, k.scroll), cx))
-            .child(self.button(Control::Slower, crate::editor::icons::slower(), tip(&format!("Slower ({:.0} wpm)", s.wpm), k.slower), cx))
-            .child(self.button(Control::Faster, crate::editor::icons::faster(), tip(&format!("Faster ({:.0} wpm)", s.wpm), k.faster), cx))
+            .gap(px(tk::S1 + 2.0))
             .child(self.button(Control::Smaller, crate::editor::icons::text_smaller(), "Text smaller".to_string(), cx))
+            .child(self.button(Control::Play, if playing { crate::editor::icons::pause() } else { crate::editor::icons::play_solid() }, tip(if playing { "Pause scrolling" } else { "Play scrolling" }, k.scroll), cx))
             .child(self.button(Control::Larger, crate::editor::icons::text_larger(), "Text larger".to_string(), cx))
-            .child(self.button(Control::Collapse, crate::editor::icons::minimize(), tip("Collapse", k.island), cx));
-        div()
-            .relative()
-            .size_full()
-            .child(area)
-            .child(controls)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(layout::RADIUS_MAX as f32))
-                    .bottom(px(3.))
-                    .h(px(PROGRESS_H))
-                    .rounded_full()
-                    .w(px(((width - 2.0 * layout::RADIUS_MAX).max(0.0) * progress) as f32))
-                    .bg(tk::alpha(is::ACCENT, 0.85)),
-            )
+            .child(div().w(px(1.)).h(px(24.)).mx(px(tk::S1 + 2.0)).bg(rgb(is::LINE)))
+            .child(self.speed(feed, width as f32, cx))
+            .child(self.button(Control::Collapse, crate::editor::icons::chevron_up(), tip("Collapse", k.island), cx));
+        div().relative().size_full().child(area).child(header).child(controls)
+    }
+
+    /// The scroll speed: drag anywhere on it, or use its hotkeys.
+    fn speed(&self, feed: &Feed, width: f32, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        use crate::teleprompter::scroll::{WPM_MAX, WPM_MIN};
+        let wpm = feed.settings.wpm;
+        // Narrower on a narrow island: four buttons, the divider and the gaps take the rest.
+        let w = SPEED_W.min(width - 4.0 * CONTROL - 80.0);
+        let held = self.press.is_some_and(|p| p.held == Held::Speed);
+        let at = self.speed_at.clone();
+        let tip = format!("Slower  {}   Faster  {}", feed.keys.slower.label(), feed.keys.faster.label());
+        crate::ui::slider_sized((w, CONTROL), "island-speed", "Speed", format!("{wpm:.0} wpm"), ((wpm - WPM_MIN) / (WPM_MAX - WPM_MIN)) as f32, held, move |b| at.set(b))
+            .flex_none()
+            .bg(rgb(is::HOVER))
+            .when(self.lit(Control::Speed), |d| d.border_2().border_color(rgb(is::ACCENT)))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                // Not the island's drag.
+                cx.stop_propagation();
+                this.press = Some(Press { held: Held::Speed, grab: (0.0, 0.0), from: platform().cursor(), moved: false });
+                this.last_frame = None;
+                cx.notify();
+            }))
+    }
+
+    /// Lit by its hotkey just now.
+    fn lit(&self, c: Control) -> bool {
+        self.ring.is_some_and(|(r, at)| r == c && at.elapsed() < RING)
     }
 
     fn button(&self, c: Control, icon: gpui_kit::component::Icon, tip: String, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let ring = self.ring.is_some_and(|(r, at)| r == c && at.elapsed() < RING);
+        let main = c == Control::Play;
+        let (fill, hover, ink) = if main { (is::ACCENT, tk::DARK.accent_soft, is::ON_ACCENT) } else { (is::HOVER, is::PRESSED, is::TEXT) };
         div()
             .id(("island-control", c as usize))
-            .size(px(36.))
+            .size(px(CONTROL))
+            .flex_none()
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(rgb(is::TEXT))
-            .hover(|d| d.bg(rgb(is::HOVER)))
-            .active(|d| d.bg(rgb(is::PRESSED)))
+            .bg(rgb(fill))
+            .hover(|d| d.bg(rgb(hover)))
+            .active(|d| d.bg(rgb(hover)))
             .border_2()
-            .border_color(if ring { rgb(is::ACCENT).into() } else { gpui_kit::transparent_black() })
+            .border_color(if self.lit(c) { rgb(is::TEXT).into() } else { gpui_kit::transparent_black() })
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.control(c, cx)))
-            .child(icon.size(px(tk::ICON)).text_color(rgb(is::TEXT)))
+            .child(icon.size(px(tk::ICON)).text_color(rgb(ink)))
     }
 }
 

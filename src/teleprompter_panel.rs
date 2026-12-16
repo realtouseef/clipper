@@ -1,18 +1,20 @@
-//! The teleprompter in the app: the Settings group (scripts, speed, look, preview) and the
-//! glue between `Clipper` and the recording island (`crate::island`).
+//! The teleprompter in the app: its page (scripts, the editor, speed and look, preview) and
+//! the glue between `Clipper` and the recording island (`crate::island`).
 
+use crate::art::Drawing;
+use crate::editor::icons;
 use crate::island::machine::Event;
 use crate::island::view::{self as island_view, Feed, Mode};
 use crate::knob::Knob;
 use crate::teleprompter::{self, Align, scroll};
 use crate::theme as tk;
-use crate::{Clipper, Stage, field, hotkeys, island, note, ui};
+use crate::{Clipper, Stage, hotkeys, island, nav, ui};
 use gpui::PathPromptOptions;
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::switch::Switch;
+use crate::ui::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Div, EntityId, SharedString, Window, div, px};
+use gpui_kit::{App, ClickEvent, Div, EntityId, FontWeight, SharedString, Window, div, px, rgb};
 
 impl Clipper {
     /// The script the island shows: the active one, while the teleprompter is switched on.
@@ -28,6 +30,7 @@ impl Clipper {
             mic: rec.filter(|r| r.has_audio()).and_then(|_| self.mic.read(cx).mic_arg()),
             muted: self.muted,
             settings: self.prompter.settings.clone(),
+            name: self.prompter.active().map(|s| s.name.clone()).unwrap_or_default(),
             rev: self.prompter_rev,
             keys: self.hotkey_config.clone(),
         }
@@ -95,6 +98,16 @@ impl Clipper {
         cx.notify();
     }
 
+    /// The speed slider on the island (0 slowest, 1 fastest), in the hotkeys' steps.
+    pub(crate) fn set_prompter_speed(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let wpm = scroll::WPM_MIN + (scroll::WPM_MAX - scroll::WPM_MIN) * fraction.clamp(0.0, 1.0) as f64;
+        let wpm = (wpm / scroll::WPM_STEP).round() * scroll::WPM_STEP;
+        if wpm != self.prompter.settings.wpm {
+            self.prompter.settings.wpm = wpm;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn prompter_text_step(&mut self, dir: i32, cx: &mut Context<Self>) {
         let s = &mut self.prompter.settings;
         s.text_size = (s.text_size + teleprompter::SIZE_STEP * dir as f32).clamp(teleprompter::SIZE_MIN, teleprompter::SIZE_MAX);
@@ -135,21 +148,6 @@ impl Clipper {
             self.close_preview(cx);
         }
         cx.notify();
-    }
-
-    /// The teleprompter on/off switch, then (when on) its settings. The same body for the
-    /// recording screen's card and the editor's Output tab.
-    pub(crate) fn teleprompter_body(&self, cx: &mut Context<Self>) -> Div {
-        let on = self.prompter_on;
-        let toggle = Switch::new("tp-on").cursor_pointer().large().checked(on).on_click(cx.listener(|this, v: &bool, _, cx| this.set_prompter_on(*v, cx)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(tk::S3))
-            // Label left, switch right, like the Webcam card.
-            .child(div().flex().items_center().justify_between().gap(px(tk::S3)).child(div().text_size(px(tk::T13)).font_weight(gpui_kit::FontWeight::MEDIUM).child("Use while recording")).child(toggle))
-            .when(!on, |d| d.child(note("Your script scrolls above every app while you record, never in the video. Off each time Clipper opens.")))
-            .when(on, |d| d.child(self.teleprompter_section(cx)))
     }
 
     fn select_script(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
@@ -227,31 +225,170 @@ impl Clipper {
         })
     }
 
-    /// The Teleprompter group in Settings.
-    pub(crate) fn teleprompter_section(&self, cx: &mut Context<Self>) -> Div {
-        let store = &self.prompter;
-        let s = &store.settings;
-        let active = store.active;
-        let chips = store.scripts.iter().map(|sc| {
+    // ---------- the page ----------
+
+    /// The Teleprompter page: the scripts as tiles on the hero, the open script to write in,
+    /// and how it reads in the column at the right.
+    pub(crate) fn teleprompter_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let import = ui::secondary_button("tp-import").label("Import").tooltip("Open a .txt or .md file as a script").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_script(cx)));
+        let new = ui::secondary_button("tp-new").icon(icons::plus()).label("New script").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_script(window, cx)));
+        let title = self.prompter.active().map_or("No script yet".to_string(), |s| s.name.clone());
+        let header = ui::page_header(ui::page_title("Teleprompter", title), div().flex().gap(px(tk::S3)).child(import).child(new));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(self.prompter_hero(window, cx))
+            .child(ui::split_page(self.script_editor(cx), self.prompter_aside(cx)))
+    }
+
+    fn new_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.prompter.add("", "");
+        self.select_script(Some(id), cx);
+        self.script_input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// How many words the active script has and how long it takes at the current speed.
+    fn script_length(&self) -> Option<String> {
+        let words = self.prompter.active().map_or(0, |sc| scroll::count_words(&sc.text));
+        let wpm = self.prompter.settings.wpm;
+        (words > 0).then(|| format!("{words} {} · about {} at {wpm:.0} wpm", if words == 1 { "word" } else { "words" }, teleprompter::read_time_label(words, wpm)))
+    }
+
+    fn prompter_hero(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let hero_w = f32::from(window.viewport_size().width) - nav::width(window) - 2.0 * tk::PAGE_X;
+        let previewing = self.prompter_previewing(cx);
+        let idle = matches!(self.stage, Stage::Idle | Stage::Review | Stage::Error(_));
+        let preview = ui::primary_button("tp-preview")
+            .label(if previewing { "Close preview" } else { "Preview on screen" })
+            .tooltip("Show it above your apps without recording")
+            .disabled(!idle && !previewing)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_preview(cx)));
+        let record = ui::hero_button("tp-record", cx).label("Set up a recording").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to(nav::Page::Record, cx)));
+        let text = div()
+            .flex_1()
+            .min_w(px(330.))
+            .flex()
+            .flex_col()
+            .gap(px(tk::S3))
+            .child(ui::hero_eyebrow(self.script_length().unwrap_or_else(|| "Scrolls above every app while you record".into())))
+            .child(ui::headline("On your screen.\nNot in the video.", tk::T36))
+            .child(div().pt(px(tk::S2)).flex().gap(px(tk::S3)).child(preview).child(record));
+        let active = self.prompter.active;
+        let scripts = self.prompter.scripts.iter().enumerate().map(|(i, sc)| {
             let id = sc.id;
-            ui::chip(("script", id as usize), sc.name.clone(), active == Some(id))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_script(Some(id), cx)))
+            let words = scroll::count_words(&sc.text);
+            let name = if sc.name.trim().is_empty() { "Untitled" } else { sc.name.trim() };
+            ui::tile(("script", id as usize), i + 1, format!("{name}\n{words} words"), Drawing::Teleprompter, active == Some(id)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_script(Some(id), cx)))
         });
-        let new_chip = ui::chip("script-new", "New", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            let id = this.prompter.add("", "");
-            this.select_script(Some(id), cx);
-        }));
-        let words = store.active().map_or(0, |sc| scroll::count_words(&sc.text));
-        let summary = if words == 0 {
-            "No script yet.".to_string()
-        } else {
-            format!(
-                "{words} {} · about {} at {:.0} wpm",
-                if words == 1 { "word" } else { "words" },
-                teleprompter::read_time_label(words, s.wpm),
-                s.wpm
-            )
+        // The scripts scroll sideways past what fits; the mock goes first on a narrow window.
+        let n = self.prompter.scripts.len().min(3) as f32;
+        let tiles_w = (n * (ui::TILE_W + tk::S4) - tk::S4 + if self.prompter.scripts.len() > 3 { 60.0 } else { ui::HERO_PAD }).max(0.0);
+        let mock_w = hero_w - ui::HERO_PAD - 2.0 * tk::S7 - 330.0 - tiles_w;
+        let row = div().id("script-tiles").w(px(tiles_w)).flex_none().flex().gap(px(tk::S4)).overflow_x_scroll().children(scripts).child(div().w(px(tk::S4)).flex_none());
+        ui::hero()
+            .h(px(260.))
+            .pl(px(ui::HERO_PAD))
+            .gap(px(tk::S7))
+            .when(mock_w >= 240.0, |d| d.child(self.island_mock(mock_w.min(340.0))))
+            .child(text)
+            .when(n > 0.0, |d| d.child(row))
+    }
+
+    /// The island as it looks while reading, with the script's own first lines.
+    fn island_mock(&self, w: f32) -> Div {
+        use tk::island as ik;
+        let text = self.prompter.active_text().filter(|t| !t.trim().is_empty()).unwrap_or(teleprompter::SAMPLE);
+        let per_line = (w / 12.5) as usize;
+        let lines = first_lines(text, per_line, 4);
+        let total = first_lines(text, per_line, usize::MAX).len().max(1);
+        let name = self.prompter.active().map(|s| s.name.trim()).filter(|n| !n.is_empty()).unwrap_or("Sample");
+        let center = self.prompter.settings.align == Align::Center;
+        let line = |i: usize, l: &String| {
+            let c = match i {
+                0 => tk::alpha(ik::TEXT, 0.42),
+                1 => rgb(ik::TEXT).into(),
+                _ => rgb(ik::TEXT_DIM).into(),
+            };
+            div().truncate().text_size(px(tk::T17)).line_height(px(27.)).font_weight(if i == 1 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(c).when(center, |d| d.text_center()).child(l.clone())
         };
+        div()
+            .w(px(w))
+            .h(px(196.))
+            .flex_none()
+            .rounded(px(tk::R_STAGE))
+            .bg(rgb(ik::BG))
+            .px(px(tk::S5))
+            .py(px(tk::S4))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tk::S2))
+                    .text_size(px(tk::T12))
+                    .font_features(ui::tnum())
+                    .text_color(rgb(ik::TEXT_DIM))
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(tk::rec())))
+                    .child(div().text_color(rgb(ik::TEXT)).font_weight(FontWeight::SEMIBOLD).child("00:00:12"))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("· {name}")))
+                    .child(format!("Line {} of {total}", 2.min(total))),
+            )
+            .child(div().children(lines.iter().enumerate().map(|(i, l)| line(i, l))))
+    }
+
+    /// The script being written: its name and its text.
+    fn script_editor(&self, cx: &mut Context<Self>) -> Div {
+        let active = self.prompter.active;
+        let delete = active.map(|id| {
+            ui::danger_icon_button("tp-delete", icons::trash(), "Delete script", cx).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.prompter.remove(id);
+                let next = this.prompter.active;
+                this.select_script(next, cx);
+            }))
+        });
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .child(ui::eyebrow("Script"))
+            .child(div().h(px(36.)).flex().items_center().ml(px(-tk::S4 + 2.0)).child(Input::new(&self.script_name).appearance(false).large().text_size(px(tk::T20)).line_height(px(28.)).font_family(tk::display()).font_weight(FontWeight::MEDIUM)));
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(tk::S3))
+            .px(px(tk::PAGE_X))
+            .pt(px(tk::S6))
+            .pb(px(tk::S6))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(tk::S3))
+                    .child(if active.is_some() { name } else { div().flex_1().child(ui::eyebrow("Script")).child(ui::heading("Write or paste it here")) })
+                    .children(delete),
+            )
+            .child(div().flex_1().min_h_0().child(Textarea::new(&self.script_input).aria_label("Script text").h(gpui_kit::relative(1.0)).rounded(px(tk::R_TILE)).p(px(tk::S3)).text_size(px(tk::T16)).line_height(px(27.))))
+    }
+
+    fn prompter_aside(&self, cx: &mut Context<Self>) -> Div {
+        let s = &self.prompter.settings;
+        let on = self.prompter_on;
+        let toggle = Switch::new("tp-on").checked(on).name("Use while recording").on_click(cx.listener(|this, v: &bool, _, cx| this.set_prompter_on(*v, cx)));
+        let used = ui::card()
+            .p(px(tk::S4))
+            .border_2()
+            .border_color(if on { rgb(tk::accent()).into() } else { tk::ink(0.0) })
+            .flex()
+            .flex_col()
+            .gap(px(tk::S2))
+            .child(div().flex().items_center().justify_between().child(div().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).child("Use while recording")).child(toggle))
+            .child(ui::hint(if on { "Your next recording shows this script. It never appears in the video." } else { "Off each time Clipper opens, so a script never shows up by surprise." }));
         let align = ui::segmented(
             "tp-align",
             [(Align::Left, "Left"), (Align::Center, "Center")]
@@ -278,75 +415,83 @@ impl Clipper {
                 })
                 .collect(),
         );
-        let previewing = self.prompter_previewing(cx);
-        let idle = matches!(self.stage, Stage::Idle | Stage::Review | Stage::Error(_));
-        let preview = ui::secondary_button("tp-preview")
-            .label(if previewing { "Close preview" } else { "Preview teleprompter" })
-            .w_full()
-            .disabled(!idle && !previewing)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_preview(cx)));
-        let reset = ui::ghost_button("tp-reset").label("Reset position").w_full().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let look = ui::card()
+            .p(px(tk::S3))
+            .flex()
+            .flex_col()
+            .gap(px(tk::S2))
+            .child(self.knob(Knob::PromptSpeed, "Speed", cx))
+            .child(self.knob(Knob::PromptSize, "Text size", cx))
+            .child(self.knob(Knob::PromptDim, "Lines already read", cx))
+            .child(self.knob(Knob::PromptWidth, "Width", cx))
+            .child(align);
+        let start = div().flex().flex_col().gap(px(tk::S3)).child(ui::field("Countdown", None, countdown)).child(
+            Switch::new("tp-scroll").checked(s.start_with_recording).label("Scroll as soon as it records").on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.prompter.settings.start_with_recording = *v;
+                cx.notify();
+            })),
+        );
+        let reset = ui::card_button("tp-reset", cx).label("Back to the top center").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             island::reset_anchors();
             if let Some((_, e)) = &this.island {
                 e.update(cx, |i, cx| i.reset_position(cx));
             }
             cx.notify();
         }));
-        let import = ui::secondary_button("tp-import").label("Import").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_script(cx)));
-        let delete = active.map(|id| {
-            ui::danger_icon_button("tp-delete", crate::editor::icons::trash(), "Delete script", cx).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.prompter.remove(id);
-                    let next = this.prompter.active;
-                    this.select_script(next, cx);
-                }),
-            )
-        });
         let k = &self.hotkey_config;
-
-        div()
+        let keys = div()
             .flex()
             .flex_col()
-            .gap(px(tk::S3))
-            .child(field(
-                "Script",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(tk::S2))
-                    .child(div().flex().flex_wrap().gap(px(tk::S1 + 2.0)).children(chips).child(new_chip))
-                    .when(active.is_some(), |d| {
-                        d.child(div().flex().items_center().gap(px(tk::S2)).child(div().flex_1().child(Input::new(&self.script_name).large())).children(delete))
-                    })
-                    .child(Textarea::new(&self.script_input).large())
-                    .child(div().flex().items_center().justify_between().gap(px(tk::S2)).child(note(&summary).flex_1().min_w_0()).child(import.flex_none())),
-            ))
-            .child(self.knob(Knob::PromptSpeed, "Speed", cx))
-            .child(self.knob(Knob::PromptSize, "Text size", cx))
-            .child(field("Alignment", align))
-            .child(self.knob(Knob::PromptDim, "Dimmed lines", cx))
-            .child(self.knob(Knob::PromptWidth, "Island width", cx))
-            .child(field("Countdown", countdown))
-            .child(
-                Switch::new("tp-scroll").cursor_pointer().large()
-                    .checked(s.start_with_recording)
-                    .label("Start scrolling with recording")
-                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                        this.prompter.settings.start_with_recording = *v;
-                        cx.notify();
-                    })),
-            )
-            // Stacked: side by side the two labels don't fit a 300 px card.
-            .child(div().flex().flex_col().gap(px(tk::S2)).child(preview).child(reset))
-            .child(note(&format!(
-                "Shown above every app while you record, never in the recording. Drag it to a corner or anywhere. \
-                 {} expand or collapse, {} play or pause, {} / {} faster or slower, {} back 5 s, {} start over.",
-                k.island.label(),
-                k.scroll.label(),
-                k.faster.label(),
-                k.slower.label(),
-                k.rewind.label(),
-                k.restart.label()
-            )))
+            .gap(px(tk::S2 + 2.0))
+            .child(ui::shortcut("Open or close", k.island.label()))
+            .child(ui::shortcut("Play or pause", k.scroll.label()))
+            .child(ui::shortcut("Faster", k.faster.label()))
+            .child(ui::shortcut("Slower", k.slower.label()))
+            .child(ui::shortcut("Back 5 seconds", k.rewind.label()))
+            .child(ui::shortcut("Start over", k.restart.label()));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(tk::S4))
+            .child(used)
+            .child(div().flex().flex_col().gap(px(tk::S2 + 2.0)).child(ui::eyebrow("How it reads")).child(look))
+            .child(ui::section("When recording starts", false, start))
+            .child(ui::section("Where it sits", false, div().flex().flex_col().items_start().gap(px(tk::S3)).child(ui::hint("Drag it to a corner, or anywhere on the screen.")).child(reset)))
+            .child(ui::section("Keys, from any app", false, keys));
+        ui::aside("tp-settings", ui::heading("Settings"), None::<Div>, body)
+    }
+}
+
+/// The first `n` lines of `text` wrapped at `per_line` characters.
+fn first_lines(text: &str, per_line: usize, n: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > per_line {
+            lines.push(std::mem::take(&mut line));
+            if lines.len() == n {
+                return lines;
+            }
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_lines;
+
+    #[test]
+    fn the_mock_wraps_at_words() {
+        assert_eq!(first_lines("one two three four five", 9, 2), ["one two", "three"]);
+        assert_eq!(first_lines("  one\n\ntwo ", 20, 4), ["one two"]);
+        assert!(first_lines("", 10, 4).is_empty());
     }
 }

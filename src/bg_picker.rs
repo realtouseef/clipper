@@ -11,10 +11,9 @@ use crate::backgrounds::presets;
 use crate::backgrounds::{self, AnimStyle, Animated, Background, Fit, Gradient, GradientKind, ImageBg, ImageSource, Rgb, Stop};
 use crate::ui;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
+use crate::ui::Switch;
 use gpui_kit::component::{Sizable, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -600,7 +599,7 @@ impl BgPicker {
                     .items_center()
                     .justify_center()
                     .gap(px(2.))
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T12))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(!custom_on || current.is_none(), |d| d.child(crate::editor::icons::plus().size(px(tk::ICON))).child("Custom"))
                     .when(custom_on && current.is_some(), |d| d.child(div().px(px(ui::S2)).py(px(2.)).rounded_full().bg(rgb(tk::void())).child("Custom"))),
@@ -671,7 +670,7 @@ impl BgPicker {
                 .items_center()
                 .justify_between()
                 .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).child("Animate"))
-                .child(Switch::new("animate").cursor_pointer().large().checked(animated).on_click(move |on: &bool, _, cx| {
+                .child(Switch::new("animate").checked(animated).on_click(move |on: &bool, _, cx| {
                     let on = *on;
                     let _ = this.update(cx, |p, cx| p.set_animated(on, cx));
                 }))
@@ -770,7 +769,7 @@ impl BgPicker {
                             .rounded(px(8.))
                             .bg(rgb(hex(*c)))
                             .border_2()
-                            .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
+                            .border_color(if on { gpui_kit::Hsla::from(rgb(tk::accent())) } else { ui::hairline() })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.stop = i;
@@ -788,7 +787,7 @@ impl BgPicker {
             .items_center()
             .gap_2()
             .when(!matches!(g.kind, GradientKind::Mesh { .. }) && g.stops.len() > 2, |d| {
-                d.child(Button::new("rm-stop").cursor_pointer().ghost().xsmall().text_color(rgb(tk::error())).label("Remove stop").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                d.child(crate::ui::danger_button("rm-stop", cx).h(px(tk::CONTROL_H)).text_size(px(tk::T13)).label("Remove stop").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let i = this.stop;
                     this.edit_gradient(cx, |g| {
                         if g.stops.len() > 2 && i < g.stops.len() {
@@ -846,7 +845,7 @@ impl BgPicker {
                     .h(px(36.))
                     .rounded(px(5.))
                     .border_2()
-                    .border_color(rgb(if on { tk::violet() } else { tk::line() }))
+                    .border_color(rgb(if on { tk::accent() } else { tk::line() }))
                     .bg(rgb(hex(s.color)))
                     .shadow_md()
                     .cursor_pointer()
@@ -880,7 +879,7 @@ impl BgPicker {
             div()
                 .flex()
                 .gap_2()
-                .child(Button::new("randomize").cursor_pointer().secondary().small().rounded_full().flex_1().label("Randomize").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(ui::small_button("randomize", cx).flex_1().label("Randomize").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.seed = this.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
                     let (g, hue, harmony) = generators::random(this.seed);
                     this.hue = hue;
@@ -888,7 +887,7 @@ impl BgPicker {
                     this.stop = 0;
                     this.set(Background::Gradient(g), cx);
                 })))
-                .child(Button::new("save-preset").cursor_pointer().secondary().small().rounded_full().flex_1().label("Save to Mine").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(ui::small_button("save-preset", cx).flex_1().label("Save to Mine").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     if let Background::Gradient(g) = &this.bg {
                         let n = library::global().lock().unwrap().saved_gradients().len() + 1;
                         library::global().lock().unwrap().save_gradient(&format!("Custom {n}"), g.clone());
@@ -924,7 +923,7 @@ impl BgPicker {
                 .items_center()
                 .justify_between()
                 .child(div().text_size(px(tk::T13)).child("Freeze motion"))
-                .child(Switch::new("freeze").cursor_pointer().large().checked(a.frozen).on_click(move |on: &bool, _, cx| {
+                .child(Switch::new("freeze").checked(a.frozen).on_click(move |on: &bool, _, cx| {
                     let on = *on;
                     let _ = this.update(cx, |v, cx| v.edit_anim(cx, |a| a.frozen = on));
                 }))
@@ -996,11 +995,11 @@ impl BgPicker {
                 .overflow_hidden()
                 .bg(rgb(tk::card()))
                 .border_2()
-                .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { ui::hairline() })
+                .border_color(if on { gpui_kit::Hsla::from(rgb(tk::accent())) } else { ui::hairline() })
                 .cursor_pointer()
                 .children(t.map(|t| ui::image_cover(t, 7.0)))
-                .when(fav, |d| d.child(div().absolute().top(px(1.)).right(px(3.)).text_size(px(tk::T11)).text_color(rgb(tk::content::FAVORITE)).child("★")))
-                .when_some(badge, |d, b| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(b)))
+                .when(fav, |d| d.child(div().absolute().top(px(1.)).right(px(3.)).text_size(px(tk::T12)).text_color(rgb(tk::content::FAVORITE)).child("★")))
+                .when_some(badge, |d, b| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(b)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let keep = match &this.bg {
                         Background::Image(i) => Some(i.clone()),
@@ -1074,7 +1073,7 @@ impl BgPicker {
             .border_1()
             .border_dashed()
             .border_color(ui::hairline_strong())
-            .text_size(px(tk::T11))
+            .text_size(px(tk::T12))
             .text_color(rgb(tk::text_soft()))
             .cursor_pointer()
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(ui::accent_tint()).border_color(rgb(tk::selected())))
@@ -1095,12 +1094,12 @@ impl BgPicker {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(match (&watched, library::scanning()) {
+            .child(div().flex_1().min_w_0().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).truncate().child(match (&watched, library::scanning()) {
                 (Some(w), true) => format!("Adding images from {w}..."),
                 (Some(w), false) => format!("Watching {w}"),
                 (None, _) => "No watched folder".into(),
             }))
-            .child(Button::new("watch").cursor_pointer().ghost().xsmall().label(if watched.is_some() { "Change" } else { "Watch a folder" }).on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+            .child(crate::ui::card_button("watch", cx).label(if watched.is_some() { "Change" } else { "Watch a folder" }).on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Watch".into()) });
                 cx.spawn(async move |this, cx| {
                     if let Ok(Ok(Some(paths))) = rx.await {
@@ -1131,7 +1130,7 @@ impl BgPicker {
                 .detach();
             })))
             .when(watched.is_some(), |d| {
-                d.child(Button::new("unwatch").cursor_pointer().ghost().xsmall().label("Stop").on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                d.child(crate::ui::card_button("unwatch", cx).label("Stop").on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                     library::global().lock().unwrap().set_watched(None);
                     cx.notify();
                 })))
@@ -1139,7 +1138,7 @@ impl BgPicker {
 
         let mut out = vec![drop_zone.into_any_element(), watch.into_any_element()];
         if let Some(e) = &self.error {
-            out.push(div().text_size(px(tk::T11)).text_color(rgb(tk::error())).child(e.clone()).into_any_element());
+            out.push(div().text_size(px(tk::T12)).text_color(rgb(tk::error())).child(e.clone()).into_any_element());
         }
         if !recent.is_empty() {
             let mut row = div().flex().gap(px(6.));
@@ -1198,8 +1197,8 @@ impl BgPicker {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(tk::warning_bg())).text_size(px(tk::T11)).text_color(rgb(tk::warning())).child("Low resolution"))
-                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{} × {} px", size.0, size.1)))
+                        .child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(tk::warning_bg())).text_size(px(tk::T12)).text_color(rgb(tk::warning())).child("Low resolution"))
+                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(format!("{} × {} px", size.0, size.1)))
                         .into_any_element(),
                 );
             }
@@ -1286,12 +1285,12 @@ impl BgPicker {
             let mut row = div()
                 .flex()
                 .gap_2()
-                .child(Button::new("fav-img").cursor_pointer().secondary().small().label(if fav { "★ Favorite" } else { "☆ Favorite" }).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                .child(ui::small_button("fav-img", cx).label(if fav { "★ Favorite" } else { "☆ Favorite" }).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     library::global().lock().unwrap().toggle_favorite(&id2);
                     cx.notify();
                 })));
             if missing.contains(&id) {
-                row = row.child(Button::new("relink").cursor_pointer().secondary().small().label("Relink").on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                row = row.child(ui::small_button("relink", cx).label("Relink").on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     let id = id3.clone();
                     let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Relink".into()) });
                     cx.spawn(async move |this, cx| {
@@ -1310,7 +1309,7 @@ impl BgPicker {
                     .detach();
                 })));
             }
-            row = row.child(div().flex_1()).child(Button::new("del-img").cursor_pointer().ghost().small().text_color(rgb(tk::error())).label("Delete").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            row = row.child(div().flex_1()).child(crate::ui::danger_button("del-img", cx).h(px(tk::CONTROL_H)).text_size(px(tk::T13)).label("Delete").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 library::global().lock().unwrap().delete(&id4);
                 thumbs().lock().unwrap().remove(&format!("i:{id4}"));
                 this.selected_image = None;
@@ -1339,7 +1338,7 @@ impl BgPicker {
                     // Concentric with the color: its 7 px radius plus the 3 px gap and 2 px ring.
                     .rounded(px(12.))
                     .border_2()
-                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::violet())) } else { gpui_kit::transparent_black() })
+                    .border_color(if on { gpui_kit::Hsla::from(rgb(tk::accent())) } else { gpui_kit::transparent_black() })
                     .cursor_pointer()
                     .child(div().size_full().rounded(px(7.)).bg(rgb(hex(c))).border_1().border_color(ui::hairline()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set(Background::Solid { color: c, grain }, cx))),
@@ -1425,7 +1424,7 @@ impl Render for BgPicker {
             .children(body)
             .child(
                 div().child(
-                    Button::new("credits").cursor_pointer().ghost().xsmall().rounded_full().text_color(rgb(tk::text_soft())).label("Credits and licenses").on_click(|_: &ClickEvent, _, cx| crate::credits::open(cx)),
+                    crate::ui::link("credits", "Credits and licenses").on_click(|_: &ClickEvent, _, cx| crate::credits::open(cx)),
                 ),
             )
             .child(tracker)

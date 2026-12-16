@@ -13,7 +13,8 @@ struct) and add it here.
 | Machine | Type | States | Notes |
 |---|---|---|---|
 | App lifecycle | `Stage` (`src/main.rs`) | Idle → Starting → Recording → Processing → Review ⇄ Exporting, Error | Transitions and invariants are documented on the type. Debug builds log broken invariants (`Clipper::stage_violations`). |
-| Main window screen while idle | `Screen` (`src/main.rs`) | Library, Studio | Only read in `Stage::Idle`; every other stage shows the editor. `reset` returns to Library. |
+| Main window page while idle | `Screen` (`src/main.rs`) | Welcome(access), Library, Studio, Tools, Teleprompter | Only read in `Stage::Idle`; every other stage shows the editor (or the Export page while `export.open`). `reset` returns to Library. Welcome carries what each permission was last read as (`welcome::Welcome`), and is only entered at launch; the sidebar's "Screenshots" is Library with its filter set. |
+| Column at the right (Record, editor) | `Panel` (`src/main.rs`) | Overview, and one per group of settings | Overview is the page's own cards; the rest open from there and lead back. |
 | Header popover | `HeaderMenu` (main window and `editor::view`) | None, More, Shortcuts | One popover at a time; the discard dialog is `confirm_discard`. |
 | Tool pill flyout | `editor::view::Flyout` (in an `Option`) | none, Shapes, More | More holds the groups that don't fit the stage width. |
 | Library overlay | `home::Overlay` | None, Create, Menu(path), Rename(path) | One menu or dialog over the grid at a time. |
@@ -23,12 +24,13 @@ struct) and add it here.
 | Idle webcam preview | `webcam::LivePreview` | Off, Running(Live), Failed | `Failed` sticks (no retry loop against a denied camera) until the device or switch changes (`restart_live`). Stopped whenever the window is closed. |
 | Recording webcam bubble | `cam_bubble::Feed` | Waiting{until}, Running{live, since} | Retries a failed or frozen feed; waits after the webcam is switched back on. |
 | Caption being typed | `captions_panel::CaptionEdit` (in an `Option`) | none / editing line i | The text field and the subscription that saves it on Enter or blur live and die together. |
-| Export in progress | `export_dialog::Running` (in `Option`) | none / running {job, formats} | Set exactly while `Stage::Exporting`. |
+| Export in progress | `export_page::Running` (in `Option`) | none / running {job, formats} | Set exactly while `Stage::Exporting`. |
 | Editor canvas rendering | `editor::view::RenderState` | Idle, Running{draft, again} | One background render at a time; changes during a render queue one more; a draft (during a drag) is redone at full resolution after. Unit tested. |
 | Video edit | `editing::EditList` + `editing::History` | kept segments; undo/redo stacks | Pure logic, unit tested. Saved as `edits.json` next to the recording. |
 | Frame decoding | `frames::FrameCache` | want list → decoded frames | Background worker; the UI lists the frames it wants, most urgent first. |
+| Region selector result | `selector::Then` | Set, Go | Keep the area for later, or record (capture) it right away. `region::Aspect` (Free, 16:9, 9:16) holds the selection's shape. |
 | Region selector, editor drags | `selector::Drag`, `editor::view::Drag` | per-gesture enums | Already explicit. |
-| Image tools mode | `tools::Mode` | Compress, Convert, Cutout, Pdf | One window; switching mode starts what that mode needs (`Tools::schedule`). |
+| Image tools mode | `tools::Mode` | Compress, Convert, Cutout, Pdf | One page; switching mode starts what that mode needs (`Tools::schedule`). |
 | Picture compression | `tools::Job` (per item) | Idle, Running(rev), Done(rev, outcome), Failed(rev, error) | Keyed by the settings revision: a settings change bumps `compress_rev` and stale results are redone (debounced 300 ms), the selected picture first. |
 | Picture conversion | `tools::Job` (per item, `Item::converted`) | Idle, Running(rev), Done(rev, outcome), Failed(rev, error) | As compression, with its own `convert_rev`. A file already in the target format is `Done` with `already` (nothing to save). The compare pair carries its mode, so Compress and Convert results never stand in for each other. |
 | Picture background removal | `tools::Cut` (per item) | Idle, Running, Ready(mask, strokes, undone), Failed | Brush strokes and their redo stack live with the mask; the original is never changed. Switching engine resets every item to Idle. |
@@ -37,7 +39,7 @@ struct) and add it here.
 | Library pick | `home::Library::picked` | ordered list of picked pictures | ⌘/⇧-click or the card's check; while picking, a click picks instead of opening. The order is the PDF page order. Esc clears. |
 | Recording island | `island::machine::State` | Hidden, Countdown{at, secs}, Compact, Teleprompter, Paused{expanded}, Ended{at} | Pure transition function `next(state, event, script, now)`; any event in any state, mid-animation included. Unit tested. |
 | Island content | `island::machine::Face` (`shown` in `island::view::Island`) | None, Countdown, Compact, Prompter, Saved | Lags the state while the shape morphs: `choreograph` fades the old content out (holding the shape while shrinking) and reveals the new one near its width. Unit tested. |
-| Island press | `island::view::Press` (in an `Option`) | none / pressed (moved: click or drag) | A drag ends in a snap point or a free spot (`layout::choose_anchor`), saved per display. |
+| Island press | `island::view::Press` (in an `Option`) | none / pressed (`Held`: the island or its speed slider; moved: click or drag) | A drag of the island ends in a snap point or a free spot (`layout::choose_anchor`), saved per display. |
 | Teleprompter scroll | `teleprompter::scroll::Scroller` | word position + playing | Advanced by the recording clock (stands still while paused); the layout maps words to pixels. Unit tested. |
 
 ## Independent on purpose (left as separate fields)
@@ -52,6 +54,7 @@ struct) and add it here.
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `confirm_reset` | A single "asked, waiting for the second click" flag. |
 | `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off; a recording opens the island (and its countdown) only when that is `Some`. |
+| Recording bar size (`ControlBar::size`) and `alert_seen` | The size is what the window was last given; it follows the paused and webcam-lost states read from `Clipper`. `alert_seen` is "OK was pressed", cleared when the webcam comes back. |
 | Menu bar presence (`menubar::window_hidden`) | A global fact read by the camera, microphone meter and animation code to stay off while the window is closed. |
 | Selections (`selected` zoom, `blur_sel` blur box, `edit_sel` segment, `cap_selected`) | Different lists; clearing one doesn't imply the others. Selecting a blur box clears the zoom and segment selections (`select_blur`), and the other way round. |
 

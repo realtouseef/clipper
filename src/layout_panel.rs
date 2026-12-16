@@ -7,8 +7,7 @@ use crate::knob::Knob;
 use crate::layout::{self, CamFrame, Corner, Placement, Ratio, Res, Shape, Side};
 use crate::timeline::Gesture;
 use crate::{Clipper, Stage, grid, hex_color, color_hex, note, section, tip_owned};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable};
+use crate::ui::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{ClickEvent, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, div, img, px, rgb};
 
@@ -29,7 +28,6 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap_5()
-            .child(section("Format", self.format_section(cx)))
             .child(section("Webcam", self.webcam_section(cx)))
             .child(section("Webcam layout", self.placement_section(cx)));
         if let Some(extra) = self.placement_settings(cx) {
@@ -46,63 +44,26 @@ impl Clipper {
         ))
     }
 
-    fn set_layout(&mut self, f: impl FnOnce(&mut crate::layout::Layout), cx: &mut Context<Self>) {
+    pub(crate) fn set_layout(&mut self, f: impl FnOnce(&mut crate::layout::Layout), cx: &mut Context<Self>) {
         f(&mut self.layout);
         self.recompute();
         cx.notify();
     }
 
-    /// Two format cards (9:16 and 16:9) with the platforms they suit and the exact output
-    /// size at the bottom, then the resolution.
-    pub(crate) fn format_section(&self, cx: &mut Context<Self>) -> Div {
-        let res = self.layout.res;
-        let cards = Ratio::ALL.map(|ratio| {
-            let selected = self.layout.ratio == ratio;
-            let (w, h) = crate::layout::canvas(ratio, res);
-            // A little frame in the format's shape.
-            let (fw, fh) = if ratio == Ratio::Portrait { (14.0, 24.0) } else { (26.0, 15.0) };
-            div()
-                .id(("ratio", ratio as usize))
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded(px(tk::R_CONTROL))
-                .border_1()
-                .when(selected, |d| d.bg(tk::violet_wash()).border_color(rgb(tk::violet())))
-                .when(!selected, |d| d.bg(rgb(tk::card())).border_color(rgb(tk::line())).hover(|s| s.bg(rgb(tk::raised()))))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_layout(|l| l.set_ratio(ratio), cx)))
-                .child(
-                    div()
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(fw))
-                                .h(px(fh))
-                                .rounded(px(4.))
-                                .border_2()
-                                .border_color(rgb(if selected { tk::selected() } else { tk::text_soft() })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child(ratio.title()))
-                                .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(ratio.label())),
-                        ),
-                )
-                .tooltip(tip_owned(format!("For {}", ratio.platforms())))
-                .child(div().mt_auto().pt_1().border_t_1().border_color(rgb(tk::line())).text_size(px(tk::T11)).font_weight(FontWeight::BOLD).text_color(
-                    rgb(if selected { tk::violet_soft() } else { tk::text() }),
-                ).child(format!("{w} × {h}")))
-        });
-        let resolution = crate::ui::segmented(
+    /// 9:16 or 16:9, and 1080p or 720p: the page header's tabs.
+    pub(crate) fn format_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let (ratio, res) = (self.layout.ratio, self.layout.res);
+        let ratios = crate::ui::accent_tabs(
+            "ratio",
+            Ratio::ALL
+                .map(|r| {
+                    let on: crate::ui::OnClick = Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_ratio(r, cx)));
+                    (format!("{} {}", r.label(), r.title()).into(), r == ratio, on)
+                })
+                .into_iter()
+                .collect(),
+        );
+        let sizes = crate::ui::pill_tabs(
             "res",
             Res::ALL
                 .map(|r| {
@@ -112,30 +73,116 @@ impl Clipper {
                 .into_iter()
                 .collect(),
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().grid().grid_cols(2).gap_2().children(cards))
-            .child(resolution)
+        div().flex().items_center().gap(px(tk::S4)).child(ratios).child(sizes)
+    }
+
+    /// Records the webcam or not.
+    pub(crate) fn set_webcam(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.webcam.enabled = on;
+        self.restart_live();
+        if on && self.layout.placement == Placement::None {
+            self.layout.placement = Placement::FALLBACK;
+        }
+        self.recompute();
+        cx.notify();
+    }
+
+    /// The five webcam styles as small tiles: the shape, then its name.
+    pub(crate) fn cam_styles(&self, cx: &mut Context<Self>) -> Div {
+        let ratio = self.layout.ratio;
+        let now = self.layout.placement.for_ratio(ratio);
+        let side = if ratio == Ratio::Portrait { Side::Top } else { Side::Left };
+        let corner = match now {
+            Placement::Float(_, c) => c,
+            _ => Corner::BottomRight,
+        };
+        let card = |i: usize| (Placement::Float(Shape::Card, corner), Some(layout::CARD_SHAPES[i].1));
+        // Name, what it sets, and the little shape's size and radius.
+        let styles = [
+            ("Circle", (Placement::Float(Shape::Circle, corner), None), (18.0, 18.0, 9.0)),
+            ("Square", card(0), (18.0, 18.0, 4.0)),
+            ("Portrait", card(1), (14.0, 20.0, 4.0)),
+            ("Wide", card(2), (22.0, 13.0, 4.0)),
+            ("Split", (if matches!(now, Placement::Split(_)) { now } else { Placement::Split(side) }, None), (16.0, 20.0, 2.0)),
+        ];
+        let has = self.has_webcam();
+        div().flex().gap(px(6.)).children(styles.into_iter().enumerate().map(|(i, (name, (placement, aspect), (w, h, r)))| {
+            let on = has
+                && match (now, placement) {
+                    (Placement::Float(a, _), Placement::Float(b, _)) => a == b && aspect.is_none_or(|v| (v - self.layout.cam_aspect).abs() < 0.02),
+                    (Placement::Split(_), Placement::Split(_)) => true,
+                    _ => false,
+                };
+            crate::ui::focusable(
+                div()
+                    .id(("cam-style", i))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(48.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    // The thicker edge takes its extra point from the padding.
+                    .py(px(if on { 5.0 } else { 6.0 }))
+                    .rounded(px(tk::R_CONTROL))
+                    .border(px(if on { 2.0 } else { 1.0 }))
+                    .line_height(px(14.))
+                    .border_color(rgb(if on { tk::accent() } else { tk::line_strong() }))
+                    .text_size(px(tk::T11))
+                    .text_color(rgb(if on { tk::text() } else { tk::text_soft() }))
+                    .cursor_pointer()
+                    .when(!on, |d| d.hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
+            )
+            .child(div().h(px(20.)).flex().items_center().child(div().w(px(w)).h(px(h)).rounded(px(r)).bg(rgb(if on { tk::accent() } else { tk::PAPER_SOFT }))))
+            .child(name)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_layout(
+                    |l| {
+                        l.placement = placement;
+                        if let Some(a) = aspect {
+                            l.cam_aspect = a;
+                        }
+                    },
+                    cx,
+                );
+            }))
+        }))
+    }
+
+    /// Where the webcam is and how big: "Bottom right · 28%".
+    pub(crate) fn cam_summary(&self) -> String {
+        let l = &self.layout;
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
+        match l.placement.for_ratio(l.ratio) {
+            Placement::None => "No webcam".into(),
+            Placement::Split(s) => format!("{} · {}", s.label(), percent(l.split)),
+            Placement::Float(_, c) => {
+                let spot = match l.cam_pos {
+                    None => c.label().to_string(),
+                    Some((x, y)) => {
+                        let third = |v: f32, names: [&'static str; 3]| names[((v * 3.0) as usize).min(2)];
+                        match (third(y, ["top", "middle", "bottom"]), third(x, ["left", "center", "right"])) {
+                            ("middle", "center") => "center".into(),
+                            (v, h) => format!("{v} {h}"),
+                        }
+                    }
+                };
+                let mut cs = spot.chars();
+                let spot: String = cs.next().map(|f| f.to_ascii_uppercase()).into_iter().chain(cs).collect();
+                format!("{spot} · {}", percent(l.cam_size))
+            }
+        }
     }
 
     pub(crate) fn webcam_section(&self, cx: &mut Context<Self>) -> Div {
         let idle = matches!(self.stage, Stage::Idle);
         let on = self.webcam.enabled;
-        let toggle = Switch::new("webcam-on").cursor_pointer().large()
+        let toggle = Switch::new("webcam-on")
             .checked(on)
             .disabled(!idle)
-            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                this.webcam.enabled = *v;
-                this.restart_live();
-                if *v && this.layout.placement == Placement::None {
-                    this.layout.placement = Placement::FALLBACK;
-                }
-                this.recompute();
-                cx.notify();
-            }));
-        let mirror = Switch::new("webcam-mirror").cursor_pointer().large()
+            .on_click(cx.listener(|this, v: &bool, _, cx| this.set_webcam(*v, cx)));
+        let mirror = Switch::new("webcam-mirror")
             .checked(self.webcam.mirror)
             .label("Mirror")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -156,7 +203,7 @@ impl Clipper {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(tk::T11))
+            .text_size(px(tk::T12))
             .text_color(rgb(tk::text_soft()))
             .map(|d| match &self.live_frame {
                 Some(frame) => d.child(img(frame.clone()).size_full().object_fit(ObjectFit::Cover).rounded_full()),
@@ -203,7 +250,7 @@ impl Clipper {
                 .rounded(px(12.))
                 .bg(rgb(tk::card()))
                 .border_2()
-                .border_color(rgb(if selected { tk::violet() } else { tk::card() }))
+                .border_color(rgb(if selected { tk::accent() } else { tk::card() }))
                 .cursor_pointer()
                 .when(!selected, |d| d.hover(|s| s.bg(rgb(tk::raised()))))
                 .tooltip(tip_owned(p.label()))
@@ -279,7 +326,7 @@ impl Clipper {
                         .p(px(2.))
                         .rounded(px(9.))
                         .border_2()
-                        .border_color(rgb(if selected { tk::violet() } else { tk::surface() }))
+                        .border_color(rgb(if selected { tk::accent() } else { tk::surface() }))
                         .cursor_pointer()
                         .child(div().size_full().rounded(px(6.)).border_1().border_color(rgb(tk::pressed())).bg(rgb(v)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -287,7 +334,7 @@ impl Clipper {
                             cx.notify();
                         }))
                 }));
-                let shadow = Switch::new("cam-shadow").cursor_pointer().large()
+                let shadow = Switch::new("cam-shadow")
                     .checked(self.layout.cam_shadow)
                     .label("Shadow")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {

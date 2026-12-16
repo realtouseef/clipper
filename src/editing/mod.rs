@@ -117,11 +117,6 @@ impl EditList {
         out
     }
 
-    /// Raw seconds removed by the edit.
-    pub fn removed(&self, duration: f64) -> f64 {
-        (duration - self.output_duration()).max(0.0)
-    }
-
     /// Splits the segment under raw time `t` at the nearest frame. False when that would
     /// leave a piece shorter than a frame.
     pub fn split_at(&mut self, t: f64) -> bool {
@@ -373,7 +368,7 @@ mod tests {
         assert!(close(e.segments[0].1, FRAME));
         e.set_end(99.0, 5.0);
         assert!(close(e.segments[0].1, 5.0));
-        assert!(close(e.removed(5.0), 0.0));
+        assert!(close(e.output_duration(), 5.0));
     }
 
     #[test]

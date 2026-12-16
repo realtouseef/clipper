@@ -32,7 +32,7 @@ pub fn aspect() -> f32 {
     tree.size().width() / tree.size().height()
 }
 
-/// The app icon: the mascot on a lime rounded square, `size` pixels.
+/// The app icon: the mascot on an orange rounded square, `size` pixels.
 pub fn icon(size: u32) -> RgbaImage {
     let mut pm = tiny_skia::Pixmap::new(size, size).expect("icon size");
     // macOS icon grid: the tile is ~80% of the canvas with a ~22% corner radius.
@@ -40,7 +40,8 @@ pub fn icon(size: u32) -> RgbaImage {
     let side = size as f32 - 2.0 * inset;
     if let Some(path) = crate::editor::render::round_rect_path(crate::editor::doc::r(inset, inset, side, side), side * 0.225) {
         let mut paint = tiny_skia::Paint::default();
-        paint.set_color_rgba8(0xa4, 0xf4, 0x7c, 255); // the app's lime accent
+        let c = crate::theme::DARK.accent;
+        paint.set_color_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255);
         paint.anti_alias = true;
         pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
     }
@@ -88,12 +89,11 @@ mod tests {
         let m = render(200);
         assert_eq!(m.height(), 200);
         assert!((m.width() as f32 / 200.0 - aspect()).abs() < 0.02);
-        // Transparent around it, white eyes, yellow stripes, red blush.
+        // Transparent around it, an orange body and stripes, the clapper stick and face in ink.
         assert_eq!(m.get_pixel(0, 199)[3], 0);
         let count = |f: &dyn Fn(&image::Rgba<u8>) -> bool| m.pixels().filter(|p| p[3] > 200 && f(p)).count();
-        assert!(count(&|p| p[0] > 240 && p[1] > 240 && p[2] > 240) > 300, "eyes and smile");
-        assert!(count(&|p| p[0] > 220 && p[1] > 170 && p[2] < 110) > 300, "clapper stripes");
-        assert!(count(&|p| p[0] > 200 && p[1] < 110 && p[2] < 130) > 50, "blush");
+        assert!(count(&|p| p[0] > 240 && (80..120).contains(&p[1]) && p[2] < 80) > 5000, "body and stripes");
+        assert!(count(&|p| p[0] < 40 && p[1] < 40 && p[2] < 40) > 2000, "clapper stick and face");
         let icon = icon(256);
         assert_eq!(icon.dimensions(), (256, 256));
         assert_eq!(icon.get_pixel(2, 2)[3], 0, "transparent outside the tile");

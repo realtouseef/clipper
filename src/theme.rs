@@ -51,100 +51,131 @@ impl Appearance {
     }
 }
 
-/// One theme's semantic colors (0xRRGGBB). Neutrals carry no hue; violet is the one accent;
-/// rec red is only the recording dot and Stop.
+/// One theme's semantic colors (0xRRGGBB). Neutrals carry no hue; orange is the one accent
+/// (the primary action, what's active, progress), always with dark ink on it; the hero band
+/// is a deep brown of the same hue.
 #[derive(Debug)]
 pub struct Palette {
-    /// App background.
+    /// App background, and the fill of chips and controls inside a card.
     pub void: u32,
-    /// Panels, the timeline, dialogs.
+    /// Menus, popovers and dialogs.
     pub surface: u32,
-    /// Floating cards and inputs.
+    /// Cards and control tracks.
     pub card: u32,
-    /// Hover and selected neutral.
+    /// Hover, the current page in the sidebar, small buttons.
     pub raised: u32,
     /// Pressed fills.
     pub pressed: u32,
-    /// 1 px borders.
+    /// 1 px dividers.
     pub line: u32,
+    /// Edges of outlined buttons, inputs and floating surfaces; switch and progress tracks.
+    pub line_strong: u32,
     pub text: u32,
     pub text_soft: u32,
-    /// Placeholders and disabled text (not for anything that must be read).
+    /// Placeholders and disabled text.
     pub text_faint: u32,
-    /// Selected fills, toggles on, primary highlights (white text on it).
-    pub violet: u32,
-    /// Violet text and icons on dark.
-    pub violet_soft: u32,
-    /// The recording dot and Stop, nothing else.
+    /// The accent fill (`on_accent` ink on it) and accent text and icons on dark.
+    pub accent: u32,
+    /// Lighter accent: hover, and small accent text.
+    pub accent_soft: u32,
+    /// Accent text on a white tile.
+    pub accent_deep: u32,
+    /// Text and icons on an accent fill.
+    pub on_accent: u32,
+    /// The recording dot and Stop.
     pub rec: u32,
     pub success: u32,
     pub warning: u32,
     pub error: u32,
-    /// Soft fill behind warnings.
+    /// Soft fill behind warnings, a muted microphone and destructive confirms.
     pub warning_bg: u32,
     /// Zoom blocks on the timeline when not selected.
     pub zoom_bg: u32,
     pub zoom_line: u32,
+    /// The hero band: its fill, edges, chips, and its three text strengths.
+    pub hero: u32,
+    pub hero_line: u32,
+    pub hero_chip: u32,
+    pub hero_chip_text: u32,
+    pub hero_text: u32,
+    pub hero_faint: u32,
     /// Strength of the soft shadow (popovers and the tool pill only).
     pub shadow: f32,
 }
 
 pub const DARK: Palette = Palette {
-    void: 0x000000,
-    surface: 0x0c0c0f,
-    card: 0x15151a,
-    raised: 0x1e1e25,
-    pressed: 0x26262e,
-    line: 0x26262e,
-    text: 0xffffff,
-    text_soft: 0xa1a1ad,
-    text_faint: 0x6b6b78,
-    violet: 0x6c4dff,
-    violet_soft: 0x9a88ff,
-    rec: 0xff3b4e,
-    success: 0x2ed47a,
-    warning: 0xffb020,
-    error: 0xff4d5e,
-    warning_bg: 0x2a1f08,
-    zoom_bg: 0x1f1838,
-    zoom_line: 0x3a2f73,
+    void: 0x161616,
+    surface: 0x1c1c1c,
+    card: 0x222222,
+    raised: 0x262626,
+    pressed: 0x333333,
+    line: 0x262626,
+    line_strong: 0x3a3a3a,
+    text: 0xf5f5f5,
+    text_soft: 0xa3a3a3,
+    text_faint: 0x8a8a8a,
+    accent: 0xff6039,
+    accent_soft: 0xff8566,
+    accent_deep: 0xc2401c,
+    on_accent: 0x161616,
+    rec: 0xff6039,
+    success: 0xff6039,
+    warning: 0xffd3c6,
+    error: 0xff8566,
+    warning_bg: 0x5a2a1c,
+    zoom_bg: 0x5a2a1c,
+    zoom_line: 0x6b3a2b,
+    hero: 0x3a1c13,
+    hero_line: 0x6b3a2b,
+    hero_chip: 0x5a2a1c,
+    hero_chip_text: 0xffd3c6,
+    hero_text: 0xf0d9d0,
+    hero_faint: 0xe0b9ad,
     shadow: 1.0,
 };
 
 /// Kept ready for a light theme later; this release shows `DARK` only.
 pub const LIGHT: Palette = Palette {
     void: 0xffffff,
-    surface: 0xf4f4f6,
-    card: 0xffffff,
-    raised: 0xebebef,
-    pressed: 0xdedee4,
-    line: 0xdedee4,
-    text: 0x0c0c0f,
-    text_soft: 0x5c5c66,
-    text_faint: 0x8e8e99,
-    violet: 0x6c4dff,
-    violet_soft: 0x5233e0,
-    rec: 0xe8283c,
-    success: 0x15924f,
-    warning: 0x9a6200,
-    error: 0xd1283a,
-    warning_bg: 0xfdf1d8,
-    zoom_bg: 0xe9e4ff,
-    zoom_line: 0xc2b6ff,
+    surface: 0xfafafa,
+    card: 0xf2f2f2,
+    raised: 0xe8e8e8,
+    pressed: 0xdcdcdc,
+    line: 0xe5e5e5,
+    line_strong: 0xcfcfcf,
+    text: 0x161616,
+    text_soft: 0x5c5c5c,
+    text_faint: 0x757575,
+    accent: 0xff6039,
+    accent_soft: 0xc2401c,
+    accent_deep: 0xc2401c,
+    on_accent: 0x161616,
+    rec: 0xff6039,
+    success: 0xc2401c,
+    warning: 0x8a3a1e,
+    error: 0xb53a18,
+    warning_bg: 0xffe3da,
+    zoom_bg: 0xffd3c6,
+    zoom_line: 0xffb39e,
+    hero: 0x3a1c13,
+    hero_line: 0x6b3a2b,
+    hero_chip: 0x5a2a1c,
+    hero_chip_text: 0xffd3c6,
+    hero_text: 0xf0d9d0,
+    hero_faint: 0xe0b9ad,
     shadow: 0.35,
 };
 
-/// Violet wash: the selected card background (violet at 16 %).
-pub fn violet_wash() -> Hsla {
-    alpha(palette().violet, 0.16)
-}
-
 /// Fixed colors that are not theme dependent: the selection handles drawn over the user's
-/// pixels, and plain white/black for marks that must read on any image.
+/// pixels, and plain white for marks that must read on any image.
 pub const WHITE: u32 = 0xffffff;
-pub const BLACK: u32 = 0x000000;
-/// Selection handles and marquee drawn on the user's image: the violet accent.
-pub const SELECTION: u32 = 0x6c4dff;
+/// The light pill (the selected tab, the pick bar) and the ink on it, in every theme.
+pub const PAPER: u32 = 0xf5f5f5;
+pub const PAPER_PRESSED: u32 = 0xe0e0e0;
+pub const PAPER_SOFT: u32 = 0x525252;
+pub const INK: u32 = 0x161616;
+/// Selection handles and marquee drawn on the user's image: the accent.
+pub const SELECTION: u32 = 0xff6039;
 
 /// Snap guides drawn over the user's image in the editor (content-facing, not chrome).
 pub const GUIDE: u32 = 0xff2d92;
@@ -152,19 +183,20 @@ pub const GUIDE: u32 = 0xff2d92;
 pub const ON_VIDEO: u32 = 0xc7c7cc;
 
 /// The recording island and teleprompter: true black with white text in every theme (it
-/// floats over any app). Text and dimmed text keep 7:1 on `BG`; rec red is only its
-/// recording dot; violet is its progress.
+/// floats over any app). Text and dimmed text keep 7:1 on `BG`; the accent is its recording
+/// dot, its progress and its main control.
 pub mod island {
     pub const BG: u32 = 0x000000;
     pub const TEXT: u32 = 0xffffff;
-    pub const TEXT_DIM: u32 = 0xa1a1ad;
-    /// Progress bar and the hotkey ring on a control.
-    pub const ACCENT: u32 = 0x6c4dff;
+    pub const TEXT_DIM: u32 = 0xa3a3a3;
+    /// The recording dot, the main control and the "Saved" tick, and what's drawn on it.
+    pub const ACCENT: u32 = 0xff6039;
+    pub const ON_ACCENT: u32 = 0x161616;
     /// Edge against black screens.
-    pub const LINE: u32 = 0x26262e;
-    /// Control fills (hover, pressed) on the island.
-    pub const HOVER: u32 = 0x1e1e25;
-    pub const PRESSED: u32 = 0x26262e;
+    pub const LINE: u32 = 0x333333;
+    /// Control fills on the island: resting and hover, pressed.
+    pub const HOVER: u32 = 0x1c1c1c;
+    pub const PRESSED: u32 = 0x333333;
     /// Strongest shadow alpha under the expanded island.
     pub const SHADOW: f32 = 0.45;
 }
@@ -197,18 +229,20 @@ pub mod content {
         [0xd8, 0xe7, 0xf5],
     ];
     /// Annotation colors in the image editor (arrows, shapes, text).
-    pub const ANNOTATION: [[u8; 4]; 10] = [
-    [0xff, 0x3b, 0x30, 255],
-    [0xff, 0x9f, 0x0a, 255],
-    [0xff, 0xd6, 0x0a, 255],
-    [0x30, 0xd1, 0x58, 255],
-    [0xa4, 0xf4, 0x7c, 255],
-    [0x0a, 0x84, 0xff, 255],
-    [0xbf, 0x5a, 0xf2, 255],
-    [0xff, 0xff, 0xff, 255],
-    [0x8e, 0x8e, 0x93, 255],
-    [0x00, 0x00, 0x00, 255],
-];
+    pub const ANNOTATION: [[u8; 4]; 12] = [
+        [0xff, 0x60, 0x39, 255],
+        [0xff, 0xff, 0xff, 255],
+        [0x16, 0x16, 0x16, 255],
+        [0xfa, 0xcc, 0x15, 255],
+        [0x7c, 0xf4, 0x7c, 255],
+        [0x22, 0xd3, 0xee, 255],
+        [0xf4, 0x72, 0xb6, 255],
+        [0xff, 0x3b, 0x30, 255],
+        [0x30, 0xd1, 0x58, 255],
+        [0x0a, 0x84, 0xff, 255],
+        [0xbf, 0x5a, 0xf2, 255],
+        [0x8e, 0x8e, 0x93, 255],
+    ];
     /// Highlighter colors.
     pub const HIGHLIGHT: [[u8; 4]; 5] = [[0xff, 0xe6, 0x00, 255], [0x7c, 0xf4, 0x7c, 255], [0xff, 0x8a, 0xd8, 255], [0x7c, 0xd4, 0xff, 255], [0xff, 0xb3, 0x47, 255]];
     /// The star on a favorite image.
@@ -217,26 +251,37 @@ pub mod content {
 
 // ---------- type, radius, spacing, motion ----------
 
-/// Type scale (Manrope). Captions 11 (500, text-soft), body 13 or 15 (500), section titles
-/// 18 (700), headings 24 and 32, the headline 44 (800, line height 1.05, tight tracking).
+/// Type scale (Inter). 12 captions and details, 13 secondary, 14 body and buttons, 16 page
+/// titles in the header, 17 tiles, 20 section titles, then the hero headlines (36 to 46,
+/// semibold, tight). Headings use `display()`, the same Inter with the tight tracking built
+/// into the font (GPUI has no letter spacing).
 pub const T11: f32 = 11.0;
+pub const T12: f32 = 12.0;
 pub const T13: f32 = 13.0;
+pub const T14: f32 = 14.0;
 pub const T15: f32 = 15.0;
-pub const T18: f32 = 18.0;
-pub const T24: f32 = 24.0;
+pub const T16: f32 = 16.0;
+pub const T17: f32 = 17.0;
+pub const T20: f32 = 20.0;
+pub const T25: f32 = 25.0;
 pub const T32: f32 = 32.0;
+pub const T36: f32 = 36.0;
+pub const T40: f32 = 40.0;
 pub const T44: f32 = 44.0;
+pub const T46: f32 = 46.0;
 /// Headline line height (× size).
-pub const HEADLINE_LEADING: f32 = 1.05;
+pub const HEADLINE_LEADING: f32 = 1.03;
 
-/// The UI font, and the fallback when it can't load.
-pub const FONT: &str = "Manrope";
+/// The UI font, its tighter cut for headings, and the fallback when they can't load.
+pub const FONT: &str = "Inter";
+pub const FONT_DISPLAY: &str = "Inter Clipper Display";
 pub const FONT_FALLBACK: &str = ".SystemUIFont";
 
-/// Radius hierarchy: media and the preview stage, floating cards, inputs and swatches.
+/// Radius hierarchy: the live preview, cards and the hero, tiles and pictures, inputs.
 /// Buttons, chips, tabs and the tool bar are pills (`rounded_full`).
 pub const R_STAGE: f32 = 28.0;
 pub const R_PANEL: f32 = 20.0;
+pub const R_TILE: f32 = 14.0;
 pub const R_CONTROL: f32 = 12.0;
 
 /// Spacing on a 4 px base.
@@ -244,27 +289,38 @@ pub const S1: f32 = 4.0;
 pub const S2: f32 = 8.0;
 pub const S3: f32 = 12.0;
 pub const S4: f32 = 16.0;
+pub const S5: f32 = 20.0;
 pub const S6: f32 = 24.0;
+pub const S7: f32 = 28.0;
+pub const S8: f32 = 32.0;
 
-/// Fixed sizes of the shell.
-pub const HEADER_H: f32 = 56.0;
-pub const PANEL_W: f32 = 320.0;
-/// Primary (and secondary) pill button height.
+/// Fixed sizes of the shell: the sidebar (and its icon rail on a narrow window), the page
+/// header, the column on the right, and the page's side margin.
+pub const NAV_W: f32 = 232.0;
+pub const RAIL_W: f32 = 76.0;
+/// Below this window width the sidebar is the icon rail.
+pub const RAIL_BELOW: f32 = 1240.0;
+pub const HEADER_H: f32 = 80.0;
+pub const ASIDE_W: f32 = 340.0;
+pub const PAGE_X: f32 = 32.0;
+/// Pill button heights: the one big Record button, primary, secondary, and small ones.
+pub const BUTTON_XL: f32 = 52.0;
 pub const BUTTON_H: f32 = 44.0;
-pub const PILL_H: f32 = 58.0;
-pub const TOOL_BTN: f32 = 46.0;
-/// Icons: 22 px in buttons, toolbars and menus; 18 px inline in small controls (chips,
-/// segments, tags).
-pub const ICON: f32 = 22.0;
-pub const ICON_SM: f32 = 18.0;
+pub const BUTTON_M: f32 = 40.0;
 pub const CONTROL_H: f32 = 32.0;
-/// Left inset of the header, clear of the traffic lights.
-pub const TRAFFIC_INSET: f32 = 84.0;
+pub const TOOL_BTN: f32 = 42.0;
+/// The floating tool pill over the screenshot editor's canvas.
+pub const PILL_H: f32 = 56.0;
+/// Icons: 18 px on their own, 16 px next to a label and in small controls.
+pub const ICON: f32 = 18.0;
+pub const ICON_SM: f32 = 16.0;
+/// Room at the top left for the traffic lights, above the sidebar's logo.
+pub const TRAFFIC_H: f32 = 52.0;
 /// Smallest window the layout is designed for.
 pub const MIN_W: f32 = 1100.0;
 pub const MIN_H: f32 = 680.0;
 
-/// A new window's size: 1360 × 860, or `CLIPPER_SIZE=WxH` in debug builds (to check the
+/// A new window's size: 1440 × 940, or `CLIPPER_SIZE=WxH` in debug builds (to check the
 /// layout at the minimum size).
 pub fn initial_size() -> gpui_kit::Size<gpui_kit::Pixels> {
     #[cfg(debug_assertions)]
@@ -274,19 +330,12 @@ pub fn initial_size() -> gpui_kit::Size<gpui_kit::Pixels> {
     }) {
         return gpui_kit::size(px(w.max(MIN_W)), px(h.max(MIN_H)));
     }
-    gpui_kit::size(px(1360.), px(860.))
+    gpui_kit::size(px(1440.), px(940.))
 }
 
-/// Motion: only in answer to a user action. Floating cards spring in when a screen opens
-/// (`CARD_IN_MS`, each `CARD_STAGGER_MS` after the one before).
-pub const CARD_IN_MS: u64 = 320;
-pub const CARD_STAGGER_MS: u64 = 40;
-#[allow(dead_code)]
-pub const LIFT_MS: u64 = 120;
+/// Motion: only in answer to a user action.
 pub const PANEL_MS: u64 = 180;
 pub const TOAST_MS: u64 = 180;
-/// Card hover lift.
-pub const LIFT: f32 = 2.0;
 
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
@@ -336,20 +385,21 @@ macro_rules! tokens {
     ($($name:ident),*) => { $( #[inline] #[allow(dead_code)] pub fn $name() -> u32 { palette().$name } )* };
 }
 tokens!(
-    void, surface, card, raised, pressed, line, text, text_soft, text_faint, violet, violet_soft, rec,
-    success, warning, error, warning_bg, zoom_bg, zoom_line
+    void, surface, card, raised, pressed, line, line_strong, text, text_soft, text_faint, accent, accent_soft, accent_deep,
+    on_accent, rec, success, warning, error, warning_bg, zoom_bg, zoom_line, hero, hero_line, hero_chip, hero_chip_text,
+    hero_text, hero_faint
 );
 
-/// The selected state: a violet fill (white text on it).
+/// The selected state: the accent fill (dark ink on it).
 #[inline]
 pub fn selected() -> u32 {
-    palette().violet
+    palette().accent
 }
 
-/// Text and icons on the selected violet fill.
+/// Text and icons on the selected accent fill.
 #[inline]
 pub fn on_selected() -> u32 {
-    WHITE
+    palette().on_accent
 }
 
 /// Text color at `alpha`: hairlines and faint washes that follow the theme.
@@ -358,18 +408,17 @@ pub fn ink(alpha: f32) -> Hsla {
     Hsla { a: alpha, ..c }
 }
 
-/// A color token at `alpha`.
-/// A slider's empty track: a light translucent gray over the card.
+/// A slider's empty track: the page color, cut into the card it sits on.
 pub fn slider_track() -> Hsla {
-    ink(0.09)
+    rgb(palette().void).into()
 }
 
-/// A slider's fill: lighter than the track (lighter still while dragged or hovered), like
-/// frosted glass filling up.
+/// A slider's fill: a lighter gray than the track (lighter still while dragged or hovered).
 pub fn slider_fill(active: bool) -> Hsla {
-    ink(if active { 0.24 } else { 0.18 })
+    rgb(if active { palette().line_strong } else { palette().pressed }).into()
 }
 
+/// A color token at `alpha`.
 pub fn alpha(hex: u32, a: f32) -> Hsla {
     let c: Hsla = rgb(hex).into();
     Hsla { a, ..c }
@@ -444,14 +493,18 @@ pub fn init(cx: &mut App) {
 
 static FONT_OK: AtomicBool = AtomicBool::new(false);
 
-/// Registers the bundled Manrope at 500, 600, 700 and 800 (SIL OFL 1.1, see Credits;
-/// static instances of the variable font). If it can't load, the system sans is used.
+/// Registers the bundled Inter at 400, 500, 600 and 700, and its tighter cut for headings at
+/// 500, 600 and 700 (SIL OFL 1.1, see Credits; static instances of the variable font). If
+/// they can't load, the system sans is used.
 fn load_font(cx: &mut App) {
     let faces: Vec<std::borrow::Cow<'static, [u8]>> = vec![
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-Medium.ttf")),
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-SemiBold.ttf")),
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-Bold.ttf")),
-        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Manrope-ExtraBold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/InterDisplay-Medium.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/InterDisplay-SemiBold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/InterDisplay-Bold.ttf")),
     ];
     FONT_OK.store(cx.text_system().add_fonts(faces).is_ok(), Ordering::Relaxed);
 }
@@ -459,6 +512,11 @@ fn load_font(cx: &mut App) {
 /// The UI font family in use.
 pub fn font() -> &'static str {
     if FONT_OK.load(Ordering::Relaxed) { FONT } else { FONT_FALLBACK }
+}
+
+/// The font for headings: the UI font with its letters set tighter.
+pub fn display() -> &'static str {
+    if FONT_OK.load(Ordering::Relaxed) { FONT_DISPLAY } else { FONT_FALLBACK }
 }
 
 /// The user picked an appearance: save it and repaint.
@@ -509,62 +567,63 @@ pub fn apply(cx: &mut App) {
         theme.radius_lg = px(R_PANEL);
         theme.shadow = false;
         theme.font_family = font().into();
-        theme.font_size = px(T13);
+        theme.font_size = px(T14);
         theme.focus_ring = true;
         let t = &mut theme.colors;
         t.background = c(p.void);
         t.foreground = c(p.text);
         t.border = c(p.line);
-        t.input = c(p.line);
-        t.ring = c(WHITE);
-        t.muted = c(p.card);
+        t.input = c(p.line_strong);
+        t.ring = c(p.accent);
+        t.muted = c(p.raised);
         t.muted_foreground = c(p.text_soft);
-        // Primary (switch on, progress, checkbox) = violet. Primary *buttons* are white pills.
-        t.primary = c(p.violet);
-        t.primary_hover = alpha(p.violet, 0.88);
-        t.primary_active = alpha(p.violet, 0.8);
-        t.primary_foreground = c(WHITE);
+        // Primary (buttons, progress, checkbox) = the accent, with dark ink on it.
+        t.primary = c(p.accent);
+        t.primary_hover = c(p.accent_soft);
+        t.primary_active = alpha(p.accent, 0.85);
+        t.primary_foreground = c(p.on_accent);
         t.secondary = gpui_kit::transparent_black();
         t.secondary_hover = c(p.raised);
         t.secondary_active = c(p.pressed);
         t.secondary_foreground = c(p.text);
         t.accent = c(p.raised);
         t.accent_foreground = c(p.text);
-        t.popover = c(p.card);
+        t.popover = c(p.surface);
         t.popover_foreground = c(p.text);
-        t.list = c(p.card);
+        t.list = c(p.surface);
         t.list_hover = c(p.raised);
         t.list_active = c(p.raised);
         t.list_active_border = c(p.line);
-        t.button_primary = c(WHITE);
-        t.button_primary_hover = alpha(WHITE, 0.9);
-        t.button_primary_active = alpha(WHITE, 0.8);
-        t.button_primary_foreground = c(BLACK);
+        t.button_primary = c(p.accent);
+        t.button_primary_hover = c(p.accent_soft);
+        t.button_primary_active = alpha(p.accent, 0.85);
+        t.button_primary_foreground = c(p.on_accent);
         t.button_secondary = gpui_kit::transparent_black();
         t.button_secondary_hover = c(p.raised);
         t.button_secondary_active = c(p.pressed);
         t.button_secondary_foreground = c(p.text);
-        // Danger = rec red: Stop and destructive confirms only.
-        t.button_danger = c(p.rec);
-        t.button_danger_hover = alpha(p.rec, 0.88);
-        t.button_danger_active = alpha(p.rec, 0.8);
-        t.button_danger_foreground = c(WHITE);
+        // Danger: destructive confirms, a deep fill with light text (never the accent, which
+        // is the primary action).
+        t.button_danger = c(p.warning_bg);
+        t.button_danger_hover = c(p.hero_line);
+        t.button_danger_active = c(p.hero);
+        t.button_danger_foreground = c(p.hero_chip_text);
         t.danger = c(p.error);
-        t.danger_foreground = c(WHITE);
+        t.danger_foreground = c(p.on_accent);
         t.success = c(p.success);
         t.warning = c(p.warning);
-        t.slider_bar = c(p.violet);
+        t.slider_bar = c(p.accent);
         t.slider_thumb = c(WHITE);
-        t.switch = c(p.pressed);
-        t.switch_thumb = c(WHITE);
-        t.progress_bar = c(p.violet);
+        t.switch = c(p.line_strong);
+        t.switch_thumb = c(p.on_accent);
+        t.progress_bar = c(p.accent);
         t.tab_bar = c(p.card);
         t.tab_bar_segmented = c(p.card);
         t.tab = c(p.card);
-        t.tab_active = c(p.violet);
+        t.tab_active = c(PAPER);
         t.tab_foreground = c(p.text_soft);
-        t.tab_active_foreground = c(WHITE);
-        t.scrollbar_thumb = c(p.line);
+        t.tab_active_foreground = c(INK);
+        t.scrollbar_thumb = c(p.line_strong);
         t.scrollbar_thumb_hover = c(p.text_faint);
     });
     cx.refresh_windows();
@@ -587,21 +646,28 @@ mod tests {
         (x + 0.05) / (y + 0.05)
     }
 
-    /// WCAG AA: text and soft text 4.5:1 on every surface they sit on, white on the violet
-    /// fill and the rec red, violet-soft (violet text) and status colors 4.5:1 on dark.
+    /// WCAG AA: every text color 4.5:1 on every surface it sits on, dark ink on the accent,
+    /// the accent as text on dark, and the hero band's text on its brown.
     #[test]
     fn dark_theme_meets_contrast() {
         let p = &DARK;
         for surface in [p.void, p.surface, p.card, p.raised] {
-            assert!(ratio(p.text, surface) >= 4.5, "text on {surface:06x}");
-            assert!(ratio(p.text_soft, surface) >= 4.5, "text-soft on {surface:06x}: {:.2}", ratio(p.text_soft, surface));
-            assert!(ratio(p.violet_soft, surface) >= 4.5, "violet-soft on {surface:06x}: {:.2}", ratio(p.violet_soft, surface));
-            for t in [p.error, p.warning, p.success] {
-                assert!(ratio(t, surface) >= 4.5, "{t:06x} on {surface:06x}: {:.2}", ratio(t, surface));
+            for (name, t) in [("text", p.text), ("soft", p.text_soft), ("accent", p.accent), ("accent-soft", p.accent_soft), ("error", p.error), ("warning", p.warning), ("success", p.success)] {
+                assert!(ratio(t, surface) >= 4.5, "{name} on {surface:06x}: {:.2}", ratio(t, surface));
             }
         }
-        assert!(ratio(WHITE, p.violet) >= 4.5, "white on violet {:.2}", ratio(WHITE, p.violet));
-        assert!(ratio(BLACK, WHITE) >= 4.5, "primary pill");
+        // Placeholders sit on the page and on cards.
+        for surface in [p.void, p.card] {
+            assert!(ratio(p.text_faint, surface) >= 4.5, "faint on {surface:06x}: {:.2}", ratio(p.text_faint, surface));
+        }
+        for t in [WHITE, p.hero_text, p.hero_faint, p.accent_soft] {
+            assert!(ratio(t, p.hero) >= 4.5, "{t:06x} on the hero: {:.2}", ratio(t, p.hero));
+        }
+        assert!(ratio(p.hero_chip_text, p.hero_chip) >= 4.5, "hero chip");
+        assert!(ratio(p.on_accent, p.accent) >= 4.5, "ink on the accent {:.2}", ratio(p.on_accent, p.accent));
+        assert!(ratio(p.on_accent, p.accent_soft) >= 4.5, "ink on the hovered accent");
+        assert!(ratio(p.accent_deep, WHITE) >= 4.5, "accent on a white tile {:.2}", ratio(p.accent_deep, WHITE));
+        assert!(ratio(INK, PAPER) >= 4.5 && ratio(PAPER_SOFT, PAPER_PRESSED) >= 4.5, "the light pill");
         assert!(ratio(p.rec, p.void) >= 3.0, "recording dot");
     }
 
@@ -610,10 +676,10 @@ mod tests {
     #[test]
     fn neutrals_are_untinted() {
         let p = &DARK;
-        for c in [p.void, p.surface, p.card, p.raised, p.pressed, p.line, p.text, p.text_soft, p.text_faint] {
+        for c in [p.void, p.surface, p.card, p.raised, p.pressed, p.line, p.line_strong, p.text, p.text_soft, p.text_faint] {
             let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
             let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
-            assert!(hi - lo <= 14 && b >= r && b >= g, "{c:06x} is tinted");
+            assert_eq!(hi, lo, "{c:06x} is tinted");
         }
     }
 
@@ -633,14 +699,14 @@ mod tests {
         assert!(ratio(DARK.rec, island::BG) >= 3.0, "recording dot");
     }
 
-    /// The spec's fixed hexes.
+    /// The design's fixed hexes.
     #[test]
     fn palette_matches_the_spec() {
         let p = &DARK;
-        assert_eq!((p.void, p.surface, p.card, p.raised, p.line), (0x000000, 0x0c0c0f, 0x15151a, 0x1e1e25, 0x26262e));
-        assert_eq!((p.text, p.text_soft, p.text_faint), (0xffffff, 0xa1a1ad, 0x6b6b78));
-        assert_eq!((p.violet, p.violet_soft, p.rec), (0x6c4dff, 0x9a88ff, 0xff3b4e));
-        assert_eq!((p.success, p.warning, p.error), (0x2ed47a, 0xffb020, 0xff4d5e));
+        assert_eq!((p.void, p.card, p.raised, p.line, p.line_strong), (0x161616, 0x222222, 0x262626, 0x262626, 0x3a3a3a));
+        assert_eq!((p.text, p.text_soft), (0xf5f5f5, 0xa3a3a3));
+        assert_eq!((p.accent, p.accent_soft, p.on_accent), (0xff6039, 0xff8566, 0x161616));
+        assert_eq!((p.hero, p.hero_line, p.hero_chip), (0x3a1c13, 0x6b3a2b, 0x5a2a1c));
     }
 
     #[test]

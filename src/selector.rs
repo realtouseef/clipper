@@ -1,15 +1,16 @@
 //! The region selector: a full-screen transparent overlay on one display. Outside the
 //! selection is dimmed. Drag to draw a rectangle; then drag inside it to move it or drag one
-//! of the 8 handles to resize it. A readout shows the size in physical pixels. Enter or
-//! Confirm sets the region, Esc or Cancel closes.
+//! of the 8 handles to resize it, freely or held to 16:9 or 9:16. A tag shows the size in
+//! physical pixels. Enter or "Record this area" records it, "Set area" only picks it, Esc or
+//! Cancel closes.
 //!
 //! Also the recording border: a thin click-through outline drawn just outside the region
 //! while recording. Neither window is ever captured: the screen recorder leaves out every
 //! Clipper window (and the border sits outside the region anyway).
 
 use crate::theme as tk;
-use crate::region::{Display, Region};
-use crate::{Clipper};
+use crate::region::{Aspect, Display, Region};
+use crate::{Clipper, ui};
 use gpui_kit::Div;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -19,7 +20,13 @@ use gpui_kit::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::{c_char, c_void};
 
-const HANDLE: f32 = 10.0;
+/// How far from a handle a press still grabs it, and the handles drawn: squares at the
+/// corners, pills along the edges.
+const HANDLE: f32 = 12.0;
+const EDGE_HANDLE: f32 = 24.0;
+/// The bar under the selection.
+const BAR_H: f32 = 50.0;
+const BAR_GAP: f32 = 20.0;
 
 /// What a drag is doing.
 #[derive(Clone, Copy, Debug)]
@@ -45,8 +52,18 @@ pub struct Selector {
     min: u32,
     display: Display,
     rect: Option<Rect>,
+    aspect: Aspect,
     drag: Option<Drag>,
     focus: FocusHandle,
+}
+
+/// What to do with a picked region.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Then {
+    /// Keep it for the next recording.
+    Set,
+    /// Record (or capture) it right away.
+    Go,
 }
 
 /// Opens the selector on `display`, starting from `initial` (the last region) if it's on it.
@@ -88,7 +105,7 @@ fn open_for(target: Target, min: u32, display: Display, initial: Option<Region>,
         cx.new(|cx| {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Selector { target: Some(target), min, display, rect, drag: None, focus }
+            Selector { target: Some(target), min, display, rect, aspect: Aspect::Free, drag: None, focus }
         })
     })
     .ok()
@@ -110,6 +127,16 @@ impl Selector {
         let w = w.max(m).min(dw);
         let h = h.max(m).min(dh);
         (x.clamp(0.0, dw - w), y.clamp(0.0, dh - h), w, h)
+    }
+
+    fn area(&self) -> (f32, f32) {
+        (self.display.size.0 as f32, self.display.size.1 as f32)
+    }
+
+    fn set_aspect(&mut self, aspect: Aspect, cx: &mut Context<Self>) {
+        self.aspect = aspect;
+        self.rect = self.rect.map(|r| self.clamp(aspect.fit(r, (0, 0), self.area())));
+        cx.notify();
     }
 
     fn region(&self) -> Option<Region> {
@@ -155,7 +182,9 @@ impl Selector {
             Drag::Draw { from } => {
                 let (x0, x1) = (from.0.min(p.0), from.0.max(p.0));
                 let (y0, y1) = (from.1.min(p.1), from.1.max(p.1));
-                (x0, y0, x1 - x0, y1 - y0)
+                let r = (x0, y0, x1 - x0, y1 - y0);
+                // Held from where the drag began.
+                self.aspect.fit(r, (if p.0 >= from.0 { 1 } else { -1 }, if p.1 >= from.1 { 1 } else { -1 }), self.area())
             }
             Drag::Move { grab, start } => (start.0 + p.0 - grab.0, start.1 + p.1 - grab.1, start.2, start.3),
             Drag::Resize { ex, ey, start: (x, y, w, h) } => {
@@ -170,7 +199,7 @@ impl Selector {
                     1 => y1 = p.1.max(y0 + self.min_pt()),
                     _ => {}
                 }
-                (x0, y0, x1 - x0, y1 - y0)
+                self.aspect.fit((x0, y0, x1 - x0, y1 - y0), (ex, ey), self.area())
             }
         };
         // While drawing, show the real (pre-minimum) size; clamp once it's big enough.
@@ -188,16 +217,16 @@ impl Selector {
         }
     }
 
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let region = self.region();
-        self.finish(region, window, cx);
+        self.finish(region, then, window, cx);
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish(None, window, cx);
+        self.finish(None, Then::Set, window, cx);
     }
 
-    fn finish(&mut self, region: Option<Region>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish(&mut self, region: Option<Region>, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target.take() else { return };
         window.remove_window();
         match target {
@@ -205,7 +234,7 @@ impl Selector {
                 if let Some(r) = &region {
                     crate::region::save_last(r);
                 }
-                clipper.update(cx, |c, cx| c.region_selected(region, cx));
+                clipper.update(cx, |c, cx| c.region_selected(region, then == Then::Go, cx));
             }
             // After this window is gone, so it can't be in the shot.
             Target::Screenshot(done) => cx.defer(move |cx| done(region, cx)),
@@ -215,7 +244,7 @@ impl Selector {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
             "escape" => self.cancel(window, cx),
-            "enter" if self.rect.is_some() => self.confirm(window, cx),
+            "enter" if self.rect.is_some() => self.confirm(Then::Go, window, cx),
             _ => {}
         }
     }
@@ -223,99 +252,111 @@ impl Selector {
 
 impl Render for Selector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let vh = f32::from(window.viewport_size().height);
-        let dim = tk::scrim(0.5);
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        let dim = tk::scrim(0.55);
+        let shot = matches!(self.target, Some(Target::Screenshot(_)));
         let shade = || div().absolute().bg(dim);
         let root = div()
             .size_full()
             .relative()
             .track_focus(&self.focus)
             .cursor_crosshair()
+            .font_family(tk::font())
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.on_up(cx)));
         let Some((x, y, w, h)) = self.rect else {
-            let what = match self.target {
-                Some(Target::Screenshot(_)) => "Drag to select the area to capture",
-                _ => "Drag to select the area to record",
-            };
-            return root.child(shade().inset_0()).child(capture_hint(crate::editor::icons::region(), what));
+            let what = if shot { "Drag to select the area to capture" } else { "Drag to select the area to record" };
+            return root.child(shade().inset_0()).child(capture_hint(what));
         };
+        // Whole points: bands that meet mid-pixel leave a line where they overlap.
+        let (x, y, w, h) = (x.round(), y.round(), (x + w).round() - x.round(), (y + h).round() - y.round());
         let region = self.region();
-        let label = region.map(|r| r.label()).unwrap_or_default();
+        let label = region.map(|r| format!("{} × {}", r.w, r.h)).unwrap_or_default();
         let handles = [(-1i8, -1i8), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)].map(|(ex, ey)| {
             let hx = x + w * (ex as f32 + 1.0) / 2.0;
             let hy = y + h * (ey as f32 + 1.0) / 2.0;
+            let (hw, hh) = match (ex, ey) {
+                (0, _) => (EDGE_HANDLE, HANDLE),
+                (_, 0) => (HANDLE, EDGE_HANDLE),
+                _ => (HANDLE, HANDLE),
+            };
+            let corner = ex != 0 && ey != 0;
             div()
                 .absolute()
-                .left(px(hx - HANDLE / 2.0))
-                .top(px(hy - HANDLE / 2.0))
-                .size(px(HANDLE))
-                .rounded(px(3.))
-                .bg(rgb(tk::WHITE))
-                .border_2()
-                .border_color(rgb(tk::DARK.violet))
+                .left(px(hx - hw / 2.0))
+                .top(px(hy - hh / 2.0))
+                .w(px(hw))
+                .h(px(hh))
+                .map(|d| if corner { d.rounded(px(3.)) } else { d.rounded_full() })
+                .bg(rgb(tk::DARK.accent))
         });
-        // Readout and buttons sit below the selection, or above it near the bottom edge.
-        let below = y + h + 64.0 < vh;
-        let bar_y = if below { y + h + 10.0 } else { (y - 50.0).max(4.0) };
-        let bar = div()
+        // The size sits inside the top left corner, or over the selection while it's small.
+        let roomy = w > 150.0 && h > 60.0;
+        let tag = div()
             .absolute()
-            .left(px((x + w - 340.0).max(4.0)))
-            .top(px(bar_y))
-            .w(px(340.))
+            .left(px(if roomy { x + tk::S3 + 2.0 } else { x }))
+            .top(px(if roomy { y + tk::S3 + 2.0 } else { (y - 38.0).max(4.0) }))
+            .h(px(28.))
+            .px(px(tk::S3))
             .flex()
             .items_center()
-            .justify_end()
-            .gap_2()
+            .rounded_full()
+            .bg(rgb(tk::DARK.accent))
+            .text_size(px(tk::T13))
+            .font_weight(FontWeight::SEMIBOLD)
+            .font_features(ui::tnum())
+            .whitespace_nowrap()
+            .text_color(rgb(tk::DARK.on_accent))
+            .child(label);
+        // The bar sits below the selection, above it near the bottom edge, or inside a
+        // selection that fills the screen.
+        let bar_w = if shot { 470.0 } else { 596.0 };
+        let bar_y = if y + h + BAR_GAP + BAR_H + 8.0 < vh {
+            y + h + BAR_GAP
+        } else if y - BAR_GAP - BAR_H > 30.0 {
+            y - BAR_GAP - BAR_H
+        } else {
+            y + h - BAR_GAP - BAR_H - 70.0
+        };
+        let aspects = Aspect::ALL.into_iter().enumerate().map(|(i, a)| ui::pill(("sel-aspect", i), a.label(), a == self.aspect).on_click(cx.listener(move |this, _, _, cx| this.set_aspect(a, cx))));
+        let go = if shot { "Capture this area" } else { "Record this area" };
+        let bar = div()
+            .id("sel-bar")
+            .absolute()
+            .left(px(x.min(vw - bar_w - 8.0).max(8.0)))
+            .top(px(bar_y))
+            .h(px(BAR_H))
+            .p(px(tk::S1 + 2.0))
+            .flex()
+            .items_center()
+            .gap(px(tk::S1 + 2.0))
+            .rounded_full()
+            .bg(rgb(tk::DARK.void))
+            .border_1()
+            .border_color(rgb(tk::DARK.line_strong))
+            .shadow(ui::float_shadow())
+            .text_color(rgb(tk::DARK.text))
+            .cursor_default()
+            // Nothing pressed here starts a new selection.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().pl(px(tk::S3)).pr(px(tk::S1)).text_size(px(tk::T12)).text_color(rgb(tk::DARK.text_soft)).child("Aspect"))
+            .children(aspects)
+            .child(ui::vdivider(24.).mx(px(tk::S1)))
+            .child(ui::small_button("sel-cancel", cx).h(px(36.)).label("Cancel").on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+            .when(!shot, |d| {
+                d.child(ui::small_button("sel-set", cx).h(px(36.)).label("Set area").tooltip("Keep it for the next recording").on_click(cx.listener(|this, _, window, cx| this.confirm(Then::Set, window, cx))))
+            })
             .child(
-                div()
-                    .h(px(38.))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .bg(tk::alpha(tk::DARK.void, 0.92))
-                    .text_size(px(tk::T15))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(tk::DARK.text))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id("sel-cancel")
-                    .h(px(38.))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .bg(tk::alpha(tk::DARK.void, 0.92))
-                    .text_size(px(tk::T15))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(tk::DARK.text))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(tk::DARK.raised)))
-                    .child("Cancel")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
-            )
-            .child(
-                div()
-                    .id("sel-confirm")
-                    .h(px(38.))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .bg(rgb(tk::DARK.text))
-                    .text_size(px(tk::T15))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(tk::DARK.void))
-                    .cursor_pointer()
-                    .child("Confirm")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                ui::primary_button("sel-confirm")
+                    .h(px(36.))
+                    .px(px(tk::S4 + 2.0))
+                    .text_size(px(tk::T13))
+                    .when(!shot, |b| b.child(div().size(px(10.)).rounded_full().bg(rgb(tk::DARK.on_accent))))
+                    .child(div().child(go))
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm(Then::Go, window, cx))),
             );
         // Dim everything around the selection (bands anchored to the window edges).
         root.child(shade().left_0().right_0().top_0().h(px(y.max(0.))))
@@ -330,48 +371,36 @@ impl Render for Selector {
                     .w(px(w + 2.0))
                     .h(px(h + 2.0))
                     .border_2()
-                    .border_color(rgb(tk::DARK.violet))
+                    .border_color(rgb(tk::DARK.accent))
                     .cursor_move(),
             )
             .children(handles)
+            .child(tag)
             .when(self.drag.is_none(), |d| d.child(bar))
     }
 }
 
 /// The instruction pill at the top of a capture overlay (region selector, window picker):
-/// a 22 px icon, 15 px text and an Esc chip, clear of the menu bar. Always dark: it floats
-/// over whatever is on screen.
-pub(crate) fn capture_hint(icon: gpui_kit::component::Icon, text: &'static str) -> Div {
-    div().absolute().top(px(56.)).left_0().right_0().flex().justify_center().child(
+/// what to do and how to leave, clear of the menu bar. Always dark: it floats over whatever
+/// is on screen.
+pub(crate) fn capture_hint(text: &'static str) -> Div {
+    div().absolute().top(px(60.)).left_0().right_0().flex().justify_center().child(
         div()
-            .h(px(48.))
-            .pl(px(tk::S4))
-            .pr(px(tk::S2 + 2.0))
+            .h(px(44.))
+            .px(px(tk::S4 + 2.0))
             .flex()
             .items_center()
-            .gap(px(tk::S3))
+            .gap(px(tk::S2 + 2.0))
             .rounded_full()
-            .bg(tk::alpha(tk::DARK.void, 0.92))
+            .bg(rgb(tk::DARK.void))
             .border_1()
-            .border_color(rgb(tk::DARK.line))
+            .border_color(rgb(tk::DARK.line_strong))
+            .shadow(ui::float_shadow())
             .font_family(tk::font())
-            .text_size(px(tk::T15))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(tk::T14))
             .text_color(rgb(tk::DARK.text))
-            .child(icon.size(px(tk::ICON)).text_color(rgb(tk::DARK.text)))
             .child(text)
-            .child(
-                div()
-                    .h(px(30.))
-                    .px(px(tk::S3))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .bg(rgb(tk::DARK.raised))
-                    .text_size(px(tk::T13))
-                    .text_color(rgb(tk::DARK.text_soft))
-                    .child("Esc to cancel"),
-            ),
+            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::DARK.text_soft)).child("Esc to cancel")),
     )
 }
 
@@ -384,7 +413,7 @@ impl Render for RegionBorder {
         // The window is the region grown by `BORDER_GAP`; the outline is in that margin, so
         // it stays outside the recorded area.
         div().size_full().p(px(BORDER_GAP - 3.0)).child(
-            // The recording indicator around the region: rec red.
+            // The recording indicator around the region.
             div().size_full().border_2().border_color(tk::alpha(tk::DARK.rec, 0.9)).rounded(px(4.)),
         )
     }
@@ -392,7 +421,7 @@ impl Render for RegionBorder {
 
 const BORDER_GAP: f32 = 4.0;
 
-/// Shows a thin red outline just outside `region` (click-through, above other windows).
+/// Shows a thin orange outline just outside `region` (click-through, above other windows).
 pub fn open_border(display: Display, region: Region, cx: &mut App) -> Option<AnyWindowHandle> {
     let gd = cx.find_display(DisplayId::new(display.id as u64))?;
     let db = gd.bounds();

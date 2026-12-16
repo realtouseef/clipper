@@ -27,17 +27,10 @@ impl Ratio {
     pub fn title(self) -> &'static str {
         match self {
             Ratio::Portrait => "Vertical",
-            Ratio::Landscape => "Horizontal",
+            Ratio::Landscape => "Landscape",
         }
     }
 
-    /// Where a video of this shape fits.
-    pub fn platforms(self) -> &'static str {
-        match self {
-            Ratio::Portrait => "TikTok, YouTube Shorts, Instagram Reels and Facebook Reels",
-            Ratio::Landscape => "YouTube, Facebook, LinkedIn and X",
-        }
-    }
 }
 
 /// Output resolution along the short side.

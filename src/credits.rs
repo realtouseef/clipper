@@ -14,7 +14,7 @@ struct Entry {
 }
 
 const ENTRIES: [Entry; 21] = [
-    Entry { name: "Manrope", what: "Interface font by Mikhail Sharanda and The Manrope Project Authors, SIL Open Font License 1.1", license: include_str!("../assets/fonts/Manrope-OFL.txt") },
+    Entry { name: "Inter", what: "Interface font by Rasmus Andersson and The Inter Project Authors, SIL Open Font License 1.1", license: include_str!("../assets/fonts/Inter-OFL.txt") },
     Entry { name: "FFmpeg", what: "Video encoding (the bundled ffmpeg and ffprobe programs), GNU GPL v3; source links below", license: include_str!("../assets/licenses/FFmpeg.txt") },
     Entry { name: "uiGradients", what: "Gradient data kept for migrating old favorites (github.com/ghosh/uiGradients), MIT", license: include_str!("../assets/gradients/uiGradients-LICENSE.txt") },
     Entry { name: "WebGradients", what: "Gradient data kept for migrating old favorites (github.com/itmeo/webgradients), MIT", license: include_str!("../assets/gradients/WebGradients-LICENSE.txt") },
@@ -48,7 +48,7 @@ impl Render for Credits {
                 .items_center()
                 .gap_3()
                 .child(gpui_kit::img(crate::mascot::image(120)).h(px(52.)).w(px(52. * crate::mascot::aspect())))
-                .child(div().flex().flex_col().child(div().text_size(px(tk::T24)).font_weight(FontWeight::BOLD).child("Credits")).child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child("Clippy is made with these open-source works."))),
+                .child(div().flex().flex_col().child(div().text_size(px(tk::T20)).font_weight(FontWeight::BOLD).child("Credits")).child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child("Clipper is made with these open-source works."))),
         );
         for e in &ENTRIES {
             col = col.child(
@@ -56,8 +56,8 @@ impl Render for Credits {
                     .flex()
                     .flex_col()
                     .gap(px(ui::S2))
-                    .child(div().text_size(px(tk::T15)).font_weight(FontWeight::SEMIBOLD).child(e.name))
-                    .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(e.what))
+                    .child(div().text_size(px(tk::T14)).font_weight(FontWeight::SEMIBOLD).child(e.name))
+                    .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(e.what))
                     .child(
                         div()
                             .p(px(ui::S3))
@@ -65,7 +65,7 @@ impl Render for Credits {
                             .bg(rgb(tk::surface()))
                             .border_1()
                             .border_color(ui::hairline())
-                            .text_size(px(tk::T11))
+                            .text_size(px(tk::T12))
                             .line_height(px(17.))
                             .text_color(rgb(tk::text()))
                             .child(e.license.trim().to_string()),

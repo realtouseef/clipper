@@ -92,7 +92,7 @@ impl Render for Picker {
                     this.finish(None, window, cx);
                 }
             }));
-        let hint = crate::selector::capture_hint(crate::editor::icons::monitor(), "Click a window to capture it");
+        let hint = crate::selector::capture_hint("Click a window to capture it");
         let Some(w) = &self.hover else { return root.child(hint) };
         let (x, y) = ((w.x - self.display.origin.0) as f32, (w.y - self.display.origin.1) as f32);
         let label = if w.title.is_empty() { w.app.clone() } else { format!("{}: {}", w.app, w.title) };
@@ -106,8 +106,8 @@ impl Render for Picker {
                 .h(px(w.h as f32))
                 .rounded(px(10.))
                 .border_2()
-                .border_color(rgb(tk::DARK.violet))
-                .bg(tk::alpha(tk::DARK.violet, 0.16))
+                .border_color(rgb(tk::DARK.accent))
+                .bg(tk::alpha(tk::DARK.accent, 0.16))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -122,7 +122,7 @@ impl Render for Picker {
                         .rounded(px(tk::R_PANEL))
                         .bg(rgb(tk::DARK.text))
                         .text_color(rgb(tk::DARK.void))
-                        .child(div().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).max_w(px(420.)).truncate().child(label))
+                        .child(div().text_size(px(tk::T14)).font_weight(FontWeight::BOLD).max_w(px(420.)).truncate().child(label))
                         .child(div().text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM).child(px_size)),
                 ),
         )

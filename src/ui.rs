@@ -1,41 +1,42 @@
-//! Shared components for every window: buttons, pill tabs, segmented control, chips, input
-//! field, tooltip, popover, toast, dialog and swatch. Every value comes from `theme` tokens;
-//! views compose these instead of styling raw divs.
+//! Shared components for every window: the hero band and its tiles, page headers, setting
+//! rows, buttons, pill tabs, segmented control, chips, switch, slider, popover, toast, dialog
+//! and swatch. Every value comes from `theme` tokens; views compose these instead of styling
+//! raw divs.
 //!
-//! Rules carried here so views can't drift: one white primary pill per screen
-//! (`primary_button`), outlined secondary pills, ghost buttons; selected = violet fill with
-//! white text (or violet wash with a violet edge for cards); floating cards are flat (color
-//! and a 1 px line), only popovers and the tool pill get the soft shadow; rec red only on
-//! the recording dot and Stop.
+//! Rules carried here so views can't drift: one orange pill per screen (`primary_button`, dark
+//! ink on it), outlined secondary pills, small gray pills inside rows; a selected tab is the
+//! light pill, a selected card gets a 2 px orange edge; surfaces are flat, only popovers and
+//! the tool pill get the soft shadow.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::AnimationExt;
-use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, ObjectFit, SharedString, Stateful, Window, div, px, rgb};
+use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, ObjectFit, SharedString, Stateful, Window, div, img, px, rgb};
+use std::rc::Rc;
 
 use crate::theme as tk;
 
-pub use crate::theme::{R_CONTROL, R_PANEL, S1, S2, S3, S4, S6};
+pub use crate::theme::{R_CONTROL, R_PANEL, R_TILE, S1, S2, S3, S4, S5, S6, S7, S8};
 
 /// Floating panels and dialogs.
 pub const R_LG: f32 = tk::R_PANEL;
 
-/// Dividers and borders (stone).
+/// Dividers.
 pub fn hairline() -> Hsla {
     rgb(tk::line()).into()
 }
 
-/// A stronger edge (focused field, active control).
+/// The edge of outlined buttons, inputs and floating surfaces.
 pub fn hairline_strong() -> Hsla {
-    tk::ink(0.35)
+    rgb(tk::line_strong()).into()
 }
 
-/// Selected background for list rows and tools: the violet fill.
+/// Selected background for list rows and tools: the accent fill.
 pub fn accent_tint() -> Hsla {
     rgb(tk::selected()).into()
 }
-
 
 /// The one floating elevation.
 pub fn float_shadow() -> Vec<gpui_kit::BoxShadow> {
@@ -47,11 +48,11 @@ pub fn contact_shadow() -> Vec<gpui_kit::BoxShadow> {
     tk::contact_shadow()
 }
 
-/// Keyboard focus ring: 2 px white with a 2 px gap.
+/// Keyboard focus ring: 2 px orange with a 2 px gap.
 pub fn focus_ring() -> Vec<gpui_kit::BoxShadow> {
     vec![
         gpui_kit::BoxShadow { color: rgb(tk::void()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
-        gpui_kit::BoxShadow { color: rgb(tk::text()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false },
+        gpui_kit::BoxShadow { color: rgb(tk::accent()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false },
     ]
 }
 
@@ -79,29 +80,33 @@ pub fn enter() -> gpui_kit::Animation {
 
 // ---------- text ----------
 
-/// A section title: 18, bold, sentence case.
+/// A section title: 20, medium, sentence case.
 pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).child(text.into())
+    div().font_family(tk::display()).text_size(px(tk::T20)).line_height(px(26.)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text())).child(text.into())
 }
 
-/// The screen headline: 44, extra bold, tight leading.
+/// A hero headline: semibold, tight. One line per `\n`.
 pub fn headline(text: impl Into<SharedString>, size: f32) -> Div {
+    let text: SharedString = text.into();
     div()
+        .flex()
+        .flex_col()
+        .font_family(tk::display())
         .text_size(px(size))
         .line_height(px((size * tk::HEADLINE_LEADING).round()))
-        .font_weight(FontWeight::EXTRA_BOLD)
-        .text_color(rgb(tk::text()))
-        .child(text.into())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(tk::WHITE))
+        .children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())
 }
 
-/// Small label above a control.
+/// Small label above a control or a group of cards.
 pub fn eyebrow(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(text.into())
+    div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(text.into())
 }
 
 /// Explanatory text under controls (kept to about 60 characters a line).
 pub fn hint(text: impl Into<SharedString>) -> Div {
-    div().max_w(px(60.0 * 6.2)).text_size(px(tk::T11)).line_height(px(18.)).text_color(rgb(tk::text_soft())).child(text.into())
+    div().max_w(px(60.0 * 6.2)).text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::text_soft())).child(text.into())
 }
 
 /// A labelled field: label (optionally with a value on the right) over its control.
@@ -116,15 +121,15 @@ pub fn field(label: impl Into<SharedString>, value: Option<String>, control: imp
                 .items_center()
                 .justify_between()
                 .child(eyebrow(label))
-                .children(value.map(|v| div().text_size(px(tk::T11)).text_color(rgb(tk::text())).child(v))),
+                .children(value.map(|v| div().text_size(px(tk::T13)).text_color(rgb(tk::text())).child(v))),
         )
         .child(control)
 }
 
-/// A settings section as a floating card: its title, then its body. Panels are stacks of
-/// these (never boxes inside boxes).
+/// A settings section: its label, then its body on a card. Panels are stacks of these (never
+/// boxes inside boxes).
 pub fn section(title: impl Into<SharedString>, _first: bool, body: impl IntoElement) -> Div {
-    card().p(px(S4)).flex().flex_col().gap(px(S3)).child(heading(title)).child(body)
+    div().flex().flex_col().gap(px(S2 + 2.0)).child(eyebrow(title)).child(card().p(px(S4)).child(body))
 }
 
 /// A thin vertical divider between groups in a bar.
@@ -137,130 +142,236 @@ pub fn tnum() -> gpui_kit::FontFeatures {
     gpui_kit::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
-/// Tabular numerals for timecodes.
-pub fn timecode(text: impl Into<SharedString>) -> Div {
-    div().font_features(tnum()).child(text.into())
-}
-
 // ---------- buttons ----------
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Kit buttons draw their icon at a size derived from the button's own size (`Size::Size(v)`
-/// gives a `0.75 v` icon and 16 px label). Every button here goes through this so icons are
-/// `tk::ICON` (22 px, 2.5 px stroke); the height and padding come from the caller's style.
+/// Kit buttons take their label size (14 px) and icon size (16 px) from a medium button;
+/// height and padding come from the caller's style.
 pub fn sized(b: Button) -> Button {
+    b.with_size(Size::Medium)
+}
+
+/// An icon-only kit button: the icon draws at `tk::ICON` (the kit uses 0.75 of the size).
+fn icon_sized(b: Button) -> Button {
     b.with_size(px(tk::ICON / 0.75))
 }
 
-/// The primary action: a white pill with black text, 44 px. At most one per screen (Record,
+/// A solid custom fill: resting, hover and pressed, and the color of its text and icon. (The
+/// kit's custom variant rests at a 20 % wash, so the fill is also set on the button; don't
+/// use it on a button that can be disabled without clearing `bg`.)
+fn solid(b: Button, fill: u32, hover: u32, active: u32, fg: u32, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    b.custom(ButtonCustomVariant::new(cx).color(c(fill)).foreground(c(fg)).hover(c(hover)).active(c(active))).bg(c(fill))
+}
+
+/// The primary action: an orange pill with dark ink, 44 px. At most one per screen (Record,
 /// Export, a dialog's confirm).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
-    sized(Button::new(id))
-        .cursor_pointer()
-        .primary()
-        .rounded_full()
-        .h(px(tk::BUTTON_H))
-        .px(px(S6))
-        .gap(px(S2))
-        .font_weight(FontWeight::SEMIBOLD)
+    sized(Button::new(id)).cursor_pointer().primary().rounded_full().h(px(tk::BUTTON_H)).px(px(S5)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
 }
 
-/// A violet pill: a highlighted action that isn't the screen's primary ("Suggest zooms").
-pub fn violet_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
-        .color(rgb(tk::violet()).into())
-        .foreground(rgb(tk::WHITE).into())
-        .hover(tk::alpha(tk::violet(), 0.88))
-        .active(tk::alpha(tk::violet(), 0.8));
-    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 8.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
-}
-
-/// A secondary pill: transparent with a 1 px line edge and white text.
+/// A secondary pill: transparent with an edge.
 pub fn secondary_button(id: impl Into<ElementId>) -> Button {
     sized(Button::new(id))
         .cursor_pointer()
         .secondary()
         .rounded_full()
-        .h(px(tk::CONTROL_H + 8.0))
+        .h(px(tk::BUTTON_M))
         .px(px(S4))
         .gap(px(S2))
         .border_1()
-        .border_color(hairline())
-        .font_weight(FontWeight::SEMIBOLD)
+        .border_color(hairline_strong())
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// The secondary pill on the hero band: white text, a brown edge, as tall as the primary.
+pub fn hero_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let v = ButtonCustomVariant::new(cx).color(gpui_kit::transparent_black()).foreground(rgb(tk::WHITE).into()).hover(rgb(tk::hero_chip()).into()).active(rgb(tk::hero_line()).into());
+    sized(Button::new(id))
+        .cursor_pointer()
+        .custom(v)
+        .rounded_full()
+        .h(px(tk::BUTTON_H))
+        .px(px(S5))
+        .gap(px(S2))
+        .border_1()
+        .border_color(rgb(tk::hero_line()))
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// No edge or fill: soft text, the raised fill on hover.
 pub fn ghost_button(id: impl Into<ElementId>) -> Button {
-    sized(Button::new(id))
+    sized(Button::new(id)).cursor_pointer().ghost().rounded_full().h(px(tk::BUTTON_M)).px(px(S4)).gap(px(S2)).text_color(rgb(tk::text_soft())).font_weight(FontWeight::MEDIUM)
+}
+
+/// The small gray pill at the end of a setting row ("Change"), 32 px.
+pub fn small_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::raised())).foreground(c(tk::text())).hover(c(tk::pressed())).active(c(tk::line_strong()));
+    sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::raised())).rounded_full().h(px(tk::CONTROL_H)).px(px(S3 + 2.0)).text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM)
+}
+
+/// `small_button` that opens a list to pick from: the current choice, then a caret. Each item
+/// is its label, whether it's the current one, and what picking it does.
+pub fn picker(id: impl Into<ElementId>, label: impl Into<SharedString>, items: Vec<(SharedString, bool, OnClick)>, cx: &App) -> gpui_kit::AnyElement {
+    use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+    let items = std::rc::Rc::new(items);
+    small_button(id, cx).label(label).dropdown_caret(true).dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+        (0..items.len()).fold(menu, |menu, i| {
+            let all = items.clone();
+            menu.item(PopupMenuItem::new(items[i].0.clone()).checked(items[i].1).on_click(move |e, w, cx| (all[i].2)(e, w, cx)))
+        })
+    })
+    .into_any_element()
+}
+
+/// A setting as a card `w` wide: its name over the current choice; the card opens the list.
+pub fn choice_card(id: impl Into<ElementId>, name: impl Into<SharedString>, value: impl Into<SharedString>, w: f32, items: Vec<(SharedString, bool, OnClick)>, cx: &App) -> gpui_kit::AnyElement {
+    use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::card())).foreground(c(tk::text())).hover(c(tk::pressed())).active(c(tk::line_strong()));
+    let (name, value): (SharedString, SharedString) = (name.into(), value.into());
+    let items = std::rc::Rc::new(items);
+    Button::new(id)
         .cursor_pointer()
-        .ghost()
-        .rounded_full()
-        .h(px(tk::CONTROL_H + 8.0))
-        .px(px(S3))
-        .gap(px(S2))
-        .text_color(rgb(tk::text_soft()))
-        .font_weight(FontWeight::SEMIBOLD)
+        .custom(v)
+        .bg(c(tk::card()))
+        .rounded(px(R_TILE))
+        .h(px(ROW_H))
+        .w(px(w))
+        .px(px(S3 + 2.0))
+        .justify_start()
+        .accessibility_label(format!("{name}: {value}"))
+        .child(
+            div()
+                .w(px(w - 2.0 * (S3 + 2.0)))
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::text_soft())).child(name))
+                .child(div().text_size(px(tk::T14)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(value)),
+        )
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, move |menu, _, _| {
+            (0..items.len()).fold(menu, |menu, i| {
+                let all = items.clone();
+                menu.item(PopupMenuItem::new(items[i].0.clone()).checked(items[i].1).on_click(move |e, w, cx| (all[i].2)(e, w, cx)))
+            })
+        })
+        .into_any_element()
 }
 
-/// A destructive action (Delete, Remove, Discard): red text and icon on a faint red wash
-/// that deepens on hover.
+/// A small choice drawn as an icon over its name; the current one has the orange edge.
+pub fn icon_choice(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    focusable(
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .min_h(px(70.))
+            .py(px(S2 + 2.0))
+            .px(px(S1))
+            .rounded(px(R_CONTROL))
+            .bg(rgb(tk::card()))
+            .border_2()
+            .border_color(if selected { Hsla::from(rgb(tk::accent())) } else { tk::ink(0.0) })
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(S1 + 2.0))
+            .text_size(px(tk::T11))
+            .line_height(px(14.))
+            .text_center()
+            .text_color(rgb(if selected { tk::text() } else { tk::text_soft() }))
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(tk::pressed())))),
+    )
+    .child(icon.size(px(tk::ICON)))
+    .child(label.into())
+}
+
+/// A dark pill over the hero brown or a picture ("Fit  ⌘0").
+pub fn dark_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::void())).foreground(c(tk::text())).hover(c(tk::raised())).active(c(tk::line_strong()));
+    sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::void())).rounded_full().h(px(tk::CONTROL_H)).px(px(S3)).text_size(px(tk::T12)).font_weight(FontWeight::MEDIUM)
+}
+
+/// The small pill on a card (the card's own gray would swallow `small_button`): page color.
+pub fn card_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::void())).foreground(c(tk::text())).hover(c(tk::pressed())).active(c(tk::line_strong()));
+    sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::void())).rounded_full().h(px(tk::CONTROL_H)).px(px(S3 + 2.0)).text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM)
+}
+
+/// A light pill with dark ink ("Show in Finder", Undo on a toast), 32 px.
+pub fn paper_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    solid(sized(Button::new(id)), tk::PAPER, tk::PAPER_PRESSED, tk::PAPER_PRESSED, tk::INK, cx).cursor_pointer().rounded_full().h(px(tk::CONTROL_H)).px(px(S3 + 2.0)).text_size(px(tk::T13)).font_weight(FontWeight::MEDIUM)
+}
+
+/// A destructive action (Delete, Remove, Discard): light red text on a faint wash that
+/// deepens on hover.
 pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
-        .color(tk::alpha(tk::error(), 0.14))
+    let v = ButtonCustomVariant::new(cx)
+        .color(tk::alpha(tk::error(), 0.10))
         .foreground(rgb(tk::error()).into())
-        .hover(tk::alpha(tk::error(), 0.24))
-        .active(tk::alpha(tk::error(), 0.32));
-    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::CONTROL_H + 8.0)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+        .hover(tk::alpha(tk::error(), 0.20))
+        .active(tk::alpha(tk::error(), 0.28));
+    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::BUTTON_M)).px(px(S4)).gap(px(S2)).font_weight(FontWeight::MEDIUM)
 }
 
-/// A destructive confirm in a dialog: a solid red pill with white text.
-pub fn danger_solid_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
-        .color(rgb(tk::error()).into())
-        .foreground(rgb(tk::WHITE).into())
-        .hover(tk::alpha(tk::error(), 0.88))
-        .active(tk::alpha(tk::error(), 0.8));
-    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().h(px(tk::BUTTON_H)).px(px(S6)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
+/// A destructive confirm in a dialog: a deep solid pill with light text.
+pub fn danger_solid_button(id: impl Into<ElementId>, _: &App) -> Button {
+    sized(Button::new(id)).cursor_pointer().danger().rounded_full().h(px(tk::BUTTON_H)).px(px(S5)).gap(px(S2)).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// Icon-only button size.
 pub const ICON_BTN: f32 = 40.0;
 
-/// A round icon-only button with a tooltip (label and shortcut).
-pub fn icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>) -> Button {
-    sized(Button::new(id)).cursor_pointer().ghost().rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
+/// A round icon-only button on the page (header, back): a gray disc with a tooltip (label
+/// and shortcut).
+pub fn disc_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>, cx: &App) -> Button {
+    let c = |h: u32| -> Hsla { rgb(h).into() };
+    let v = ButtonCustomVariant::new(cx).color(c(tk::card())).foreground(c(tk::text())).hover(c(tk::pressed())).active(c(tk::line_strong()));
+    icon_sized(Button::new(id)).cursor_pointer().custom(v).bg(c(tk::card())).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
 }
 
-/// A round red icon-only button for deleting (trash), with a tooltip.
+/// A round icon-only button inside a bar, with no fill until hovered, with a tooltip.
+pub fn icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>) -> Button {
+    icon_sized(Button::new(id)).cursor_pointer().ghost().rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
+}
+
+/// A round icon-only button for deleting (trash), with a tooltip.
 pub fn danger_icon_button(id: impl Into<ElementId>, icon: Icon, tip: impl Into<SharedString>, cx: &App) -> Button {
-    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx)
-        .color(tk::alpha(tk::error(), 0.14))
+    let v = ButtonCustomVariant::new(cx)
+        .color(gpui_kit::transparent_black())
         .foreground(rgb(tk::error()).into())
-        .hover(tk::alpha(tk::error(), 0.24))
-        .active(tk::alpha(tk::error(), 0.32));
-    sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
+        .hover(tk::alpha(tk::error(), 0.16))
+        .active(tk::alpha(tk::error(), 0.24));
+    icon_sized(Button::new(id)).cursor_pointer().custom(v).rounded_full().size(px(ICON_BTN)).icon(icon).tooltip(tip)
 }
 
 /// What a round button over a picture means, said by its fill.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OnImage {
-    /// White with a black icon: open it to edit.
+    /// Light with dark ink: open it to edit.
     Primary,
-    /// Violet with a white icon: the highlighted action (Copy).
+    /// Orange with dark ink: the highlighted action (Copy).
     Accent,
-    /// Green with a white icon: just done (Copied).
+    /// Light with a check: just done (Copied).
     Done,
-    /// Red with a white icon: delete.
+    /// Dark with a light icon: save it somewhere.
+    Dark,
+    /// Dark with a red icon: delete.
     Danger,
 }
 
 /// Size of a round button over a picture: a comfortable target on a small thumbnail.
-pub const ON_IMAGE_BTN: f32 = tk::BUTTON_H;
+pub const ON_IMAGE_BTN: f32 = tk::BUTTON_M;
 
 /// A solid round icon button floating over the user's pixels (the screenshot cards). The
-/// fill reads on any picture; a tight shadow edges it against a picture of the same color. `busy` shows
-/// a spinner in place of the icon and ignores clicks.
+/// fill reads on any picture; a tight shadow edges it against a picture of the same color.
+/// `busy` shows a spinner in place of the icon and ignores clicks.
 pub fn image_button(
     id: impl Into<ElementId>,
     icon: Icon,
@@ -270,23 +381,21 @@ pub fn image_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    let p = &tk::DARK;
     let (fill, fg) = match tone {
-        OnImage::Primary => (tk::WHITE, tk::BLACK),
-        OnImage::Accent => (tk::violet(), tk::WHITE),
-        OnImage::Done => (tk::success(), tk::WHITE),
-        OnImage::Danger => (tk::error(), tk::WHITE),
+        OnImage::Primary | OnImage::Done => (tk::PAPER, tk::INK),
+        OnImage::Accent => (p.accent, p.on_accent),
+        OnImage::Dark => (p.void, p.text),
+        OnImage::Danger => (p.void, p.error),
     };
-    // Solid in every state (a translucent fill would let the picture through). The kit's
-    // custom variant rests at a 20 % wash, so the resting fill is set on the button itself;
-    // hover and press shade it.
-    let base: Hsla = rgb(fill).into();
-    let shade = |d: f32| Hsla { l: (base.l + d).clamp(0.0, 1.0), ..base };
-    let (hover, active) = if tone == OnImage::Primary { (shade(-0.08), shade(-0.14)) } else { (shade(0.06), shade(-0.05)) };
-    let v = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(base).foreground(rgb(fg).into()).hover(hover).active(active);
-    let button = sized(Button::new(id))
+    // Solid in every state (a translucent fill would let the picture through).
+    let (hover, active) = match tone {
+        OnImage::Primary | OnImage::Done => (tk::PAPER_PRESSED, tk::PAPER_PRESSED),
+        OnImage::Accent => (p.accent_soft, p.accent),
+        OnImage::Dark | OnImage::Danger => (p.pressed, p.line_strong),
+    };
+    let button = solid(icon_sized(Button::new(id)), fill, hover, active, fg, cx)
         .cursor_pointer()
-        .custom(v)
-        .bg(base)
         .rounded_full()
         .size(px(ON_IMAGE_BTN))
         .icon(icon)
@@ -303,13 +412,13 @@ pub fn image_button(
 
 // ---------- tabs, segmented, chips ----------
 
-/// One pill in a tab row or filter row: violet fill when selected, raised on hover.
+/// One pill in a tab row or filter row: the light pill when selected.
 pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     focusable(
         div()
             .id(id)
             .h(px(tk::CONTROL_H))
-            .px(px(S3 - 1.0))
+            .px(px(S3 + 2.0))
             .flex()
             .flex_none()
             .items_center()
@@ -317,61 +426,86 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
             .rounded_full()
             .cursor_pointer()
             .text_size(px(tk::T13))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-            .when(!selected, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
+            .when(selected, |d| d.bg(rgb(tk::PAPER)).text_color(rgb(tk::INK)).font_weight(FontWeight::SEMIBOLD))
+            .when(!selected, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.text_color(rgb(tk::text())))),
     )
     .child(label.into())
 }
 
-/// A row of pill tabs (panel tabs, library filters).
+/// The track a row of tabs sits in.
+pub fn tab_track() -> Div {
+    div().flex().flex_none().items_center().gap(px(S1)).p(px(S1)).rounded_full().bg(rgb(tk::card()))
+}
+
+/// A row of pill tabs (library filters, resolution).
 pub fn pill_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     let id: ElementId = id.into();
-    let mut row = div().flex().flex_wrap().items_center().gap(px(2.));
+    let mut row = tab_track();
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
         row = row.child(pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected).on_click(move |e, w, cx| on(e, w, cx)));
     }
     row
 }
 
-/// A row of pill tabs that fill the width (the settings panel's tabs): each as wide as its
-/// label, sharing what's left, so a long label like "Captions" never runs into the next.
-pub fn pill_tabs_fill(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
+/// `pill_tabs` with the orange selected pill: the choice the whole screen turns on (the
+/// recording's format).
+pub fn accent_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     let id: ElementId = id.into();
-    let mut row = div().flex().w_full().items_center().gap(px(2.));
+    let mut row = tab_track();
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
         row = row.child(
             pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected)
-                .flex_auto()
-                .min_w_0()
-                .px(px(2.))
+                .px(px(S4))
+                .h(px(36.))
+                .when(selected, |d| d.bg(rgb(tk::accent())).text_color(rgb(tk::on_accent())))
                 .on_click(move |e, w, cx| on(e, w, cx)),
         );
     }
     row
 }
 
-/// A chip: a small pill, card with an edge when off, violet when on.
+/// A choice pill: the card's gray when off, the light pill when on.
 #[allow(dead_code)] // part of the shared set; not every window uses it
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     focusable(
         div()
             .id(id)
-            .h(px(28.))
+            .h(px(30.))
             .px(px(S3))
             .flex()
             .items_center()
             .rounded_full()
             .cursor_pointer()
-            .text_size(px(tk::T11))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-            .when(!selected, |d| d.bg(rgb(tk::card())).border_1().border_color(hairline()).text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text())))),
+            .text_size(px(tk::T12))
+            .when(selected, |d| d.bg(rgb(tk::PAPER)).text_color(rgb(tk::INK)).font_weight(FontWeight::SEMIBOLD))
+            .when(!selected, |d| d.bg(rgb(tk::void())).text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::pressed())).text_color(rgb(tk::text())))),
     )
     .child(label.into())
 }
 
-/// A segmented control: equal segments in a card track; the selected one is a violet pill.
+/// A status tag on a card: a small dark pill, with a dot when it has a state.
+pub fn tag(label: impl Into<SharedString>, dot: Option<u32>) -> Div {
+    div()
+        .h(px(26.))
+        .px(px(S3))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(rgb(tk::void()))
+        .text_size(px(tk::T12))
+        .text_color(rgb(tk::text()))
+        .children(dot.map(|c| div().size(px(6.)).rounded_full().bg(rgb(c))))
+        .child(label.into())
+}
+
+/// A count on the hero band ("3 zooms").
+pub fn hero_tag(label: impl Into<SharedString>, dot: bool) -> Div {
+    tag(label, dot.then_some(tk::accent())).bg(rgb(tk::hero_chip())).text_color(rgb(tk::hero_chip_text()))
+}
+
+/// A segmented control: equal segments in a dark track; the selected one is the light pill.
 pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     segmented_opt(id, items.into_iter().map(|(l, s, on)| (l, s, Some(on))).collect())
 }
@@ -380,7 +514,7 @@ pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnCli
 pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, Option<OnClick>)>) -> Div {
     let id: ElementId = id.into();
     let many = items.len() > 3;
-    let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::card())).border_1().border_color(hairline());
+    let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::void()));
     for (i, (label, selected, on)) in items.into_iter().enumerate() {
         let enabled = on.is_some();
         let seg = div()
@@ -392,10 +526,9 @@ pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, O
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_size(px(if many { tk::T11 } else { tk::T13 }))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(selected, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-            .when(!selected && enabled, |d| d.cursor_pointer().text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text()))))
+            .text_size(px(if many { tk::T12 } else { tk::T13 }))
+            .when(selected, |d| d.bg(rgb(tk::PAPER)).text_color(rgb(tk::INK)).font_weight(FontWeight::SEMIBOLD))
+            .when(!selected && enabled, |d| d.cursor_pointer().text_color(rgb(tk::text_soft())).hover(|d| d.text_color(rgb(tk::text()))))
             .when(!enabled, |d| d.text_color(rgb(tk::text_faint())).opacity(0.6));
         let seg = if enabled { focusable(seg) } else { seg };
         let seg = seg.child(div().truncate().child(label));
@@ -407,12 +540,109 @@ pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, O
     track
 }
 
+// ---------- switch ----------
+
+type OnToggle = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// The kit's switch in this app's shape: a 46 × 28 orange track with a dark thumb when on,
+/// gray with a light gray thumb when off (the kit's own draws one thumb color for both). With
+/// a label it fills the row: label on the left, switch on the right.
+#[derive(IntoElement)]
+pub struct Switch {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    label: Option<SharedString>,
+    name: Option<SharedString>,
+    on_click: Option<OnToggle>,
+}
+
+impl Switch {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into(), checked: false, disabled: false, label: None, name: None, on_click: None }
+    }
+
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// What a screen reader calls a switch drawn without its own label.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const W: f32 = 46.0;
+        const H: f32 = 28.0;
+        const THUMB: f32 = 22.0;
+        const IN: f32 = 3.0;
+        let on = self.checked;
+        let x = spring(
+            (self.id.clone(), "thumb"),
+            px(if on { W - THUMB - IN * 2.0 } else { 0.0 }),
+            cx.theme().motion_tokens().spring_move,
+            window,
+            cx,
+        );
+        let (track, thumb) = if on { (tk::accent(), tk::on_accent()) } else { (tk::line_strong(), tk::text_soft()) };
+        let name = self.name.or_else(|| self.label.clone());
+        let labelled = self.label.is_some();
+        BaseSwitch::new(self.id.clone())
+            .checked(on)
+            .disabled(self.disabled)
+            .when_some(name, |s, n| s.accessibility_label(n))
+            .when_some(self.on_click, |s, f| s.on_change(move |next, _, window, cx| f(&next, window, cx)))
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .when(labelled, |s| s.w_full().justify_between().min_h(px(H)))
+            .when(!labelled, |s| s.flex_none())
+            .when(!self.disabled, |s| s.cursor_pointer())
+            .when(self.disabled, |s| s.opacity(0.5))
+            .rounded_full()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .when_some(self.label, |s, l| s.child(div().min_w_0().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text())).child(l)))
+            .child(
+                SwitchTrack::new((self.id, "track"))
+                    .checked(on)
+                    .w(px(W))
+                    .h(px(H))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .p(px(IN))
+                    .bg(rgb(track))
+                    .child(SwitchThumb::new(on).rounded_full().size(px(THUMB)).left(x).bg(rgb(thumb))),
+            )
+    }
+}
+
 // ---------- slider ----------
 
 /// Width the fill never shrinks below, so the handle stays visible at the minimum.
-const SLIDER_MIN_FILL: f32 = 28.0;
+const SLIDER_MIN_FILL: f32 = 14.0;
 
-/// A slider as one tall field: a light track that fills from the left as the value grows,
+/// A slider as one tall field: a dark track that fills from the left as the value grows,
 /// with a white handle line at the fill's edge; the label sits on the left and the value
 /// on the right, over both. Press anywhere and drag. `on_bounds` receives the field's
 /// bounds each frame; turn a pointer x into a fraction with `slider_fraction`.
@@ -424,15 +654,33 @@ pub fn slider(
     active: bool,
     on_bounds: impl Fn(gpui_kit::Bounds<gpui_kit::Pixels>) + 'static,
 ) -> Stateful<Div> {
+    slider_sized((tk::ASIDE_W - 2.0 * tk::S7, SLIDER_H), id, label, value, fraction, active, on_bounds).w_full()
+}
+
+/// `slider` at another size (the width only places the handle: the caller may stretch it).
+pub fn slider_sized(
+    (w, h): (f32, f32),
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    fraction: f32,
+    active: bool,
+    on_bounds: impl Fn(gpui_kit::Bounds<gpui_kit::Pixels>) + 'static,
+) -> Stateful<Div> {
     let f = fraction.clamp(0.0, 1.0);
+    let label: SharedString = label.into();
+    // The handle would cross the label at low values: it steps back there. (Widths are
+    // estimates for a slider in the right column; a miss only dims it a little early.)
+    let handle_x = f * w - 11.0;
+    let over_label = handle_x > 11.0 && handle_x < S4 + 4.0 + label.chars().count() as f32 * 7.8;
     div()
         .id(id)
         .group("slider")
         .relative()
-        .h(px(SLIDER_H))
-        .w_full()
+        .h(px(h))
+        .w(px(w))
         .overflow_hidden()
-        .rounded(px(R_CONTROL + 2.0))
+        .rounded(px(R_TILE))
         .bg(tk::slider_track())
         .cursor_ew_resize()
         .child(gpui_kit::canvas(move |b, _, _| on_bounds(b), |_, _, _, _| {}).absolute().size_full())
@@ -445,18 +693,18 @@ pub fn slider(
                 .left_0()
                 .w(gpui_kit::relative(f))
                 .min_w(px(SLIDER_MIN_FILL))
-                .rounded(px(R_CONTROL + 2.0))
+                .rounded(px(R_TILE))
                 .bg(tk::slider_fill(active))
                 .group_hover("slider", |d| d.bg(tk::slider_fill(true)))
                 .child(
                     div()
                         .absolute()
                         .right(px(8.))
-                        .top(px(SLIDER_H * 0.28))
-                        .bottom(px(SLIDER_H * 0.28))
+                        .top(px(h * 0.28))
+                        .bottom(px(h * 0.28))
                         .w(px(3.))
                         .rounded_full()
-                        .bg(rgb(tk::WHITE)),
+                        .bg(tk::alpha(tk::WHITE, if over_label { 0.25 } else { 1.0 })),
                 ),
         )
         .child(
@@ -468,8 +716,8 @@ pub fn slider(
                 .justify_between()
                 .px(px(S4))
                 .gap(px(S3))
-                .child(div().min_w_0().truncate().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(label.into()))
-                .child(div().flex_none().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
+                .child(div().min_w_0().truncate().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child(label))
+                .child(div().flex_none().text_size(px(tk::T14)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).font_features(tnum()).child(value.into())),
         )
 }
 
@@ -485,50 +733,251 @@ pub fn slider_fraction(b: gpui_kit::Bounds<gpui_kit::Pixels>, x: gpui_kit::Pixel
     ((f32::from(x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0)
 }
 
+/// A thin progress bar: `f` of the way, 0 to 1.
+pub fn bar(f: f32) -> Div {
+    div()
+        .h(px(6.))
+        .w_full()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(rgb(tk::line_strong()))
+        .child(div().h_full().w(gpui_kit::relative(f.clamp(0.0, 1.0))).rounded_full().bg(rgb(tk::accent())))
+}
+
+// ---------- page furniture ----------
+
+/// A page's header: where you are (small, over the title) on the left, actions on the right.
+pub fn page_header(left: impl IntoElement, right: impl IntoElement) -> Div {
+    div()
+        .h(px(tk::HEADER_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .px(px(tk::PAGE_X))
+        .border_b_1()
+        .border_color(hairline())
+        .child(div().flex_1().min_w_0().flex().items_center().gap(px(S3)).child(left))
+        .child(div().flex().flex_none().items_center().gap(px(S3)).child(right))
+}
+
+/// The two lines in a page header: a small soft one over the title.
+pub fn page_title(over: impl Into<SharedString>, title: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(div().text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::text_soft())).truncate().child(over.into()))
+        .child(div().text_size(px(tk::T16)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).truncate().child(title.into()))
+}
+
+/// The brown band at the top of a page.
+pub fn hero() -> Div {
+    div().relative().overflow_hidden().flex_none().mx(px(tk::PAGE_X)).mt(px(S7)).rounded(px(R_PANEL)).bg(rgb(tk::hero())).flex().items_center().gap(px(S8))
+}
+
+/// The line over a hero headline.
+pub fn hero_eyebrow(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(tk::T15)).text_color(rgb(tk::hero_text())).child(text.into())
+}
+
+/// Hero tile size.
+pub const TILE_W: f32 = 150.0;
+pub const TILE_H: f32 = 196.0;
+
+/// A numbered choice on the hero band: white, or orange when it's the current one, with a
+/// line drawing at the bottom. `title` is one or two lines.
+pub fn tile(id: impl Into<ElementId>, n: usize, title: impl Into<SharedString>, drawing: crate::art::Drawing, selected: bool) -> Stateful<Div> {
+    let title: SharedString = title.into();
+    let (fill, num) = if selected { (tk::accent(), tk::on_accent()) } else { (tk::WHITE, tk::accent_deep()) };
+    focusable(
+        div()
+            .id(id)
+            .w(px(TILE_W))
+            .h(px(TILE_H))
+            .flex_none()
+            .rounded(px(R_TILE))
+            .bg(rgb(fill))
+            .text_color(rgb(tk::INK))
+            .p(px(S3 + 2.0))
+            .flex()
+            .flex_col()
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|d| d.bg(rgb(tk::PAPER_PRESSED)))),
+    )
+    .child(div().text_size(px(tk::T12)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(num)).child(format!("{n:02}")))
+    .child(
+        div()
+            .mt(px(S1))
+            .font_family(tk::display())
+            .text_size(px(tk::T17))
+            .line_height(px(20.))
+            .font_weight(FontWeight::MEDIUM)
+            .children(title.lines().map(|l| div().truncate().child(l.to_string())).collect::<Vec<_>>()),
+    )
+    .child(div().mt_auto().child(img(crate::art::image(drawing, selected)).w(px(crate::art::W)).h(px(crate::art::H))))
+}
+
+/// The row of tiles at the right of the hero. `bleed` lets the last one run off the edge.
+pub fn tiles(bleed: bool, items: Vec<Stateful<Div>>) -> Div {
+    div().flex().flex_none().gap(px(S4)).when(bleed, |d| d.mr(px(-TILE_BLEED))).when(!bleed, |d| d.mr(px(HERO_PAD))).children(items)
+}
+
+/// An icon in a ring: orange when what it stands for is on, gray when off.
+pub fn ring_icon(icon: Icon, on: bool) -> Div {
+    let c = if on { tk::accent() } else { tk::PAPER_SOFT };
+    div()
+        .size(px(38.))
+        .flex_none()
+        .rounded_full()
+        .border(px(1.5))
+        .border_color(rgb(c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon.size(px(tk::ICON_SM)).text_color(rgb(if on { tk::accent() } else { tk::text_soft() })))
+}
+
+/// A setting on one line: its icon, name, what it's set to, and its control.
+pub fn setting_row(icon: Icon, on: bool, name: impl Into<SharedString>, detail: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    div().min_h(px(ROW_H)).flex().items_center().gap(px(S4)).child(div().flex_1().min_w_0().flex().items_center().gap(px(S4)).child(ring_icon(icon, on)).children(row_text(name, detail))).child(div().flex_none().child(control))
+}
+
+/// `setting_row` whose icon and text open more settings.
+pub fn setting_link(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    on: bool,
+    name: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    control: impl IntoElement,
+    on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let main = focusable(div().id(id).flex_1().min_w_0().flex().items_center().gap(px(S4)).rounded_full().cursor_pointer().hover(|d| d.opacity(0.85)))
+        .child(ring_icon(icon, on))
+        .children(row_text(name, detail))
+        .on_click(on_open);
+    div().min_h(px(ROW_H)).flex().items_center().gap(px(S4)).child(main).child(div().flex_none().child(control))
+}
+
+/// Height of a setting row, with the space under it.
+pub const ROW_H: f32 = 58.0;
+
+fn row_text(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> [Div; 2] {
+    [
+        div().w(px(150.)).flex_none().text_size(px(tk::T14)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::text())).child(name.into()),
+        div().flex_1().min_w_0().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).truncate().child(detail.into()),
+    ]
+}
+
+/// How a hero band with a picture on its left fits its width: the picture's size, how many
+/// tiles there's room for, and the headline's size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct HeroFit {
+    pub picture: (f32, f32),
+    pub tiles: usize,
+    /// The last tile runs off the edge.
+    pub bleed: bool,
+    pub headline: f32,
+}
+
+/// Fits a picture of `aspect` (width over height), at least `text_w` of text and up to three
+/// tiles into a `w` × `h` hero. Tiles go first when the picture would get small.
+pub fn hero_fit(w: f32, h: f32, aspect: f32, text_w: f32) -> HeroFit {
+    // A short hero gives the picture half its margins.
+    let full = (h - if h < 340.0 { HERO_PAD } else { 2.0 * HERO_PAD }).max(120.0);
+    let row = |n: usize| n as f32 * TILE_W + n.saturating_sub(1) as f32 * S4;
+    let mut best = None;
+    for (tiles, bleed) in [(3, false), (3, true), (2, false), (1, false), (0, false)] {
+        let right = if bleed { row(tiles) - TILE_BLEED } else { row(tiles) + HERO_PAD };
+        let free = w - HERO_PAD - S7 - text_w - S7 - right;
+        let cw = (full * aspect).min(free);
+        // The last tile runs off the edge before the headline gives up its size.
+        if tiles == 3 && !bleed && text_w + free - cw < tk::T44 * 8.2 {
+            continue;
+        }
+        if cw >= full * aspect * 0.62 || tiles == 0 {
+            let cw = cw.max(80.0);
+            best = Some((cw, tiles, bleed, text_w + (free - cw).max(0.0)));
+            break;
+        }
+    }
+    let (cw, tiles, bleed, text) = best.expect("the last option always fits");
+    let headline = [tk::T44, tk::T36, tk::T32].into_iter().find(|s| s * 8.2 <= text).unwrap_or(tk::T25);
+    HeroFit { picture: (cw.floor(), (cw / aspect).floor()), tiles, bleed, headline }
+}
+
+/// Space around the hero's content.
+pub const HERO_PAD: f32 = S8;
+/// How much of the last tile is cut off when the row runs off the hero's edge.
+const TILE_BLEED: f32 = 60.0;
+
+/// The column of cards at a page's right: its title, a link or button across from it, and the
+/// cards, which scroll on their own.
+pub fn aside(id: &'static str, title: impl IntoElement, link: Option<impl IntoElement>, body: impl IntoElement) -> Div {
+    use gpui_kit::component::scroll::ScrollableElement;
+    div()
+        .w(px(tk::ASIDE_W))
+        .h_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .border_l_1()
+        .border_color(hairline())
+        .child(div().flex_none().px(px(S7)).pt(px(S6)).pb(px(S2 + 2.0)).flex().items_center().justify_between().gap(px(S2)).child(title).children(link))
+        .child(div().flex_1().min_h_0().child(div().id(id).size_full().overflow_y_scrollbar().child(div().flex().flex_col().px(px(S7)).pb(px(S6)).child(body))))
+}
+
+/// A quiet text link ("Style", "See all").
+pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    focusable(div().id(id).px(px(S1)).rounded(px(6.)).cursor_pointer().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).hover(|d| d.text_color(rgb(tk::text())))).child(label.into())
+}
+
+/// The page below the hero: the main section, and the column of cards on its right.
+pub fn split_page(main: impl IntoElement, aside: impl IntoElement) -> Div {
+    div().flex_1().min_h_0().flex().mt(px(S7)).border_t_1().border_color(hairline()).child(main).child(aside)
+}
+
 // ---------- input ----------
 
-/// The look of a text field shell (inputs, search): card fill, 12 px radius, line edge.
+/// The look of a text field shell (inputs, search): page color, 12 px radius, an edge.
 #[allow(dead_code)] // part of the shared set; not every window uses it
 pub fn input_shell() -> Div {
-    div().h(px(tk::CONTROL_H + 4.0)).px(px(S3)).flex().items_center().gap(px(S2)).rounded(px(R_CONTROL)).bg(rgb(tk::card())).border_1().border_color(hairline())
+    div().h(px(tk::CONTROL_H + 4.0)).px(px(S3)).flex().items_center().gap(px(S2)).rounded(px(R_CONTROL)).bg(rgb(tk::void())).border_1().border_color(hairline_strong())
 }
 
 // ---------- floating surfaces ----------
 
-/// A floating card: card color, 20 px radius, a 1 px line, no shadow.
+/// A card: the card gray, 14 px radius, no edge, no shadow.
 pub fn card() -> Div {
-    div().rounded(px(R_PANEL)).bg(rgb(tk::card())).border_1().border_color(hairline()).text_color(rgb(tk::text()))
+    div().rounded(px(R_TILE)).bg(rgb(tk::card())).text_color(rgb(tk::text()))
 }
 
-/// The spring-in of the `i`-th floating card when a screen opens (a plain fade under
-/// Reduce motion).
-pub fn card_in(i: usize) -> gpui_kit::Animation {
-    let delay = tk::CARD_STAGGER_MS * i as u64;
-    gpui_kit::Animation::new(tk::motion(tk::CARD_IN_MS + delay)).with_easing(move |t| {
-        let total = (tk::CARD_IN_MS + delay) as f32;
-        let start = delay as f32 / total;
-        spring_out(((t - start) / (1.0 - start)).clamp(0.0, 1.0))
-    })
+/// A card with a title, a tag at its right, and a line of detail. `current` gives it the
+/// orange edge.
+pub fn info_card(title: impl Into<SharedString>, tag: Option<Div>, detail: impl Into<SharedString>, current: bool) -> Div {
+    card()
+        .p(px(S4 - 2.0))
+        .border_2()
+        .border_color(if current { rgb(tk::accent()).into() } else { tk::ink(0.0) })
+        .flex()
+        .flex_col()
+        .gap(px(S1 + 2.0))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(S2))
+                .child(div().min_w_0().pt(px(2.)).text_size(px(tk::T14)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(title.into()))
+                .children(tag),
+        )
+        .child(div().text_size(px(tk::T13)).line_height(px(19.)).text_color(rgb(tk::text_soft())).child(detail.into()))
 }
 
-/// A critically damped spring's step response (0 → 1, no overshoot past ~2 %).
-pub fn spring_out(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0) * 6.0;
-    (1.0 - (1.0 + x) * (-x).exp()).min(1.0) / (1.0 - 7.0 * (-6.0f32).exp())
-}
-
-/// Applies `card_in(i)`: rises 12 px and fades in (fade only under Reduce motion).
-pub fn spring_in(id: impl Into<ElementId>, i: usize, el: Div) -> gpui_kit::AnimationElement<Div> {
-    let reduced = tk::reduce_motion();
-    el.with_animation(id, card_in(i), move |el, t| {
-        let el = el.opacity(t.clamp(0.0, 1.0));
-        if reduced { el } else { el.mt(px((1.0 - t) * 12.0)) }
-    })
-}
-
-/// A floating surface over other content: card, 20 px radius, a line edge and the soft shadow.
+/// A floating surface over other content: 20 px radius, an edge and the soft shadow.
 pub fn popover() -> Div {
-    div().rounded(px(R_PANEL)).bg(rgb(tk::card())).border_1().border_color(hairline()).shadow(float_shadow()).text_color(rgb(tk::text()))
+    div().rounded(px(R_PANEL)).bg(rgb(tk::surface())).border_1().border_color(rgb(tk::pressed())).shadow(float_shadow()).text_color(rgb(tk::text()))
 }
 
 /// Kept for the call sites that wrap their body in a floating card.
@@ -541,17 +990,16 @@ pub fn menu_item(id: impl Into<ElementId>, icon: Option<gpui_kit::component::Ico
     focusable(
         div()
             .id(id)
-            .h(px(tk::BUTTON_H - 4.0))
+            .h(px(tk::BUTTON_M - 2.0))
             .px(px(S3))
             .flex()
             .items_center()
             .gap(px(S3))
             .rounded(px(R_CONTROL))
             .cursor_pointer()
-            .text_size(px(tk::T15))
-            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(tk::T14))
             .text_color(rgb(tk::text()))
-            .hover(|d| d.bg(rgb(tk::raised()))),
+            .hover(|d| d.bg(rgb(tk::pressed()))),
     )
     .children(icon.map(|i| i.size(px(tk::ICON)).text_color(rgb(tk::text_soft()))))
     .child(label.into())
@@ -562,15 +1010,14 @@ pub fn danger_menu_item(id: impl Into<ElementId>, icon: Icon, label: impl Into<S
     focusable(
         div()
             .id(id)
-            .h(px(tk::BUTTON_H - 4.0))
+            .h(px(tk::BUTTON_M - 2.0))
             .px(px(S3))
             .flex()
             .items_center()
             .gap(px(S3))
             .rounded(px(R_CONTROL))
             .cursor_pointer()
-            .text_size(px(tk::T15))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(tk::T14))
             .text_color(rgb(tk::error()))
             .hover(|d| d.bg(tk::alpha(tk::error(), 0.14))),
     )
@@ -593,8 +1040,8 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .rounded(px(6.))
         .bg(rgb(tk::raised()))
         .border_1()
-        .border_color(hairline())
-        .text_size(px(tk::T11))
+        .border_color(hairline_strong())
+        .text_size(px(tk::T12))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(tk::text()))
         .child(text.into())
@@ -605,7 +1052,7 @@ pub fn shortcut(what: &'static str, keys: impl Into<SharedString>) -> Div {
     div().flex().items_center().justify_between().gap(px(S4)).child(div().text_size(px(tk::T13)).text_color(rgb(tk::text())).child(what)).child(kbd(keys))
 }
 
-/// A short notice pill (toasts): card, pill radius, the soft shadow.
+/// A short notice pill (toasts): pill radius, the soft shadow.
 pub fn toast_pill() -> Div {
     div()
         .flex()
@@ -615,9 +1062,9 @@ pub fn toast_pill() -> Div {
         .pr(px(S2))
         .h(px(44.))
         .rounded_full()
-        .bg(rgb(tk::card()))
+        .bg(rgb(tk::surface()))
         .border_1()
-        .border_color(hairline())
+        .border_color(rgb(tk::pressed()))
         .shadow(float_shadow())
         .text_size(px(tk::T13))
         .font_weight(FontWeight::MEDIUM)
@@ -650,7 +1097,7 @@ pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, act
                 .flex()
                 .flex_col()
                 .gap(px(S3))
-                .child(div().text_size(px(tk::T18)).font_weight(FontWeight::BOLD).child(title.into()))
+                .child(heading(title))
                 .child(div().text_size(px(tk::T13)).line_height(px(20.)).text_color(rgb(tk::text_soft())).child(body.into()))
                 .child(div().pt(px(S3)).flex().justify_end().gap(px(S2)).children(actions))
                 .with_animation("dialog-in", enter(), |el, t| el.opacity(t)),
@@ -688,7 +1135,7 @@ fn image_fit(image: std::sync::Arc<gpui_kit::RenderImage>, radius: f32, fit: Obj
     .size_full()
 }
 
-/// A color or gradient swatch: 12 px radius; selected gets a 2 px violet outline with a 2 px
+/// A color or gradient swatch: 12 px radius; selected gets a 2 px light outline with a 2 px
 /// gap, concentric with the swatch. `fill` is the swatch's own content (a color, or an image
 /// rounded to `SWATCH_FILL_R`).
 pub fn swatch(id: impl Into<ElementId>, selected: bool, fill: impl IntoElement) -> Stateful<Div> {
@@ -698,9 +1145,9 @@ pub fn swatch(id: impl Into<ElementId>, selected: bool, fill: impl IntoElement) 
             .p(px(2.))
             .rounded(px(R_CONTROL + 4.0))
             .border_2()
-            .border_color(if selected { gpui_kit::Hsla::from(rgb(tk::selected())) } else { tk::ink(0.0) })
+            .border_color(if selected { Hsla::from(rgb(tk::text())) } else { tk::ink(0.0) })
             .cursor_pointer()
-            .hover(|d| d.border_color(if selected { rgb(tk::selected()).into() } else { hairline() })),
+            .hover(|d| d.border_color(if selected { rgb(tk::text()).into() } else { hairline_strong() })),
     )
     .child(div().size_full().rounded(px(R_CONTROL)).overflow_hidden().border_1().border_color(tk::ink(0.08)).child(fill))
 }
@@ -729,14 +1176,20 @@ mod tests {
     }
 
     #[test]
-    fn card_spring_settles_without_overshoot() {
-        assert!(spring_out(0.0).abs() < 1e-6);
-        assert!((spring_out(1.0) - 1.0).abs() < 1e-4);
-        let mut last = 0.0;
-        for i in 0..=50 {
-            let v = spring_out(i as f32 / 50.0);
-            assert!(v >= last - 1e-6 && v <= 1.0 + 1e-6);
-            last = v;
+    fn a_hero_fits_its_picture_text_and_tiles() {
+        // The design's size: a 9:16 picture at full height and a third tile off the edge.
+        let f = hero_fit(1143.0, 420.0, 9.0 / 16.0, 330.0);
+        assert_eq!((f.picture, f.tiles, f.bleed, f.headline), ((200.0, 356.0), 3, true, tk::T44));
+        // Nothing overlaps, from the smallest window up, in both shapes.
+        for w in [960.0, 1000.0, 1143.0, 1400.0, 2000.0] {
+            for h in [240.0, 300.0, 420.0, 600.0] {
+                for aspect in [9.0 / 16.0, 16.0 / 9.0] {
+                    let f = hero_fit(w, h, aspect, 300.0);
+                    let tiles = f.tiles as f32 * TILE_W + f.tiles.saturating_sub(1) as f32 * S4 - if f.bleed { TILE_BLEED } else { 0.0 };
+                    assert!(f.picture.0 + tiles + 300.0 <= w, "{w}x{h} {aspect}: {f:?}");
+                    assert!(f.picture.1 <= h && f.picture.1 > 60.0, "{w}x{h} {aspect}: {f:?}");
+                }
+            }
         }
     }
 }

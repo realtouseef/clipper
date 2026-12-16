@@ -4,9 +4,7 @@
 use crate::theme as tk;
 use crate::screenshot::{self, Mode, cards, capture, library, picker};
 use crate::{Clipper, note};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::Sizable;
+use crate::ui::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{ClickEvent, Div, PathPromptOptions, div, px, rgb};
 use std::path::PathBuf;
@@ -56,8 +54,9 @@ impl Clipper {
             let paths: Vec<PathBuf> = list.split(',').map(PathBuf::from).collect();
             let folder = std::env::var_os("CLIPPER_MERGE_DIR").map(PathBuf::from).unwrap_or_else(|| self.shot.folder.clone());
             cx.defer(move |cx| {
-                if let Err(e) = crate::editor::view::open_merge(&paths, &folder, cx) {
-                    eprintln!("Clipper: merge failed: {e}");
+                match crate::editor::view::new_merge(&paths, &folder) {
+                    Ok(path) => crate::editor::view::open(path, cx),
+                    Err(e) => eprintln!("Clipper: merge failed: {e}"),
                 }
             });
         }
@@ -256,7 +255,7 @@ impl Clipper {
             .gap_2()
             .child(
                 div().flex().items_center().justify_between().gap_3().child(div().flex_1().min_w_0().text_size(px(tk::T13)).child("Show the card for ⌘⇧3, ⌘⇧4 and ⌘⇧5")).child(
-                    Switch::new("shot-system").cursor_pointer().large().checked(s.detect_system).on_click(move |on: &bool, _, cx| {
+                    Switch::new("shot-system").checked(s.detect_system).on_click(move |on: &bool, _, cx| {
                         let on = *on;
                         let _ = this2.update(cx, |c, cx| {
                             c.shot.detect_system = on;
@@ -268,7 +267,7 @@ impl Clipper {
             )
             .child(note(&format!("Watching {}", crate::display_path(&screenshot::watch::system_dir()))));
         let cursor = div().flex().items_center().justify_between().child(div().text_size(px(tk::T13)).child("Show the mouse pointer")).child(
-            Switch::new("shot-cursor").cursor_pointer().large().checked(s.cursor).on_click(move |on: &bool, _, cx| {
+            Switch::new("shot-cursor").checked(s.cursor).on_click(move |on: &bool, _, cx| {
                 let on = *on;
                 let _ = this.update(cx, |c, cx| {
                     c.shot.cursor = on;
@@ -282,12 +281,12 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(folder.display().to_string()))
+            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).truncate().child(folder.display().to_string()))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("shot-folder").cursor_pointer().secondary().small().rounded_full().label("Change folder").on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    .child(crate::ui::small_button("shot-folder", cx).label("Change folder").on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Use folder".into()) });
                         cx.spawn(async move |this, cx| {
                             let Ok(Ok(Some(paths))) = rx.await else { return };
@@ -300,7 +299,7 @@ impl Clipper {
                         })
                         .detach();
                     })))
-                    .child(Button::new("shot-reveal").cursor_pointer().ghost().small().rounded_full().label("Show in folder").on_click(move |_: &ClickEvent, _, cx| {
+                    .child(crate::ui::small_button("shot-reveal", cx).label("Show in folder").on_click(move |_: &ClickEvent, _, cx| {
                         let _ = std::fs::create_dir_all(&folder);
                         cx.reveal_path(&folder)
                     })),

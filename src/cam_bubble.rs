@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 /// Bubble diameter, and room around it for the shadow.
-const D: f32 = 196.0;
+const D: f32 = 150.0;
 const PAD: f32 = 14.0;
 const WIN: f32 = D + 2.0 * PAD;
 /// Gap to the right edge and above the Dock / control bar.
@@ -156,16 +156,26 @@ impl Render for CamBubble {
         }
 
         let label = |text: &'static str| {
-            div().size_full().flex().flex_col().items_center().justify_center().gap_2().text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft()))
-                .child(crate::editor::icons::camera().size(px(tk::ICON)))
-                .child(text)
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(tk::S2))
+                .text_center()
+                .text_size(px(tk::T11))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tk::text_soft()))
+                .child(crate::editor::icons::person().size(px(36.)))
+                .child(div().max_w(px(D - 40.0)).child(text))
         };
         let content = match (&self.frame, on) {
             (_, false) => label("Camera off").into_any_element(),
             // The image is rounded itself: element clipping is rectangular.
             (Some(f), true) => img(f.clone()).size_full().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
-            (None, true) if self.failures >= 3 => label("Reconnecting the camera...").into_any_element(),
-            (None, true) => label("Starting the camera...").into_any_element(),
+            (None, true) if self.failures >= 3 => label("Reconnecting the camera…").into_any_element(),
+            (None, true) => label("Starting the camera…").into_any_element(),
         };
         let dragging = self.drag.is_some();
         div().size_full().p(px(PAD)).child(
@@ -174,9 +184,9 @@ impl Render for CamBubble {
                 .size(px(D))
                 .rounded_full()
                 .overflow_hidden()
-                .bg(rgb(tk::surface()))
-                .border_2()
-                .border_color(tk::alpha(tk::WHITE, if dragging { 0.5 } else { 0.22 }))
+                .bg(rgb(tk::line_strong()))
+                .border_4()
+                .border_color(rgb(tk::WHITE))
                 .shadow(vec![gpui_kit::BoxShadow {
                     color: tk::scrim(0.35),
                     offset: point(px(0.), px(3.)),

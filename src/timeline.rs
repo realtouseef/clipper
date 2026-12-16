@@ -9,34 +9,35 @@ use crate::editing::{self, remap};
 use crate::redact::{self, BoxDrag, SpanDrag};
 use crate::zoom::{self, DEPTHS, ZoomRegion};
 use crate::{Clipper, Stage, field, note, section};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use crate::ui::Switch;
+use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, CursorStyle, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollEvent, Window, canvas, div, img, point, px, rgb, size,
 };
 
-const PAD_X: f32 = 16.0;
-const LABEL_W: f32 = 60.0;
-const GAP: f32 = 8.0;
-const TOOLBAR_H: f32 = 40.0;
-const RULER_H: f32 = 18.0;
-const VIDEO_H: f32 = 52.0;
+/// Row labels left of the track: the ring, the name and its line, and the gap.
+const LABEL_W: f32 = 202.0;
+/// The title line: time, tools and progress.
+const HEAD_H: f32 = 52.0;
+const RULER_H: f32 = 16.0;
+/// Distance between rows; the tight one is for short windows.
+const ROW: (f32, f32) = (44.0, 60.0);
+/// The tight rows below this window height.
+const TIGHT_BELOW: f32 = 900.0;
+/// Heights of what's on each row.
+const VIDEO_H: f32 = 34.0;
+const ZOOM_H: f32 = 26.0;
+const CAP_H: f32 = 18.0;
+const WAVE_H: f32 = 26.0;
 /// The webcam's spans, as a thin strip along the top of the video lane.
 const CAM_H: f32 = 3.0;
-const CAP_H: f32 = 20.0;
-const ZOOM_H: f32 = 26.0;
-const ROW_GAP: f32 = 6.0;
 const SCROLL_H: f32 = 4.0;
-/// Height of the waveform band at the bottom of the video lane.
-const WAVE_H: f32 = 20.0;
+const PAD_Y: f32 = tk::S5;
+const SEG_R: f32 = 8.0;
 /// Most zoomed in: pixels per second.
 const MAX_PPS: f64 = 600.0;
-
-/// Space between the window edge and the timeline card.
-const OUTER: f32 = tk::S4;
 
 const DEPTH_LABELS: [&str; 5] = ["1.25×", "1.5×", "2×", "2.5×", "3×"];
 
@@ -83,7 +84,7 @@ fn clock(t: f64) -> String {
 }
 
 /// Whole seconds, as the time readout shows them: "0:12".
-fn clock_s(t: f64) -> String {
+pub(crate) fn clock_s(t: f64) -> String {
     let s = t.max(0.0).floor() as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
@@ -94,10 +95,12 @@ impl Clipper {
         self.recording.as_ref().map_or(0.0, |r| r.duration)
     }
 
-    /// Track origin and width in window coordinates (the track spans the window).
+    /// Track origin and width in window coordinates: right of the sidebar and the labels, up
+    /// to the column on the right.
     fn track_geom(&self, window: &Window) -> (f32, f32) {
-        let x0 = OUTER + PAD_X + LABEL_W + GAP;
-        (x0, (f32::from(window.viewport_size().width) - x0 - PAD_X - OUTER).max(1.0))
+        let x0 = crate::nav::width(window) + tk::PAGE_X + LABEL_W;
+        let right = tk::PAGE_X + if self.aside_shown() { tk::ASIDE_W } else { 0.0 };
+        (x0, (f32::from(window.viewport_size().width) - x0 - right).max(1.0))
     }
 
     /// Pixels per second of output time for a visible track `w` wide.
@@ -131,17 +134,19 @@ impl Clipper {
         matches!(self.stage, Stage::Review | Stage::Exporting) && self.recording.is_some()
     }
 
-    /// Height of the timeline card: the webcam and captions rows only when there's
-    /// something to show.
-    pub(crate) fn timeline_height(&self) -> f32 {
+    /// Height of one row in this window, and of the Blur row (taller with several lanes).
+    fn row_heights(&self, window: &Window) -> (f32, f32) {
+        let row = if f32::from(window.viewport_size().height) < TIGHT_BELOW { ROW.0 } else { ROW.1 };
+        (row, row.max(self.blur_row_h() + tk::S3))
+    }
+
+    /// Height of the timeline under the hero.
+    pub(crate) fn timeline_height(&self, window: &Window) -> f32 {
         if self.tl_collapsed {
-            return 8.0 + TOOLBAR_H + 8.0;
+            return HEAD_H + PAD_Y * 2.0;
         }
-        let mut rows = RULER_H + VIDEO_H + ZOOM_H + self.blur_row_h() + ROW_GAP * 3.0;
-        if self.edited_caps.as_ref().is_some_and(|c| !c.lines.is_empty()) && self.cap.enabled {
-            rows += CAP_H + ROW_GAP;
-        }
-        8.0 + TOOLBAR_H + 8.0 + rows + SCROLL_H + 4.0 + 12.0
+        let (row, blur) = self.row_heights(window);
+        PAD_Y + HEAD_H + RULER_H + row * 4.0 + blur + SCROLL_H + tk::S3
     }
 
     // ---------- edits ----------
@@ -232,15 +237,12 @@ impl Clipper {
     pub(crate) fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let m = ev.keystroke.modifiers;
-        // The export dialog is modal: while it's up the editor takes no keys at all. Escape
-        // closes it like Close does (not mid-export; Cancel stops that), everything else is
-        // left to the dialog's own field and buttons.
+        // On the Export page the editor takes no keys. Escape goes back to it; everything else
+        // is left to the page's own field and buttons.
         if self.export.open {
-            if key == "escape" && self.export.run.is_none() {
-                self.export.open = false;
-                self.export.estimating = None;
+            if key == "escape" {
+                self.close_export(cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             return;
         }
@@ -465,7 +467,7 @@ impl Clipper {
 
     // ---------- timeline ----------
 
-    pub(crate) fn timeline_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn timeline_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
         let (_, w) = self.track_geom(window);
         self.clamp_scroll(w);
         let editing = self.editing();
@@ -485,25 +487,8 @@ impl Clipper {
         let has_cam = self.recording.as_ref().is_some_and(|r| r.webcam.is_some());
         let caps = self.edited_caps.clone().filter(|c| !c.lines.is_empty() && self.cap.enabled);
 
-        let label = |text: &'static str, h: f32| div().h(px(h)).flex().items_center().gap_1().child(text);
-        // No microphone track (or it was muted): say so where the waveform would be.
-        let mute = editing && self.waveform.is_none();
-        let labels = div()
-            .w(px(LABEL_W))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(ROW_GAP))
-            .text_size(px(tk::T11))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(tk::text_soft()))
-            .child(div().h(px(RULER_H)))
-            .child(label("Video", VIDEO_H).when(mute, |d| {
-                d.child(div().id("muted").child(crate::editor::icons::muted().size(px(tk::ICON_SM))).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No microphone audio").build(w, cx)))
-            }))
-            .when(caps.is_some(), |d| d.child(label("Captions", CAP_H)))
-            .child(label("Zoom", ZOOM_H))
-            .child(div().h(px(self.blur_row_h())).pt(px(4.)).child("Blur"));
+        let (row_h, blur_h) = self.row_heights(window);
+        let labels = self.row_labels(row_h, blur_h, cx);
 
         // Ruler: a label every `step` seconds of output time, at least ~70 px apart.
         let step = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
@@ -527,10 +512,10 @@ impl Clipper {
                     .flex()
                     .items_end()
                     .gap_1()
-                    .text_size(px(tk::T11 - 1.0))
+                    .text_size(px(tk::T11))
                     .font_features(crate::ui::tnum())
-                    .text_color(rgb(tk::text_soft()))
-                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(tk::line())))
+                    .text_color(rgb(tk::text_faint()))
+                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(tk::line_strong())))
                     .child(if step < 1.0 { clock(t) } else { format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0).round() as u32 % 60) })
             }));
 
@@ -554,8 +539,8 @@ impl Clipper {
                     .top_0()
                     .w(px(inner))
                     .h_full()
-                    .rounded(px(8.))
-                    .bg(rgb(tk::card()))
+                    .rounded(px(SEG_R))
+                    .bg(rgb(tk::raised()))
                     .overflow_hidden()
                     .cursor_pointer();
                 if let Some(p) = self.preview.as_ref().filter(|p| !p.frames.is_empty()) {
@@ -571,19 +556,17 @@ impl Clipper {
                         let idx = ((t * p.fps) as usize).min(p.frames.len() - 1);
                         let mut im = img(p.frames[idx].clone()).absolute().left(px(left)).top_0().w(px(wj)).h_full().object_fit(ObjectFit::Cover);
                         if j == 0 {
-                            im = im.rounded_l(px(8.));
+                            im = im.rounded_l(px(SEG_R));
                         }
                         if left + wj >= inner - 0.5 {
-                            im = im.rounded_r(px(8.));
+                            im = im.rounded_r(px(SEG_R));
                         }
                         block = block.child(im);
                     }
                 }
                 block = block
-                    // The waveform sits along the bottom of the lane, over a soft scrim.
-                    .child(div().absolute().left_0().right_0().bottom_0().h(px(WAVE_H)).bg(tk::scrim(0.38)))
-                    .when(sel, |d| d.child(div().absolute().inset_0().rounded(px(8.)).border_2().border_color(rgb(tk::selected()))))
-                    .when(!sel, |d| d.child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(tk::ink(0.10))))
+                    .when(sel, |d| d.child(div().absolute().inset_0().rounded(px(SEG_R)).border_2().border_color(rgb(tk::WHITE))))
+                    .when(!sel, |d| d.child(div().absolute().inset_0().rounded(px(SEG_R)).border_1().border_color(rgb(tk::line_strong()))))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -601,14 +584,14 @@ impl Clipper {
                         .top_0()
                         .h_full()
                         .w(px(10.))
-                        .when(end, |d| d.right_0().rounded_r(px(8.)))
-                        .when(!end, |d| d.left_0().rounded_l(px(8.)))
-                        .bg(rgb(tk::void()))
+                        .when(end, |d| d.right_0().rounded_r(px(SEG_R)))
+                        .when(!end, |d| d.left_0().rounded_l(px(SEG_R)))
+                        .bg(tk::scrim(0.6))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::ResizeLeftRight)
-                        .child(div().w(px(2.)).h(px(14.)).rounded_full().bg(tk::ink(0.55)))
+                        .child(div().w(px(2.)).h(px(12.)).rounded_full().bg(rgb(tk::WHITE)))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_trim_down(end, ev, window, cx)))
                 };
                 if i == 0 {
@@ -621,43 +604,19 @@ impl Clipper {
             }
         }
 
-        // Empty state: say where the clip will show up instead of an empty row.
-        let empty_hint = match self.stage {
-            Stage::Idle => Some("Your recording shows up here. Press Record to start."),
-            Stage::Starting | Stage::Recording => Some("Recording..."),
-            Stage::Processing => Some("Preparing the preview..."),
-            _ => None,
-        };
-        if let (false, Some(hint)) = (editing, empty_hint) {
-            video = video.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(crate::ui::hairline())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(tk::T11))
-                    .text_color(rgb(tk::text_soft()))
-                    .child(hint),
-            );
-        }
-
-        // The waveform, read through the edit, drawn inside the video lane.
+        // The waveform, read through the edit.
+        let mut audio = div().relative().h(px(WAVE_H)).w_full();
         if editing {
             if let Some(wave) = self.waveform.clone() {
                 let edit = self.edit.clone();
                 let peak = wave.iter().fold(0.0f32, |m, v| m.max(*v)).max(1e-4);
-                video = video.child(
+                audio = audio.child(
                     canvas(
                         |_, _, _| {},
                         move |bounds: Bounds<Pixels>, _, window, _| {
                             let (bx, by) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                             let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                            let col = 2.0f32;
+                            let col = 7.0f32;
                             let per_col = (col as f64 / pps * crate::cutting::WAVE_RATE).ceil().max(1.0) as usize;
                             let mut cx_ = 0.0;
                             while cx_ < bw {
@@ -668,21 +627,15 @@ impl Clipper {
                                 let src = edit.output_to_source(t);
                                 let i0 = (src * crate::cutting::WAVE_RATE) as usize;
                                 let v = wave.get(i0..(i0 + per_col).min(wave.len())).map_or(0.0, |s| s.iter().fold(0.0f32, |m, v| m.max(*v)));
-                                let h = ((v / peak).sqrt() * (bh - 4.0)).max(1.0);
-                                // Only over the kept blocks (not the 2 px gaps between them).
-                                window.paint_quad(gpui_kit::fill(
-                                    Bounds::new(point(px(bx + cx_), px(by + (bh - h) / 2.0)), size(px(col - 0.5), px(h))),
-                                    tk::alpha(tk::WHITE, 0.9),
-                                ));
+                                let h = ((v / peak).sqrt() * bh).max(2.0);
+                                window.paint_quad(
+                                    gpui_kit::fill(Bounds::new(point(px(bx + cx_), px(by + (bh - h) / 2.0)), size(px(4.0), px(h))), rgb(tk::PAPER_SOFT)).corner_radii(px(2.0)),
+                                );
                                 cx_ += col;
                             }
                         },
                     )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(WAVE_H)),
+                    .size_full(),
                 );
             }
         }
@@ -690,35 +643,38 @@ impl Clipper {
         // Webcam: where the webcam has frames, on the edited timeline.
         let cam_row = has_cam.then(|| {
             let spans = self.recording.as_ref().and_then(|r| r.webcam.as_ref()).map(|t| remap::spans(&t.spans, &self.edit)).unwrap_or_default();
-            div().absolute().left_0().right_0().top(px(RULER_H + ROW_GAP + 3.0)).h(px(CAM_H)).children(spans.into_iter().filter_map(|(a, b)| {
+            div().absolute().left_0().right_0().top(px(RULER_H + (row_h - VIDEO_H) / 2.0 + 4.0)).h(px(CAM_H)).children(spans.into_iter().filter_map(|(a, b)| {
                 let (x, bw) = (x_of(a), ((b - a) * pps) as f32);
                 visible(x, bw).then(|| div().absolute().left(px(x + 6.0)).top_0().w(px((bw - 12.0).max(2.0))).h(px(CAM_H)).rounded_full().bg(tk::alpha(tk::WHITE, 0.85)))
             }))
         });
 
         // Captions (display only): the captions as they'll appear after the edit.
-        let cap_row = caps.as_ref().map(|caps| {
-            div().relative().h(px(CAP_H)).w_full().overflow_hidden().children(caps.lines.iter().filter_map(|c| {
+        let playing_at = self.out_time();
+        let cap_row = div().relative().h(px(CAP_H)).w_full().overflow_hidden().children(caps.iter().flat_map(|caps| {
+            caps.lines.iter().filter_map(|c| {
                 let (x, bw) = (x_of(c.start), ((c.end - c.start) * pps) as f32);
+                let now = playing_at >= c.start && playing_at < c.end;
                 visible(x, bw).then(|| {
                     div()
                         .absolute()
                         .left(px(x))
                         .top_0()
-                        .w(px((bw - 1.0).max(2.0)))
+                        .w(px((bw - 4.0).max(2.0)))
                         .h_full()
                         .rounded(px(6.))
-                        .bg(tk::ink(0.08))
+                        .bg(rgb(if now { tk::accent() } else { tk::line_strong() }))
                         .overflow_hidden()
-                        .px_1()
+                        .px(px(6.))
                         .flex()
                         .items_center()
-                        .text_size(px(tk::T11 - 1.0))
-                        .text_color(rgb(tk::text()))
-                        .child(div().truncate().child(c.text.replace('\n', " ")))
+                        .text_size(px(tk::T11))
+                        .text_color(rgb(if now { tk::on_accent() } else { tk::text_soft() }))
+                        // Words only where there's room for a few.
+                        .when(bw > 64.0, |d| d.child(div().truncate().child(c.text.replace('\n', " "))))
                 })
-            }))
-        });
+            })
+        }));
 
         // Zoom track: each zoom where it falls on the edited timeline (one block per kept
         // part of it).
@@ -728,10 +684,6 @@ impl Clipper {
             .relative()
             .h(px(ZOOM_H))
             .w_full()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(tk::line()))
-            .border_dashed()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -744,7 +696,7 @@ impl Clipper {
                 }),
             )
             .when(editing && self.zooms.is_empty(), |d| {
-                d.flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child("Double-click to add a zoom, or press Z")
+                d.flex().items_center().text_size(px(tk::T12)).text_color(rgb(tk::text_faint())).child("Double-click here to add a zoom")
             });
         if editing {
             for (i, r) in self.zooms.iter().enumerate() {
@@ -758,7 +710,13 @@ impl Clipper {
                         continue;
                     }
                     let selected = self.selected == Some(i);
-                    let text = format!("{}{}", DEPTH_LABELS[depth_index(r.depth)], if r.manual { ", fixed" } else { "" });
+                    // What fits: the depth and how it moves, the depth alone, or nothing.
+                    let depth = DEPTH_LABELS[depth_index(r.depth)];
+                    let text = match bw {
+                        bw if bw >= 84.0 => format!("{depth}{}", if r.manual { " Fixed" } else { " Follow" }),
+                        bw if bw >= 44.0 => depth.to_string(),
+                        _ => String::new(),
+                    };
                     let zhandle = |side: SpanDrag, id: &'static str, cx: &mut Context<Self>| {
                         div()
                             .id((id, i * 1000 + (o * 10.0) as usize))
@@ -777,15 +735,12 @@ impl Clipper {
                             .top_0()
                             .w(px(bw))
                             .h_full()
-                            .rounded(px(8.))
+                            .rounded(px(SEG_R + 2.0))
                             .bg(rgb(if selected { tk::selected() } else { tk::zoom_bg() }))
-                            .border_1()
-                            .border_color(rgb(if selected { tk::selected() } else { tk::zoom_line() }))
                             .overflow_hidden()
                             .cursor(CursorStyle::OpenHand)
                             .flex()
                             .items_center()
-                            .justify_center()
                             .text_size(px(tk::T11))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if selected { tk::on_selected() } else { tk::text() }))
@@ -798,23 +753,24 @@ impl Clipper {
             }
         }
 
-        // Cut markers across the video lane: solid ink where time was removed, a faint line
-        // at a plain split.
-        let marks_top = RULER_H + ROW_GAP;
-        let marks_h = VIDEO_H;
+        // Where time was removed: a dashed chip on the join. A plain split is the gap itself.
+        let marks_top = RULER_H + (row_h - VIDEO_H) / 2.0;
         let blur_row = self.blur_row(x_of, pps, w, cx);
         let markers = editing.then(|| {
-            self.edit.joins().into_iter().filter_map(move |(o, real)| {
+            self.edit.joins().into_iter().filter(|(_, real)| *real).filter_map(move |(o, _)| {
                 let x = x_of(o);
                 (x >= -2.0 && x <= w + 2.0).then(|| {
                     div()
                         .absolute()
-                        .top(px(marks_top - 4.0))
-                        .h(px(marks_h + 8.0))
-                        .left(px(x - if real { 1.5 } else { 0.5 }))
-                        .w(px(if real { 3.0 } else { 1.0 }))
-                        .rounded_full()
-                        .bg(if real { gpui_kit::Hsla::from(rgb(tk::text())) } else { tk::ink(0.5) })
+                        .top(px(marks_top - 5.0))
+                        .h(px(VIDEO_H + 10.0))
+                        .left(px(x - 6.0))
+                        .w(px(10.))
+                        .rounded(px(5.))
+                        .bg(rgb(tk::void()))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(tk::PAPER_SOFT))
                 })
             })
         });
@@ -827,8 +783,7 @@ impl Clipper {
                 .bottom_0()
                 .left(px(x - 1.0))
                 .w(px(2.))
-                .bg(rgb(tk::text()))
-                .child(div().absolute().top(px(-2.)).left(px(-5.)).size(px(12.)).rounded_full().bg(rgb(tk::text())).border_2().border_color(rgb(tk::void())))
+                .bg(rgb(tk::accent()))
         });
 
         // A thin bar showing what part of the clip is in view while zoomed in.
@@ -846,6 +801,7 @@ impl Clipper {
             )
         });
 
+        let lane = |h: f32| div().h(px(h)).w_full().flex().items_center();
         let track = div()
             .id("track")
             .relative()
@@ -854,89 +810,148 @@ impl Clipper {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(ROW_GAP))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_track_down))
             .on_scroll(cx.listener(Self::on_timeline_scroll))
             .child(ruler)
-            .child(video)
-            .children(cap_row)
-            .child(zoom_row)
-            .child(blur_row)
+            .child(lane(row_h).child(video))
+            .child(lane(row_h).child(zoom_row))
+            .child(lane(row_h).child(cap_row))
+            .child(lane(blur_h).child(blur_row))
+            .child(lane(row_h).child(audio))
             .child(scrollbar)
             .children(cam_row)
             .children(markers.into_iter().flatten())
             .children(playhead);
 
         div()
-            .h(px(self.timeline_height()))
+            .id("timeline")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(px(tk::PAGE_X))
+            .pt(px(PAD_Y))
+            .flex()
+            .flex_col()
+            .child(self.timeline_head(cx))
+            .when(!self.tl_collapsed, |d| d.child(div().flex().flex_none().child(labels).child(track)))
+    }
+
+    /// The label of each row: what's on it, and for zooms, captions and blurs, a way to add or
+    /// set them up.
+    fn row_labels(&self, row_h: f32, blur_h: f32, cx: &mut Context<Self>) -> Div {
+        use crate::editor::icons;
+        use crate::ui;
+        let editing = self.editing();
+        let parts = self.edit.segments.len();
+        let cuts = self.edit.joins().iter().filter(|j| j.1).count();
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let video = if parts > 1 || cuts > 0 { format!("{parts} part{} · {cuts} cut{}", s(parts), s(cuts)) } else { "Press S to split".into() };
+        let captions = match &self.stt {
+            Some(job) => format!("Transcribing {:.0}%", job.fraction() * 100.0),
+            None if !self.cap.enabled => "Off".into(),
+            None if self.captions.as_ref().is_some_and(|c| !c.lines.is_empty()) => "Made on this Mac".into(),
+            None => "None yet".into(),
+        };
+        let has_caps = self.cap.enabled && self.captions.as_ref().is_some_and(|c| !c.lines.is_empty());
+        let sound = self.waveform.is_some();
+        let free = editing && zoom::free_slot(&self.zooms, self.playhead, self.duration()).is_some();
+        let tight = row_h < ROW.1;
+        let row = |id: &'static str, h: f32, icon: Icon, on: bool, name: &'static str, sub: String, tip: Option<&'static str>| {
+            let d = div()
+                .id(id)
+                .h(px(if tight { 38.0 } else { 46.0 }))
+                .w(px(LABEL_W - tk::S3))
+                .flex()
+                .items_center()
+                .gap(px(tk::S4 - 2.0))
+                .rounded_full()
+                .child(ui::ring_icon(icon, on))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(tk::T14)).line_height(px(19.)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text())).child(name))
+                        .child(div().text_size(px(tk::T12)).line_height(px(16.)).text_color(rgb(tk::text_soft())).truncate().child(sub)),
+                );
+            let d = match tip {
+                Some(t) => ui::focusable(d).cursor_pointer().hover(|d| d.bg(rgb(tk::surface()))).tooltip(crate::tip(t)),
+                None => d,
+            };
+            (h, d)
+        };
+        let wrap = |(h, d): (f32, gpui_kit::Stateful<Div>)| div().h(px(h)).flex().items_center().child(d);
+        let zooms = row("row-zooms", row_h, icons::zoom(), !self.zooms.is_empty(), "Zooms", "Press Z to add".into(), free.then_some("Add a zoom at the playhead  Z"));
+        let blurs = row("row-blurs", blur_h, icons::redact(), !self.blurs.is_empty(), "Blur", "Press B to hide".into(), editing.then_some("Hide part of the screen, from the playhead  B"));
+        div()
+            .w(px(LABEL_W))
             .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
-            .px(px(PAD_X))
-            .pt_2()
-            .pb_3()
-            .rounded(px(tk::R_PANEL))
-            .bg(rgb(tk::surface()))
-            .child(self.timeline_toolbar(cx))
-            .when(!self.tl_collapsed, |d| d.child(div().flex().gap(px(GAP)).child(labels).child(track)))
+            .child(div().h(px(RULER_H)))
+            .child(wrap(row("row-video", row_h, icons::video(), true, "Video", video, None)))
+            .child(wrap((
+                zooms.0,
+                zooms.1.when(free, |d| {
+                    d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.add_zoom_at(this.playhead);
+                        cx.notify();
+                    }))
+                }),
+            )))
+            .child({
+                let (h, d) = row("row-captions", row_h, icons::captions(), has_caps, "Captions", captions, Some("Caption settings"));
+                wrap((h, d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_panel(crate::Panel::Captions, cx)))))
+            })
+            .child(wrap((
+                blurs.0,
+                blurs.1.when(editing, |d| {
+                    d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.add_blur_at(this.playhead);
+                        cx.notify();
+                    }))
+                }),
+            )))
+            .child(wrap(row("row-audio", row_h, icons::wave(), sound, "Audio", if sound { "Microphone".into() } else { "No microphone audio".into() }, None)))
     }
 
-    fn timeline_toolbar(&self, cx: &mut Context<Self>) -> Div {
+    /// The timeline's title line: the time, its tools, and how far along the clip is.
+    fn timeline_head(&self, cx: &mut Context<Self>) -> Div {
         use crate::editor::icons;
         use crate::ui;
         let editing = self.editing();
         let d = self.out_duration();
         let edited = editing && !self.edit.is_identity(self.duration());
-        let small = |id: &'static str, ic: Icon, tip: &'static str| ui::icon_button(id, ic, tip);
-        let play = ui::sized(Button::new("play"))
-            .cursor_pointer()
-            .primary()
-            .rounded_full()
-            .size(px(tk::BUTTON_H))
-            .icon(if self.playing { icons::pause() } else { icons::play() })
-            .disabled(!self.previewing())
-            .tooltip(if self.playing { "Pause  Space" } else { "Play  Space" })
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_play();
-                cx.notify();
-            }));
+        let small = |id: &'static str, ic: Icon, tip: &'static str| ui::icon_button(id, ic, tip).size(px(36.));
+        let now = if editing || self.previewing() { self.out_time() } else { 0.0 };
         let time = div()
-            .text_size(px(tk::T15))
-            .font_weight(FontWeight::SEMIBOLD)
-            .font_features(ui::tnum())
-            .child(if editing { format!("{} / {}", clock_s(self.out_time()), clock_s(d)) } else { "0:00 / 0:00".into() });
-        // How much the edit removed.
-        let lengths = edited.then(|| {
-            div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).font_features(ui::tnum()).child(format!("{:.1} s removed", self.edit.removed(self.duration())))
-        });
-
-        let undo = small("undo", icons::undo(), "Undo  ⌘Z").disabled(!editing || !self.edit_history.can_undo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.undo_edit();
-            cx.notify();
-        }));
-        let redo = small("redo", icons::redo(), "Redo  ⇧⌘Z").disabled(!editing || !self.edit_history.can_redo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.redo_edit();
-            cx.notify();
-        }));
-        let can_split = editing && {
-            let mut e = self.edit.clone();
-            e.split_at(self.playhead)
-        };
-        let split = small("split", icons::scissors(), "Split at the playhead  S").disabled(!can_split).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.split_at_playhead();
-            cx.notify();
-        }));
-        // Deletes the selected zoom, or ripple-deletes the selected segment.
+            .flex()
+            .flex_col()
+            .child(ui::eyebrow("Timeline"))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .font_family(tk::display())
+                    .text_size(px(tk::T20))
+                    .line_height(px(26.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_features(ui::tnum())
+                    .child(clock(now))
+                    .child(div().text_color(rgb(tk::text_soft())).child(format!("/ {}", clock_s(d)))),
+            );
+        // Deletes what's selected: a blur, a zoom, or (closing the gap) a segment.
         let (del_tip, can_del) = if self.blur_sel.is_some() {
             ("Delete the selected blur  ⌫", true)
         } else if self.selected.is_some() {
             ("Delete the selected zoom  ⌫", true)
         } else {
-            ("Delete segment  ⌫", self.edit_sel.is_some() && self.edit.segments.len() > 1)
+            ("Delete the selected part  ⌫", self.edit_sel.is_some() && self.edit.segments.len() > 1)
         };
-        let delete = ui::danger_icon_button("delete", icons::trash(), del_tip, cx).disabled(!editing || !can_del).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let delete = ui::danger_icon_button("delete", icons::trash(), del_tip, cx).size(px(36.)).disabled(!editing || !can_del).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             if this.blur_sel.is_some() {
                 this.delete_blur();
             } else if this.selected.is_some() {
@@ -952,20 +967,20 @@ impl Clipper {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .text_size(px(tk::T11))
+                    .gap(px(tk::S2))
+                    .text_size(px(tk::T13))
                     .text_color(rgb(tk::text_soft()))
                     .child("Undo all cuts?")
-                    .child(ui::ghost_button("reset-no").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(ui::small_button("reset-no", cx).label("Keep").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.confirm_reset = false;
                         cx.notify();
                     })))
-                    .child(ui::primary_button("reset-yes").label("Reset").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(ui::danger_button("reset-yes", cx).h(px(tk::CONTROL_H)).px(px(tk::S3 + 2.0)).text_size(px(tk::T13)).label("Undo cuts").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.reset_edits();
                         cx.notify();
                     })))
             } else {
-                div().child(ui::ghost_button("reset").label("Reset all edits").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                div().child(small("reset", icons::rotate_left(), "Undo all cuts").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.confirm_reset = true;
                     cx.notify();
                 })))
@@ -979,64 +994,42 @@ impl Clipper {
             this.zoom_timeline(1.5, None, window);
             cx.notify();
         }));
-        let fit = ui::ghost_button("tl-fit").label("Fit").tooltip("Fit the whole clip").disabled(!editing || self.tl_zoom <= 1.0).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.fit_timeline();
-            cx.notify();
-        }));
-        let add = ui::secondary_button("add-zoom")
-            .icon(icons::zoom())
-            .label("Add zoom")
-            .tooltip("Add a zoom at the playhead  Z")
-            .disabled(!editing || zoom::free_slot(&self.zooms, self.playhead, self.duration()).is_none())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.add_zoom_at(this.playhead);
+        let fit = (self.tl_zoom > 1.001).then(|| {
+            ui::small_button("tl-fit", cx).label("Fit").tooltip("Fit the whole clip").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.fit_timeline();
                 cx.notify();
-            }));
-        let add_blur = ui::secondary_button("add-blur")
-            .icon(icons::redact())
-            .label("Blur")
-            .tooltip("Hide part of the screen, from the playhead  B")
-            .disabled(!editing)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.add_blur_at(this.playhead);
-                cx.notify();
-            }));
-        let suggest = ui::violet_button("suggest-zooms", cx)
-            .icon(icons::sparkles())
-            .label("Suggest zooms")
-            .tooltip("Add zooms around the clicks in the recording")
-            .disabled(!editing)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.suggest_zooms();
-                cx.notify();
-            }));
+            }))
+        });
         let collapse = small("tl-collapse", if self.tl_collapsed { icons::expand() } else { icons::collapse() }, if self.tl_collapsed { "Show the timeline  ⌘J" } else { "Hide the timeline  ⌘J" })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.tl_collapsed = !this.tl_collapsed;
                 cx.notify();
             }));
+        let f = if d > 0.0 { (now / d).clamp(0.0, 1.0) as f32 } else { 0.0 };
         div()
-            .h(px(TOOLBAR_H))
+            .h(px(HEAD_H))
+            .flex_none()
             .flex()
-            .items_center()
-            .gap_3()
-            .child(div().flex_1().flex().items_center().gap_3().min_w_0().child(play).child(time).children(lengths).children(reset))
+            .items_start()
+            .justify_between()
+            .gap(px(tk::S4))
+            .child(time)
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_1()
-                    .child(undo)
-                    .child(redo)
-                    .child(split)
+                    .gap(px(2.))
+                    .pt(px(tk::S2))
+                    .children(reset)
                     .child(delete)
-                    .child(ui::vdivider(20.).mx_1())
                     .child(zoom_out)
                     .child(zoom_in)
-                    .child(fit),
+                    .children(fit)
+                    .child(collapse)
+                    .child(div().ml(px(tk::S3)).w(px(120.)).child(ui::bar(f)))
+                    .child(div().w(px(42.)).flex().justify_end().text_size(px(tk::T13)).font_features(ui::tnum()).child(format!("{:.0}%", f * 100.0))),
             )
-            .child(div().flex_1().flex().items_center().justify_end().gap_2().child(add_blur).child(add).child(suggest).child(collapse))
     }
 
     // ---------- Zoom tab ----------
@@ -1050,7 +1043,7 @@ impl Clipper {
             note(if self.editing() { "Click a zoom on the timeline to adjust it. Double-click the track or press Z to add one." } else { "Zooms appear on the timeline after recording." })
         });
 
-        let auto = Switch::new("auto-zoom").cursor_pointer().large()
+        let auto = Switch::new("auto-zoom")
             .checked(self.auto_zoom)
             .label("Auto-zoom new recordings")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -1070,7 +1063,7 @@ impl Clipper {
                 this.recompute();
                 cx.notify();
             })));
-        let connect = Switch::new("connect-zooms").cursor_pointer().large()
+        let connect = Switch::new("connect-zooms")
             .checked(self.motion.connect)
             .label("Connect nearby zooms")
             .on_click(cx.listener(|this, v: &bool, _, cx| {

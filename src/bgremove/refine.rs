@@ -489,7 +489,7 @@ pub fn compose(img: &RgbaImage, mask: &GrayImage, spill: bool, backdrop: Option<
 
 /// A checkerboard backdrop (preview only).
 pub fn checker(w: u32, h: u32, cell: u32) -> RgbImage {
-    RgbImage::from_fn(w, h, |x, y| if (x / cell.max(1) + y / cell.max(1)) % 2 == 0 { image::Rgb([60, 60, 66]) } else { image::Rgb([44, 44, 50]) })
+    RgbImage::from_fn(w, h, |x, y| if (x / cell.max(1) + y / cell.max(1)) % 2 == 0 { image::Rgb([238, 238, 238]) } else { image::Rgb([219, 219, 219]) })
 }
 
 #[cfg(test)]

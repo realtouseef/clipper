@@ -69,7 +69,7 @@ macOS 15+ · Apple Silicon · Free and open source
 - **Take a screenshot** of a region, a window or the full screen, from the app, the menu bar, or **⌃⇧S** anywhere. Optional delay and pointer.
 - **macOS screenshots too:** when you press ⌘⇧3, ⌘⇧4 or ⌘⇧5, Clipper shows its card for that screenshot as soon as it's saved.
 - **A card** in the bottom-left corner: Edit, Copy, Save as or Delete (with Undo).
-- **Edit any image:** drop your own PNG, JPG, HEIC and more into the Shots tab.
+- **Edit any image:** drop your own PNG, JPG, HEIC and more into the Library.
 
 ### Screenshot and image editor
 
@@ -94,7 +94,7 @@ macOS 15+ · Apple Silicon · Free and open source
 
 ### Image tools
 
-Open them from **Tools** or **Create** in the Library, or pick pictures in the Library (⌘-click, ⇧-click or the round check on a card) and choose an action.
+Open them from **Image tools** in the sidebar, or pick pictures in the Library (⌘-click, ⇧-click or the round check on a card) and choose an action.
 
 - **Compress:** PNG (lossless, or fewer colors), JPG (progressive), WebP; quality, max dimension, metadata and transparency. A before/after slider at 100%, and never a larger file: if it can't be smaller, you keep the original.
 - **Remove background:** on this Mac, with a small model (U²-Netp, 5 MB), a higher quality one (BiRefNet lite, 224 MB) or Apple Vision. Feather, shift edge, color spill removal, Restore/Erase brushes with undo, and a preview on transparency, a color or any background. Saves a transparent PNG or WebP (and its black-and-white mask, if you turn that on); sends the cutout to the editor or your backgrounds.
@@ -137,7 +137,7 @@ Drag Clipper from Applications to the Trash. To remove its data too, delete `~/L
 
 ## First launch and permissions
 
-macOS asks for each permission the first time Clipper needs it:
+The first time you open Clipper, a page explains the three permissions and asks for each. You can skip it: macOS asks again when Clipper needs one.
 
 | Permission | Why | Without it |
 |---|---|---|
@@ -151,8 +151,8 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 
 **Record a clip**
 
-1. Pick the format and webcam layout in **Layout**, and a background in **Scene**.
-2. Click **Record** (or choose **Region** first to record part of the screen).
+1. Open **Record** in the sidebar. Pick the format at the top, and the webcam style and background on the right.
+2. Click **Record** (or **Region** first to record part of the screen).
 3. Click **Stop** on the control bar (or press **⌥⇧S**).
 4. Trim, cut, adjust zooms and captions on the timeline, then click **Export**.
 
@@ -164,7 +164,7 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 
 **Compare two screenshots**
 
-1. In the **Shots** tab, tick two screenshots and click **Merge**.
+1. In **Screenshots**, ⌘-click two pictures and click **Merge**.
 2. In the editor's **Merge** panel, click **Compare two screenshots**.
 3. Move the callouts and bend the arrow to taste.
 
@@ -288,6 +288,10 @@ Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses Scre
 ```
 src/
   main.rs            app, window, recording lifecycle
+  theme.rs ui.rs     design tokens, shared components
+  nav.rs             the sidebar and the pages it opens
+  home.rs studio.rs edit_page.rs export_page.rs  Library, Record, editor and Export pages
+  welcome.rs permissions.rs  the first-launch page
   recorder.rs        capture sessions, joining segments, cursor and webcam alignment
   timeline.rs        timeline UI and pointer gestures
   editing/           trim / split / cut: edit list, time mapping, audio crossfades (pure, tested)
@@ -302,7 +306,7 @@ src/
   editor/            screenshot editor: doc model, renderer, splines, merge layout, UI
   imaging/           still images: decode (EXIF, sRGB, HEIC), one encoder per format, PDF, compressor
   bgremove/          background removal: models, ONNX / Apple Vision, mask refinement (pure, tested)
-  tools/             the Image tools window (Compress, Remove background, Merge to PDF)
+  tools/             the Image tools page (Compress, Convert, Remove background, Merge to PDF)
   menubar.rs         menu bar icon and menu
 helpers/             Swift helpers: ScreenCaptureKit capture and screenshots, Apple Vision masks (built by build.rs)
 scripts/             bundle.sh (app + dmg), fetch-ffmpeg.sh
@@ -327,7 +331,7 @@ Clipper builds on open-source work:
 - [FFmpeg](https://ffmpeg.org), bundled as separate `ffmpeg` and `ffprobe` programs (static builds by Martin Riedl, GPLv3). Source links and the license are in the app's Credits and inside `Clipper.app/Contents/Resources`.
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) via whisper-rs, for local captions (MIT).
 - [uiGradients](https://github.com/ghosh/uiGradients) and [WebGradients](https://github.com/itmeo/webgradients), for gradient presets (MIT).
-- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) and [Poppins](https://fonts.google.com/specimen/Poppins) (SIL Open Font License), and [Lucide](https://lucide.dev) icons (ISC).
+- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji), [Poppins](https://fonts.google.com/specimen/Poppins) and [Inter](https://rsms.me/inter/) (SIL Open Font License), and [Lucide](https://lucide.dev) icons (ISC).
 
 The full list, with license texts, is under **Credits** in the app.
 

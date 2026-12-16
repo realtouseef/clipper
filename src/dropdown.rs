@@ -1,5 +1,5 @@
 //! A dropdown in Clipper's style: a dark rounded trigger with the current choice and a
-//! chevron, and a floating menu card (rounded, soft shadow) with a green check on the
+//! chevron, and a floating menu card (rounded, soft shadow) with an orange check on the
 //! selected item. Replaces the kit's Select for device pickers.
 //!
 //! `Dropdown` is an entity: create it with `cx.new`, render it with `.child(entity.clone())`,
@@ -109,13 +109,13 @@ impl Dropdown {
                 .justify_between()
                 .gap(px(tk::S3))
                 .rounded(px(tk::R_CONTROL))
-                .text_size(px(tk::T15))
+                .text_size(px(tk::T14))
                 .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(rgb(tk::text()))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(tk::raised())))
                 .child(div().min_w_0().truncate().child(label.clone()))
-                .when(selected, |d| d.child(crate::editor::icons::check().size(px(tk::ICON_SM)).text_color(rgb(tk::violet_soft()))))
+                .when(selected, |d| d.child(crate::editor::icons::check().size(px(tk::ICON_SM)).text_color(rgb(tk::accent_soft()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
         });
         // The shared popover look: card, 20 px radius, line edge, the soft shadow.
@@ -152,10 +152,11 @@ impl Render for Dropdown {
             .justify_between()
             .gap_2()
             .rounded(px(tk::R_CONTROL))
-            .bg(rgb(tk::card()))
+            // The page color: it sits on a card.
+            .bg(rgb(tk::void()))
             .border_1()
-            .border_color(if open { rgb(tk::violet()).into() } else { crate::ui::hairline() })
-            .text_size(px(tk::T15))
+            .border_color(if open { rgb(tk::accent()).into() } else { crate::ui::hairline_strong() })
+            .text_size(px(tk::T14))
             .when(disabled, |d| d.opacity(0.5))
             .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(tk::raised()))))
             .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
@@ -169,7 +170,7 @@ impl Render for Dropdown {
             .child(
                 if open { crate::editor::icons::chevron_up() } else { crate::editor::icons::chevron_down() }
                     .size(px(tk::ICON_SM))
-                    .text_color(rgb(if open { tk::violet_soft() } else { tk::text_soft() })),
+                    .text_color(rgb(if open { tk::accent_soft() } else { tk::text_soft() })),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));

@@ -77,22 +77,6 @@ pub enum Engine {
 impl Engine {
     pub const ALL: [Engine; 3] = [Engine::Standard, Engine::HighQuality, Engine::Apple];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Engine::Standard => "Standard",
-            Engine::HighQuality => "Higher quality",
-            Engine::Apple => "Apple Vision",
-        }
-    }
-
-    pub fn detail(self) -> String {
-        match self {
-            Engine::Standard => format!("U²-Netp, {}, about {} MB of memory. Fast.", STANDARD_MODEL.size_label(), STANDARD_MODEL.ram_mb),
-            Engine::HighQuality => format!("BiRefNet lite, {}, about {:.1} GB of memory. Finer hair and edges, slower.", HIGH_MODEL.size_label(), HIGH_MODEL.ram_mb as f32 / 1000.0),
-            Engine::Apple => "Built into macOS. Nothing to download.".into(),
-        }
-    }
-
     pub fn model(self) -> Option<&'static Model> {
         match self {
             Engine::Standard => Some(&STANDARD_MODEL),

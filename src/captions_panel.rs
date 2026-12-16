@@ -10,11 +10,9 @@ use crate::dropdown::{Dropdown, DropdownEvent};
 use crate::knob::Knob;
 use crate::models::{self, Download, MODELS, Model};
 use crate::{Clipper, Stage, button, color_hex, hex_color, note, section};
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::switch::Switch;
+use crate::ui::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{ClickEvent, Div, Entity, FontWeight, SharedString, Window, div, px, rgb};
@@ -324,7 +322,7 @@ impl Clipper {
     // ---------- UI ----------
 
     pub(crate) fn captions_panel(&self, cx: &mut Context<Self>) -> Div {
-        let toggle = Switch::new("captions-on").cursor_pointer().large()
+        let toggle = Switch::new("captions-on")
             .checked(self.cap.enabled)
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.cap.enabled = *v;
@@ -358,7 +356,7 @@ impl Clipper {
             body = body.child(section("Model", self.model_section(cx)));
         }
         body.when_some(self.cap_error.clone(), |d, e| {
-            d.child(div().p_3().rounded(px(12.)).bg(rgb(tk::card())).text_size(px(tk::T11)).text_color(rgb(tk::error())).child(e))
+            d.child(div().p_3().rounded(px(12.)).bg(rgb(tk::card())).text_size(px(tk::T12)).text_color(rgb(tk::error())).child(e))
         })
     }
 
@@ -396,7 +394,7 @@ impl Clipper {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(70.)).child(Progress::new(("dl", m.size as usize)).value(pct).color(rgb(tk::selected()))))
-                    .child(div().w(px(30.)).text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%")))
+                    .child(div().w(px(30.)).text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%")))
                     .child(
                         button("dl-cancel", "Cancel", cx)
                             .xsmall()
@@ -413,7 +411,7 @@ impl Clipper {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_size(px(tk::T11)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(tk::success())).child("Ready"))
+                .child(div().text_size(px(tk::T12)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(rgb(tk::success())).child("Ready"))
                 .child(
                     crate::ui::danger_icon_button(SharedString::from(format!("del-{}", m.id)), crate::editor::icons::trash(), "Delete model", cx)
                         .disabled(self.stt.is_some() && selected)
@@ -423,11 +421,7 @@ impl Clipper {
                         })),
                 )
                 .into_any_element(),
-            (None, false) => gpui_kit::component::button::Button::new(SharedString::from(format!("dl-{}", m.id))).cursor_pointer()
-                .primary()
-                .xsmall()
-                .rounded_full()
-                .px_3()
+            (None, false) => crate::ui::paper_button(SharedString::from(format!("dl-{}", m.id)), cx)
                 .label(if partial > 0 { "Resume" } else { "Download" })
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.start_download(m, cx)))
@@ -444,7 +438,7 @@ impl Clipper {
             .rounded(px(12.))
             .bg(rgb(tk::card()))
             .border_1()
-            .border_color(rgb(if selected { tk::violet() } else { tk::card() }))
+            .border_color(rgb(if selected { tk::accent() } else { tk::card() }))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(tk::raised())))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -469,7 +463,7 @@ impl Clipper {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(info))
+                            .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).truncate().child(info))
                             .when(recommended, |d| {
                                 d.child(
                                     div()
@@ -477,7 +471,7 @@ impl Clipper {
                                         .rounded_full()
                                         .bg(crate::ui::accent_tint())
                                         .text_color(rgb(tk::on_selected()))
-                                        .text_size(px(tk::T11))
+                                        .text_size(px(tk::T12))
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .child("Recommended"),
                                 )
@@ -488,7 +482,7 @@ impl Clipper {
     }
 
     fn transcript_section(&self, cx: &mut Context<Self>) -> Div {
-        let mut d = div().flex().flex_col().gap_2();
+        let d = div().flex().flex_col().gap_3();
         if let Some(job) = &self.stt {
             let pct = job.fraction() * 100.0;
             return d
@@ -499,7 +493,7 @@ impl Clipper {
                         .justify_between()
                         .text_size(px(tk::T13))
                         .child("Transcribing...")
-                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%"))),
+                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(format!("{pct:.0}%"))),
                 )
                 .child(Progress::new("stt").value(pct).color(rgb(tk::selected())))
                 .child(
@@ -523,15 +517,15 @@ impl Clipper {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_transcription(cx)));
         match &self.captions {
             Some(caps) if !caps.lines.is_empty() => {
-                d = d.child(self.caption_list(caps, cx));
-                let srt = Switch::new("captions-srt").cursor_pointer().large()
+                let n = caps.lines.len();
+                let srt = Switch::new("captions-srt")
                     .checked(self.cap.srt)
-                    .label("Also save .srt with the export")
+                    .label("Also save .srt")
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.cap.srt = *v;
                         cx.notify();
                     }));
-                d.child(srt).child(transcribe)
+                d.child(note(&format!("{n} caption{}. Fix words in the Transcript.", if n == 1 { "" } else { "s" }))).child(srt).child(transcribe)
             }
             _ => {
                 let msg = if self.recording.is_none() {
@@ -546,118 +540,57 @@ impl Clipper {
         }
     }
 
-    fn caption_list(&self, caps: &Captions, cx: &mut Context<Self>) -> Div {
-        let current = caps.at(self.playhead);
-        let selected = self.cap_selected;
-        let n = caps.lines.len();
-        let rows = caps.lines.iter().enumerate().map(|(i, c)| {
-            let editing = self.cap_edit.as_ref().filter(|e| e.is(i)).map(|e| e.input.clone());
-            let is_sel = selected == Some(i);
-            let is_now = current == Some(i);
-            let text: gpui_kit::AnyElement = match editing {
-                Some(state) => Input::new(&state).large().into_any_element(),
-                None => div()
-                    .text_size(px(tk::T13))
-                    .text_color(rgb(if is_now { tk::text() } else { tk::text() }))
-                    .child(c.text.replace('\n', " "))
-                    .into_any_element(),
-            };
-            let actions = is_sel.then(|| {
-                div()
-                    .flex()
-                    .gap_1()
-                    .pt_1()
-                    .child(button("cap-split", "Split", cx).xsmall().disabled(c.words.len() < 2).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.edit_captions(|lines, max| {
-                                if let Some((a, b)) = lines.get(i).and_then(|c| c.split(max)) {
-                                    lines.splice(i..=i, [a, b]);
-                                }
-                            });
-                            cx.notify();
-                        },
-                    )))
-                    .child(button("cap-merge", "Merge ↓", cx).xsmall().disabled(i + 1 >= n).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.edit_captions(|lines, max| {
-                                if i + 1 < lines.len() {
-                                    let m = lines[i].merge(&lines[i + 1], max);
-                                    lines.splice(i..=i + 1, [m]);
-                                }
-                            });
-                            cx.notify();
-                        },
-                    )))
-                    .child(crate::ui::danger_button("cap-delete", cx).label("Delete").xsmall().h(px(22.)).px(px(tk::S2)).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.edit_captions(|lines, _| {
-                                if i < lines.len() {
-                                    lines.remove(i);
-                                }
-                            });
-                            this.cap_selected = None;
-                            cx.notify();
-                        },
-                    )))
-            });
-            div()
-                .id(("caption", i))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .rounded(px(10.))
-                .bg(rgb(if is_sel { tk::pressed() } else if is_now { tk::raised() } else { tk::card() }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(tk::raised())))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    // Seek the preview to the caption and open it for typing.
-                    if this.cap_edit.as_ref().is_some_and(|e| e.is(i)) {
-                        return;
-                    }
-                    if let Some(c) = this.captions.as_ref().and_then(|c| c.lines.get(i)) {
-                        this.playhead = c.start + 0.001;
-                        this.audio_restart = true;
-                    }
-                    this.cap_selected = Some(i);
-                    this.begin_edit(i, window, cx);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_size(px(tk::T11))
-                        .text_color(rgb(if is_now { tk::violet_soft() } else { tk::text_soft() }))
-                        .child(format!("{} – {}", captions::short_time(c.start), captions::short_time(c.end))),
-                )
-                .child(text)
-                .children(actions)
-        });
+    /// Seeks the preview to caption `i` and opens it for typing.
+    pub(crate) fn open_caption(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cap_edit.as_ref().is_some_and(|e| e.is(i)) {
+            return;
+        }
+        if let Some(c) = self.captions.as_ref().and_then(|c| c.lines.get(i)) {
+            self.playhead = c.start + 0.001;
+            self.audio_restart = true;
+            // Typing while the clip plays on would change what's under the cursor.
+            self.playing = false;
+        }
+        self.begin_edit(i, window, cx);
+        cx.notify();
+    }
+
+    /// Split, merge or delete the caption being edited.
+    pub(crate) fn caption_actions(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let lines = self.captions.as_ref().map(|c| c.lines.as_slice()).unwrap_or_default();
+        let words = lines.get(i).map_or(0, |c| c.words.len());
+        let last = i + 1 >= lines.len();
         div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_size(px(tk::T11))
-                    .text_color(rgb(tk::text_soft()))
-                    .child(format!("{n} caption{}", if n == 1 { "" } else { "s" }))
-                    .child("Click a caption to fix it. Enter saves."),
-            )
-            // The kit's scroll area: the panel scrolls too, and plain nested scrolling would
-            // lose the wheel to it.
-            .child(
-                div()
-                    .max_h(px(360.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pr(px(8.))
-                    .children(rows)
-                    .overflow_y_scrollbar()
-                    .id("caption-list"),
-            )
+            .gap(px(tk::S2))
+            .child(crate::ui::card_button("cap-split", cx).label("Split").tooltip("Two captions, at the middle").disabled(words < 2).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.commit_caption_edit(cx);
+                this.edit_captions(|lines, max| {
+                    if let Some((a, b)) = lines.get(i).and_then(|c| c.split(max)) {
+                        lines.splice(i..=i, [a, b]);
+                    }
+                });
+                cx.notify();
+            })))
+            .child(crate::ui::card_button("cap-merge", cx).label("Merge").tooltip("Join with the next caption").disabled(last).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.commit_caption_edit(cx);
+                this.edit_captions(|lines, max| {
+                    if i + 1 < lines.len() {
+                        let m = lines[i].merge(&lines[i + 1], max);
+                        lines.splice(i..=i + 1, [m]);
+                    }
+                });
+                cx.notify();
+            })))
+            .child(crate::ui::danger_button("cap-delete", cx).h(px(tk::CONTROL_H)).px(px(tk::S3 + 2.0)).text_size(px(tk::T13)).label("Delete").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.edit_captions(|lines, _| {
+                    if i < lines.len() {
+                        lines.remove(i);
+                    }
+                });
+                this.cap_edit = None;
+                cx.notify();
+            })))
     }
 
     fn caption_style_section(&self, cx: &mut Context<Self>) -> Div {
@@ -671,7 +604,7 @@ impl Clipper {
                     .p(px(2.))
                     .rounded(px(9.))
                     .border_2()
-                    .border_color(rgb(if selected { tk::violet() } else { tk::surface() }))
+                    .border_color(rgb(if selected { tk::accent() } else { tk::surface() }))
                     .cursor_pointer()
                     .child(div().size_full().rounded(px(6.)).border_1().border_color(rgb(tk::line())).bg(rgb(v)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -697,7 +630,7 @@ impl Clipper {
             )
         };
         let switch = |id: &'static str, label: &'static str, on: bool, f: fn(&mut CaptionStyle, bool), cx: &mut Context<Self>| {
-            Switch::new(id).cursor_pointer().large().checked(on).label(label).on_click(cx.listener(move |this, v: &bool, _, cx| {
+            Switch::new(id).checked(on).label(label).on_click(cx.listener(move |this, v: &bool, _, cx| {
                 f(&mut this.cap_style, *v);
                 cx.notify();
             }))
@@ -747,7 +680,7 @@ impl Clipper {
 }
 
 fn field(label: &'static str, control: impl IntoElement) -> Div {
-    div().flex().flex_col().gap_1().child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(label)).child(control)
+    div().flex().flex_col().gap_1().child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(label)).child(control)
 }
 
 fn row(label: &'static str, control: impl IntoElement) -> Div {
@@ -756,7 +689,7 @@ fn row(label: &'static str, control: impl IntoElement) -> Div {
 
 impl Clipper {
     /// The caption to draw on the preview right now: the transcript line at the playhead,
-    /// so nothing shows in silence or before there's a transcript (no placeholder). Rendered
+    /// so nothing shows in silence. Before a recording it's a sample in the chosen style. Rendered
     /// with the export's renderer and cached until its text, highlighted word, style or
     /// layout changes. Logical rect.
     pub(crate) fn caption_layer(
@@ -777,6 +710,8 @@ impl Clipper {
                     (line, w)
                 })
             }
+            // Before recording: a sample in the chosen style.
+            _ if self.cap.enabled && matches!(self.stage, Stage::Idle) => Some((sample_caption(self.caption_rules().max_chars), Some(2))),
             _ => None,
         };
         let Some((caption, word)) = pick else {

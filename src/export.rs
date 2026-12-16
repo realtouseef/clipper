@@ -114,12 +114,46 @@ pub struct Job<'a> {
 /// How a render is encoded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Encode {
-    /// The MP4 you get (H.264 CRF 18, AAC).
-    Final,
+    /// The MP4 you get (H.264, AAC).
+    Final(Quality),
     /// A near-lossless intermediate that GIF and WebP are made from.
     Master,
     /// A quick short render for size estimates.
-    Sample,
+    Sample(Quality),
+}
+
+/// How much the MP4 is compressed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Quality {
+    #[default]
+    High,
+    Small,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 2] = [Quality::High, Quality::Small];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::High => "High",
+            Quality::Small => "Smaller file",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Quality::High => "H.264, high bitrate",
+            Quality::Small => "H.264, lower bitrate",
+        }
+    }
+
+    /// x264's constant rate factor; lower keeps more.
+    pub fn crf(self) -> &'static str {
+        match self {
+            Quality::High => "18",
+            Quality::Small => "25",
+        }
+    }
 }
 
 pub const CANCELLED: &str = "Export cancelled";
@@ -188,9 +222,9 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
         cmd.args(["-map", "[a]", "-c:a", "aac", "-b:a", "160k"]);
     }
     let (preset, crf) = match encode {
-        Encode::Final => ("medium", "18"),
+        Encode::Final(q) => ("medium", q.crf()),
         Encode::Master => ("veryfast", "12"),
-        Encode::Sample => ("veryfast", "18"),
+        Encode::Sample(q) => ("veryfast", q.crf()),
     };
     if let Some(t) = limit {
         cmd.args(["-t", &format!("{t:.3}")]);
@@ -273,7 +307,7 @@ pub fn export(
     std::fs::create_dir_all(out_dir).with_context(|| format!("Could not create {}", out_dir.display()))?;
     let out = output_path(out_dir, "clip", &stamp(), "mp4");
     let job = Job { rec, path, style, layout, mirror, fps, captions, cut: None, redactions: &[] };
-    render(job, &out, Encode::Final, None, &progress, &AtomicBool::new(false))?;
+    render(job, &out, Encode::Final(Quality::High), None, &progress, &AtomicBool::new(false))?;
     if let (true, Some((caps, _))) = (srt, captions) {
         std::fs::write(out.with_extension("srt"), caps.to_srt())
             .with_context(|| format!("Could not write {}", out.with_extension("srt").display()))?;
@@ -378,7 +412,7 @@ mod tests {
         let out = dir.join("edited.mp4");
         let (style, layout) = (Style::default(), Layout::default());
         let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: Some(&e.cut), redactions: &[] };
-        render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        render(job, &out, Encode::Sample(Quality::High), None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
 
         let len = duration_of(&out);
         assert!((len - 3.0).abs() < 0.07, "edited length {len}");
@@ -427,7 +461,7 @@ mod tests {
         let (style, layout) = (Style::default(), Layout::default());
         let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: Some(&e.cut), redactions: &placed };
         let out = dir.join("out.mp4");
-        render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        render(job, &out, Encode::Sample(Quality::High), None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
         let len = duration_of(&out);
         assert!((len - 2.5).abs() < 0.07, "edited length {len}");
         assert!(!crate::recorder::av_layout(&out).1, "no mic, so no audio stream");
@@ -469,7 +503,7 @@ mod tests {
             let e = apply(&rec, &path, None, crate::captions::segment::Rules::for_ratio(Ratio::Portrait), &edit);
             let out = dir.join(format!("cam-{placement:?}.mp4").replace([' ', '(', ')'], ""));
             let job = Job { rec: &e.rec, path: &e.path, style: &style, layout: &layout, mirror: true, fps: 30, captions: None, cut: Some(&e.cut), redactions: &[] };
-            render(job, &out, Encode::Sample, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+            render(job, &out, Encode::Sample(Quality::High), None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
             let len = duration_of(&out);
             assert!((len - 1.9).abs() < 0.07, "{placement:?}: length {len}");
         }

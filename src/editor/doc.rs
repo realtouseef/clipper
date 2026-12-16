@@ -1221,7 +1221,6 @@ impl Document {
     }
 
     /// A merged canvas of `images` (path, size in pixels), arranged with `board`.
-    #[cfg(any(test, debug_assertions))] // the CLIPPER_MERGE dev option and tests
     pub fn new_board(images: &[(PathBuf, (u32, u32))], board: super::merge::Board) -> Self {
         let mut d = Document::new("", (1, 1));
         d.board = Some(board);

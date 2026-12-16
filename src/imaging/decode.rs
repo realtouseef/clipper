@@ -68,7 +68,7 @@ pub fn load_bytes(bytes: &[u8]) -> Result<Decoded> {
             Err(e) => return Err(e),
         }
     }
-    let rgba = imageio::decode(bytes).map_err(|_| anyhow!("This file isn't a picture Clippy can read"))?;
+    let rgba = imageio::decode(bytes).map_err(|_| anyhow!("This file isn't a picture Clipper can read"))?;
     Ok(Decoded { rgba, source, icc: None, exif: None, converted: false, orientation: 1 })
 }
 

@@ -31,8 +31,6 @@ pub enum Knob {
     Threads,
     ClickSize,
     ClickDuration,
-    WebpQuality,
-    SizeLimit,
     /// Teleprompter: words per minute, text size, opacity of read lines, island width.
     PromptSpeed,
     PromptSize,
@@ -41,7 +39,7 @@ pub enum Knob {
 }
 
 impl Knob {
-    pub const COUNT: usize = 27;
+    pub const COUNT: usize = 25;
 
     /// (min, max, step).
     fn range(self) -> (f32, f32, f32) {
@@ -66,8 +64,6 @@ impl Knob {
             Knob::Threads => (1.0, crate::captions::transcribe::max_threads() as f32, 1.0),
             Knob::ClickSize => (24.0, 120.0, 2.0),
             Knob::ClickDuration => (0.2, 1.0, 0.05),
-            Knob::WebpQuality => (0.0, 100.0, 1.0),
-            Knob::SizeLimit => (1.0, 50.0, 1.0),
             Knob::PromptSpeed => (crate::teleprompter::scroll::WPM_MIN as f32, crate::teleprompter::scroll::WPM_MAX as f32, crate::teleprompter::scroll::WPM_STEP as f32),
             Knob::PromptSize => (crate::teleprompter::SIZE_MIN, crate::teleprompter::SIZE_MAX, 1.0),
             Knob::PromptDim => (crate::teleprompter::DIM_MIN, crate::teleprompter::DIM_MAX, 0.05),
@@ -98,8 +94,6 @@ impl Knob {
             Knob::Threads => c.cap.threads as f32,
             Knob::ClickSize => c.style.click.size,
             Knob::ClickDuration => c.style.click.duration as f32,
-            Knob::WebpQuality => c.export_opts.webp_opts.quality,
-            Knob::SizeLimit => c.export_opts.limit_mb,
             Knob::PromptSpeed => c.prompter.settings.wpm as f32,
             Knob::PromptSize => c.prompter.settings.text_size,
             Knob::PromptDim => c.prompter.settings.dim,
@@ -130,8 +124,6 @@ impl Knob {
             Knob::Threads => c.cap.threads = v.round() as usize,
             Knob::ClickSize => c.style.click.size = v,
             Knob::ClickDuration => c.style.click.duration = v as f64,
-            Knob::WebpQuality => c.export_opts.webp_opts.quality = v,
-            Knob::SizeLimit => c.export_opts.limit_mb = v,
             Knob::PromptSpeed => c.prompter.settings.wpm = v as f64,
             Knob::PromptSize => c.prompter.settings.text_size = v,
             Knob::PromptDim => c.prompter.settings.dim = v,
@@ -158,8 +150,6 @@ impl Knob {
             Knob::Threads => format!("{v:.0} of {}", crate::captions::transcribe::max_threads()),
             Knob::ClickSize => format!("{v:.0} pt"),
             Knob::ClickDuration => format!("{:.0} ms", v * 1000.0),
-            Knob::WebpQuality => format!("{v:.0}"),
-            Knob::SizeLimit => format!("{v:.0} MB"),
             Knob::PromptSpeed => format!("{v:.0} wpm"),
             Knob::PromptSize | Knob::PromptWidth => format!("{v:.0} px"),
             Knob::PromptDim => format!("{:.0}%", v * 100.0),

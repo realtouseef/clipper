@@ -183,15 +183,15 @@ pub struct CalloutDefaults {
 
 impl CalloutDefaults {
     fn for_image(u: f32) -> Self {
-        let red = tk::content::ANNOTATION[0];
+        let accent = tk::content::ANNOTATION[0];
         Self {
             shape: CalloutShape::Rect,
             scale: 2.0,
-            border: red,
+            border: accent,
             width: (4.0 * u).round(),
             radius: (14.0 * u).round(),
             shadow: Some(Shadow { blur: (36.0 * u).round(), opacity: 0.35, offset: (14.0 * u).round() }),
-            src_color: red,
+            src_color: accent,
             src_width: (4.0 * u).round(),
             src_radius: (8.0 * u).round(),
             src_fill: false,
@@ -216,6 +216,8 @@ pub struct Defaults {
     pub roughness: f32,
     pub dashed: bool,
     pub arrow_shadow: bool,
+    /// Arrow ends dropped on an object stick to it.
+    pub attach: bool,
     pub head_size: f32,
     pub callout: CalloutDefaults,
     pub font: String,
@@ -253,6 +255,7 @@ impl Defaults {
             roughness: 0.0,
             dashed: false,
             arrow_shadow: false,
+            attach: true,
             head_size: 0.0,
             callout: CalloutDefaults::for_image(u),
             font: String::new(),
@@ -431,7 +434,7 @@ fn resize_cursor(ex: i8, ey: i8) -> gpui_kit::CursorStyle {
 /// Selection and handles: the system's selection blue (distinct from the green accent, and
 /// visible on screenshots full of green).
 const SELECT: u32 = tk::SELECTION;
-const PALETTE: [Rgba; 10] = tk::content::ANNOTATION;
+const PALETTE: [Rgba; 12] = tk::content::ANNOTATION;
 
 pub struct EditorView {
     pub(super) path: PathBuf,
@@ -533,34 +536,47 @@ enum PillItem {
 
 const SHAPES: [Tool; 4] = [Tool::Line, Tool::Rect, Tool::RoundRect, Tool::Ellipse];
 
-/// The tool pill's groups, in order: Select; Draw; Annotate; Protect; Frame.
-const PILL_GROUPS: [&[PillItem]; 5] = [
-    &[PillItem::Tool(Tool::Select)],
-    &[PillItem::Tool(Tool::Arrow), PillItem::Shapes, PillItem::Tool(Tool::Pen), PillItem::Tool(Tool::Highlight)],
-    &[PillItem::Tool(Tool::Text), PillItem::Tool(Tool::Emoji), PillItem::Tool(Tool::Sticker), PillItem::Tool(Tool::Step)],
-    &[PillItem::Tool(Tool::Redact)],
-    &[PillItem::Tool(Tool::Crop), PillItem::Tool(Tool::Background), PillItem::Tool(Tool::Merge), PillItem::Tool(Tool::Callout)],
+/// The tool pill, in order: select, then what goes on the picture; after `PILL_SPLIT`, what
+/// changes the picture itself.
+const PILL: [PillItem; 14] = [
+    PillItem::Tool(Tool::Select),
+    PillItem::Tool(Tool::Arrow),
+    PillItem::Tool(Tool::Callout),
+    PillItem::Shapes,
+    PillItem::Tool(Tool::Text),
+    PillItem::Tool(Tool::Highlight),
+    PillItem::Tool(Tool::Step),
+    PillItem::Tool(Tool::Pen),
+    PillItem::Tool(Tool::Emoji),
+    PillItem::Tool(Tool::Sticker),
+    PillItem::Tool(Tool::Redact),
+    PillItem::Tool(Tool::Crop),
+    PillItem::Tool(Tool::Background),
+    PillItem::Tool(Tool::Merge),
 ];
+const PILL_SPLIT: usize = 11;
 
 /// Inner padding of the pill and the gap around its dividers.
 const PILL_PAD: f32 = 6.0;
 const PILL_DIV: f32 = 13.0;
-/// Room kept under the picture for the floating pill.
-const PILL_SPACE: f32 = tk::PILL_H + tk::S4;
+/// Where the floating pill sits, and the room kept over and under the picture for it and
+/// for the zoom buttons.
+const PILL_TOP: f32 = tk::S5;
+const TOP_ROOM: f32 = PILL_TOP + tk::PILL_H;
+const BOTTOM_ROOM: f32 = tk::S4 + tk::CONTROL_H;
 
-/// Width of a pill holding these groups (plus a More button when `more`).
-fn pill_width(groups: usize, more: bool) -> f32 {
-    let buttons: usize = PILL_GROUPS[..groups].iter().map(|g| g.len()).sum::<usize>() + more as usize;
-    let dividers = groups.saturating_sub(1) + more as usize;
-    PILL_PAD * 2.0 + buttons as f32 * tk::TOOL_BTN + dividers as f32 * PILL_DIV
+/// Width of a pill holding the first `n` tools (plus a More button when `more`).
+fn pill_width(n: usize, more: bool) -> f32 {
+    let dividers = (n > PILL_SPLIT) as usize + more as usize;
+    PILL_PAD * 2.0 + (n + more as usize) as f32 * tk::TOOL_BTN + dividers as f32 * PILL_DIV
 }
 
-/// How many groups fit in `width`; the rest go into More.
-fn pill_groups_that_fit(width: f32) -> usize {
-    if pill_width(PILL_GROUPS.len(), false) <= width {
-        return PILL_GROUPS.len();
+/// How many tools fit in `width`; the rest go into More.
+fn pill_items_that_fit(width: f32) -> usize {
+    if pill_width(PILL.len(), false) <= width {
+        return PILL.len();
     }
-    (1..PILL_GROUPS.len()).rev().find(|&n| pill_width(n, true) <= width).unwrap_or(1)
+    (1..PILL.len()).rev().find(|&n| pill_width(n, true) <= width).unwrap_or(1)
 }
 
 pub fn palette() -> Vec<Rgba> {
@@ -628,9 +644,9 @@ struct Open(HashMap<PathBuf, (AnyWindowHandle, gpui_kit::WeakEntity<EditorView>)
 impl Global for Open {}
 
 /// Merges 2–6 pictures into a new board document (`Merge_<time>` in `folder`, with copies
-/// of the pictures next to it) and opens it. (The CLIPPER_MERGE dev option.)
-#[cfg(debug_assertions)]
-pub fn open_merge(paths: &[PathBuf], folder: &std::path::Path, cx: &mut App) -> anyhow::Result<PathBuf> {
+/// of the pictures next to it) and returns its path. Edited screenshots go in as rendered, so
+/// what they hide stays hidden. Blocking: run it off the main thread.
+pub fn new_merge(paths: &[PathBuf], folder: &std::path::Path) -> anyhow::Result<PathBuf> {
     let stamp = crate::recorder::stamp();
     std::fs::create_dir_all(folder)?;
     let path = folder.join(format!("Merge_{stamp}.png"));
@@ -638,15 +654,14 @@ pub fn open_merge(paths: &[PathBuf], folder: &std::path::Path, cx: &mut App) -> 
     std::fs::create_dir_all(&assets)?;
     let mut images = Vec::new();
     for (i, src) in paths.iter().take(super::merge::MAX_IMAGES).enumerate() {
-        let img = image::open(src).map_err(|e| anyhow::anyhow!("Could not open {}: {e}", src.display()))?;
+        let img = super::baked(src)?;
         let dest = assets.join(format!("{}.png", i + 1));
-        img.to_rgba8().save(&dest)?;
+        img.save(&dest)?;
         images.push((dest, (img.width(), img.height())));
     }
     let doc = Document::new_board(&images, super::merge::Board::default());
     write_board_preview(&doc, &path)?;
     std::fs::write(Document::sidecar_path(&path), doc.to_json())?;
-    open(path.clone(), cx);
     Ok(path)
 }
 
@@ -1689,7 +1704,7 @@ impl EditorView {
         if vw < 10.0 || vh < 10.0 {
             return 0.5;
         }
-        ((vw - tk::S6 * 2.0) / out.0 as f32).min((vh - tk::S6 * 2.0 - PILL_SPACE) / out.1 as f32).max(0.01)
+        ((vw - tk::S6 * 2.0) / out.0 as f32).min((vh - tk::S7 * 2.0 - TOP_ROOM - BOTTOM_ROOM) / out.1 as f32).max(0.01)
     }
 
     fn k(&self, out: (u32, u32)) -> f32 {
@@ -1704,7 +1719,7 @@ impl EditorView {
         let (bx, by, bw, bh) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
         let pan = clamp_pan(self.pan, k, lay.canvas, (bw, bh));
         let ox = bx + (bw - lay.canvas.0 as f32 * k) / 2.0 + pan.0;
-        let oy = by + (bh - PILL_SPACE - lay.canvas.1 as f32 * k) / 2.0 + pan.1;
+        let oy = by + (bh + TOP_ROOM - BOTTOM_ROOM - lay.canvas.1 as f32 * k) / 2.0 + pan.1;
         Map { ox, oy, k, crop: d.crop, content: lay.content, lscale: lay.scale }
     }
 
@@ -1893,10 +1908,10 @@ impl EditorView {
         }
     }
 
-    /// Back to the Library: saves, closes this window and brings the main window forward.
-    fn back_to_library(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    /// Back to the screenshots: saves, closes this window and brings the main window forward.
+    fn back_to_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_project();
-        crate::menubar::request(crate::menubar::Action::Open);
+        crate::nav::go(crate::nav::Page::Screenshots, cx);
         window.remove_window();
     }
 
@@ -2068,6 +2083,9 @@ impl EditorView {
     /// The object an arrow end at `q` would attach to (not `skip`, not other arrows): its
     /// id and the glue point on its outline, within a comfortable reach.
     fn find_glue(&self, q: P, skip: u64, map: &Map) -> Option<(u64, f32, f32, P)> {
+        if !self.defaults.attach {
+            return None;
+        }
         let tol = 14.0 / map.unit();
         let mut order: Vec<&Object> = self.doc.objects.iter().filter(|o| o.id != skip && !matches!(o.kind, Kind::Arrow(_))).collect();
         order.sort_by_key(|o| o.kind.level());
@@ -2233,11 +2251,12 @@ impl EditorView {
         let dir = self.assets_dir();
         let mut added = Vec::new();
         for src in paths.into_iter().take(room) {
-            let Ok(img) = image::open(&src) else { continue };
+            // As rendered: an edited screenshot's redactions come along.
+            let Ok(img) = super::baked(&src) else { continue };
             let _ = std::fs::create_dir_all(&dir);
             let dest = dir.join(format!("{}-{}.png", crate::recorder::stamp(), added.len() + self.doc.next_id as usize));
-            if img.to_rgba8().save(&dest).is_ok() {
-                added.push((dest, (img.width(), img.height())));
+            if img.save(&dest).is_ok() {
+                added.push((dest, img.dimensions()));
             }
         }
         if added.is_empty() {
@@ -2908,13 +2927,9 @@ impl EditorView {
 
     // ---------- view ----------
 
-    /// The editor header, the same structure as the video editor's: back to the Library,
-    /// the editable name, undo/redo and zoom; then shortcuts, the panel toggle, the "…" menu,
-    /// Copy, Save as and the white Export. Narrow windows show Copy and Save as as icons.
-    fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = f32::from(window.viewport_size().width) < 1280.0;
-        let k = self.k(self.display_doc().layout().canvas);
-        let pct = (k * window.scale_factor() * 100.0).round();
+    /// The editor header: back to the screenshots, the editable name; undo, redo, shortcuts,
+    /// the panel toggle and the "…" menu, then Copy, Save and the orange Export.
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let menu_btn = |id: &'static str, icon: Icon, tip: &'static str, which: HeaderMenu, at: &Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<Self>| {
             let at = at.clone();
             div()
@@ -2926,58 +2941,75 @@ impl EditorView {
                 })))
                 .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
         };
-        div()
-            .h(px(tk::HEADER_H))
-            .flex_none()
+        let name = div()
+            .flex_1()
+            .min_w_0()
             .flex()
-            .items_center()
-            .gap(px(ui::S2))
-            .pl(px(tk::TRAFFIC_INSET))
-            .pr(px(ui::S4))
-            .child(ui::icon_button("back", icons::back_arrow(), "Back to the Library").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.back_to_library(w, cx))))
+            .flex_col()
+            .child(div().text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::text_soft())).child("Screenshots"))
             .child(
                 div()
-                    .w(px(if compact { 160. } else { 220. }))
-                    .flex_none()
-                    .child(gpui_kit::component::input::Input::new(&self.name_input).appearance(false).text_size(px(tk::T15)).font_weight(FontWeight::BOLD)),
-            )
-            .child(ui::vdivider(20.))
-            .child(ui::icon_button("undo", icons::undo(), "Undo  ⌘Z").disabled(!self.history.can_undo()).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.undo(w, cx))))
-            .child(ui::icon_button("redo", icons::redo(), "Redo  ⇧⌘Z").disabled(!self.history.can_redo()).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.redo(w, cx))))
-            .child(ui::vdivider(20.))
-            .child(ui::icon_button("zoom-out", icons::zoom_out(), "Zoom out  ⌘−").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_by(0.8, None, cx))))
-            .child(ui::timecode(format!("{pct}%")).w(px(48.)).text_center().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD))
-            .child(ui::icon_button("zoom-in", icons::zoom_in(), "Zoom in  ⌘=").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_by(1.25, None, cx))))
-            .child(ui::ghost_button("fit").label("Fit").tooltip("Fit  ⌘0").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_fit(cx))))
-            .child(ui::ghost_button("actual").label("100%").tooltip("Actual size  ⌘1").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.zoom_actual(w, cx))))
-            .child(div().flex_1())
-            .child(menu_btn("shortcuts", icons::help(), "Keyboard shortcuts", HeaderMenu::Shortcuts, &self.help_at, cx))
-            .child(ui::icon_button("panel-toggle", icons::panel_right(), if self.panel_hidden { "Show the panel  ⌘." } else { "Hide the panel  ⌘." }).on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                v.panel_hidden = !v.panel_hidden;
-                cx.notify();
-            })))
-            .child(menu_btn("more", icons::more(), "More", HeaderMenu::More, &self.more_at, cx))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    // The field's own padding, so its text lines up with the line above.
+                    .ml(px(-tk::S3 + 2.0))
+                    .max_w(px(340.))
+                    .child(gpui_kit::component::input::Input::new(&self.name_input).appearance(false).text_size(px(tk::T16)).font_weight(FontWeight::SEMIBOLD)),
+            );
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(tk::S3))
+            .child(ui::disc_button("back", icons::back_arrow(), "Back to the screenshots", cx).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.back_to_library(w, cx))))
+            .child(name);
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(tk::S3))
             .child(
-                ui::secondary_button("copy")
-                    .icon(icons::copy())
-                    .when(!compact, |b| b.label("Copy"))
-                    .when(compact, |b| b.w(px(ui::ICON_BTN)).px(px(0.)))
-                    .tooltip("Copy the image  ⌘C")
-                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tk::S1))
+                    .child(menu_btn("shortcuts", icons::help(), "Keyboard shortcuts", HeaderMenu::Shortcuts, &self.help_at, cx))
+                    .child(ui::icon_button("panel-toggle", icons::panel_right(), if self.panel_hidden { "Show the panel  ⌘." } else { "Hide the panel  ⌘." }).on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                        v.panel_hidden = !v.panel_hidden;
+                        cx.notify();
+                    })))
+                    .child(menu_btn("more", icons::more(), "More", HeaderMenu::More, &self.more_at, cx)),
             )
-            .child(
-                ui::secondary_button("save")
-                    .icon(icons::save())
-                    .when(!compact, |b| b.label("Save as"))
-                    .when(compact, |b| b.w(px(ui::ICON_BTN)).px(px(0.)))
-                    .tooltip(if compact { format!("Save as. {SAVE_NOTE}") } else { SAVE_NOTE.to_string() })
-                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(cx))),
-            )
-            .child(ui::primary_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+            .child(ui::disc_button("undo", icons::undo(), "Undo  ⌘Z", cx).disabled(!self.history.can_undo()).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.undo(w, cx))))
+            .child(ui::disc_button("redo", icons::redo(), "Redo  ⇧⌘Z", cx).disabled(!self.history.can_redo()).on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.redo(w, cx))))
+            .child(ui::secondary_button("copy").label("Copy").tooltip("Copy the image  ⌘C").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.copy(cx))))
+            .child(ui::secondary_button("save").label("Save").tooltip(SAVE_NOTE).on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(cx))))
+            .child(ui::primary_button("export").h(px(tk::BUTTON_M)).icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                 v.export_open = !v.export_open;
                 v.header_menu = HeaderMenu::None;
                 cx.notify();
-            })))
+            })));
+        ui::page_header(left, right)
+    }
+
+    /// The zoom buttons and the picture's size, at the bottom left of the stage.
+    fn zoom_bar(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let (w, h) = self.display_doc().layout().canvas;
+        let pct = (self.k((w, h)) * scale_factor * 100.0).round();
+        div()
+            .absolute()
+            .left(px(tk::S6))
+            .bottom(px(tk::S4 + 2.0))
+            .flex()
+            .items_center()
+            .gap(px(tk::S1 + 2.0))
+            .occlude()
+            .child(ui::dark_button("fit", cx).label("Fit  ⌘0").tooltip("Fit the picture in the window").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_fit(cx))))
+            .child(ui::dark_button("actual", cx).label("100%  ⌘1").tooltip("Actual size").on_click(cx.listener(|v, _: &ClickEvent, w, cx| v.zoom_actual(w, cx))))
+            .child(ui::dark_button("zoom-out", cx).icon(icons::zoom_out()).w(px(tk::CONTROL_H)).px(px(0.)).tooltip("Zoom out  ⌘−").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_by(0.8, None, cx))))
+            .child(ui::dark_button("zoom-in", cx).icon(icons::zoom_in()).w(px(tk::CONTROL_H)).px(px(0.)).tooltip("Zoom in  ⌘=").on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.zoom_by(1.25, None, cx))))
+            .child(div().pl(px(tk::S1 + 2.0)).text_size(px(tk::T12)).font_features(ui::tnum()).text_color(rgb(tk::hero_chip_text())).child(format!("{w} × {h} · {pct}%")))
     }
 
     /// The header's popovers and the discard confirmation.
@@ -3101,7 +3133,7 @@ impl EditorView {
                 .rounded_full()
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                .when(!on, |d| d.text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::pressed())))),
+                .when(!on, |d| d.text_color(rgb(tk::text())).hover(|d| d.bg(rgb(tk::raised())))),
         )
         .child(icon.size(px(tk::ICON)))
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
@@ -3121,31 +3153,29 @@ impl EditorView {
         }))
     }
 
-    /// The floating tool pill, centered at the bottom of the stage. Groups that don't fit
-    /// the stage's width move into a More flyout, so every tool stays reachable.
+    /// The floating tool pill, centered at the top of the stage. Tools that don't fit the
+    /// stage's width move into a More flyout, so every tool stays reachable.
     fn tool_pill(&self, stage_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let fit = pill_groups_that_fit(stage_w - ui::S4 * 2.0);
-        let more = fit < PILL_GROUPS.len();
-        let divider = || div().w(px(1.)).h(px(24.)).mx(px((PILL_DIV - 1.0) / 2.0)).flex_none().bg(ui::hairline());
+        let fit = pill_items_that_fit(stage_w - ui::S4 * 2.0);
+        let more = fit < PILL.len();
+        let divider = || div().w(px(1.)).h(px(24.)).mx(px((PILL_DIV - 1.0) / 2.0)).flex_none().bg(ui::hairline_strong());
         let mut row = div().flex().items_center();
         let mut x = PILL_PAD;
         let mut shapes_x = None;
-        for (g, group) in PILL_GROUPS[..fit].iter().enumerate() {
-            if g > 0 {
+        for (i, &item) in PILL[..fit].iter().enumerate() {
+            if i == PILL_SPLIT {
                 row = row.child(divider());
                 x += PILL_DIV;
             }
-            for &item in group.iter() {
-                if item == PillItem::Shapes {
-                    shapes_x = Some(x);
-                }
-                row = row.child(self.pill_button(item, cx));
-                x += tk::TOOL_BTN;
+            if item == PillItem::Shapes {
+                shapes_x = Some(x);
             }
+            row = row.child(self.pill_button(item, cx));
+            x += tk::TOOL_BTN;
         }
         let more_x = x + PILL_DIV;
         if more {
-            let on = PILL_GROUPS[fit..].iter().flat_map(|g| g.iter()).any(|i| match i {
+            let on = PILL[fit..].iter().any(|i| match i {
                 PillItem::Tool(t) => *t == self.tool,
                 PillItem::Shapes => SHAPES.contains(&self.tool),
             });
@@ -3160,7 +3190,7 @@ impl EditorView {
                         .rounded_full()
                         .cursor_pointer()
                         .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                        .when(!on, |d| d.hover(|d| d.bg(rgb(tk::pressed())))),
+                        .when(!on, |d| d.hover(|d| d.bg(rgb(tk::raised())))),
                 )
                 .child(icons::more().size(px(tk::ICON)))
                 .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("More tools").build(w, cx))
@@ -3171,11 +3201,11 @@ impl EditorView {
             );
         }
         let width = pill_width(fit, more);
-        // The open flyout, a smaller pill right above its button.
+        // The open flyout, a smaller pill right under its button.
         let flyout = self.flyout.and_then(|f| {
             let (items, at): (Vec<PillItem>, f32) = match f {
                 Flyout::Shapes => (SHAPES.iter().map(|&t| PillItem::Tool(t)).collect(), shapes_x.or_else(|| more.then_some(more_x))?),
-                Flyout::More => (PILL_GROUPS[fit..].iter().flat_map(|g| g.iter().copied()).collect(), more.then_some(more_x)?),
+                Flyout::More => (PILL[fit..].to_vec(), more.then_some(more_x)?),
             };
             let w = PILL_PAD * 2.0 + items.len() as f32 * tk::TOOL_BTN;
             let left = (at + tk::TOOL_BTN / 2.0 - w / 2.0).clamp(-(stage_w - width) / 2.0 + ui::S2, width - w + (stage_w - width) / 2.0 - ui::S2);
@@ -3186,13 +3216,13 @@ impl EditorView {
             Some(
                 div()
                     .absolute()
-                    .bottom(px(tk::PILL_H + ui::S2))
+                    .top(px(tk::PILL_H + ui::S2))
                     .left(px(left))
                     .p(px(PILL_PAD))
                     .rounded_full()
                     .bg(rgb(tk::void()))
                     .border_1()
-                    .border_color(ui::hairline())
+                    .border_color(rgb(tk::hero_chip()))
                     .shadow(ui::float_shadow())
                     .occlude()
                     .child(fr)
@@ -3201,7 +3231,7 @@ impl EditorView {
         });
         div()
             .absolute()
-            .bottom(px(ui::S4))
+            .top(px(PILL_TOP))
             .left_0()
             .right_0()
             .flex()
@@ -3214,9 +3244,9 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .bg(rgb(tk::raised()))
+                    .bg(rgb(tk::void()))
                     .border_1()
-                    .border_color(ui::hairline())
+                    .border_color(rgb(tk::hero_chip()))
                     .shadow(ui::float_shadow())
                     .occlude()
                     .child(row)
@@ -3237,8 +3267,10 @@ impl EditorView {
             let br = rel(map.to_screen(p(c.right(), c.bottom())));
             let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
             let dim = tk::scrim(0.55);
-            for (x, y, w, h) in [(0.0, 0.0, bw, tl.y), (0.0, br.y, bw, bh - br.y), (0.0, tl.y, tl.x, br.y - tl.y), (br.x, tl.y, bw - br.x, br.y - tl.y)] {
-                out.push(div().absolute().left(px(x)).top(px(y)).w(px(w.max(0.0))).h(px(h.max(0.0))).bg(dim).into_any_element());
+            for (i, (x, y, w, h)) in [(0.0, 0.0, bw, tl.y), (0.0, br.y, bw, bh - br.y), (0.0, tl.y, tl.x, br.y - tl.y), (br.x, tl.y, bw - br.x, br.y - tl.y)].into_iter().enumerate() {
+                // Clipping is square here, so the strips along the stage's edges follow its corners.
+                let strip = div().when(i == 0, |d| d.rounded_t(px(tk::R_PANEL))).when(i == 1, |d| d.rounded_b(px(tk::R_PANEL)));
+                out.push(strip.absolute().left(px(x)).top(px(y)).w(px(w.max(0.0))).h(px(h.max(0.0))).bg(dim).into_any_element());
             }
             out.push(
                 div().absolute().left(px(tl.x)).top(px(tl.y)).w(px(br.x - tl.x)).h(px(br.y - tl.y)).border_2().border_color(rgb(tk::selected())).into_any_element(),
@@ -3257,7 +3289,7 @@ impl EditorView {
                     .py_1()
                     .rounded(px(6.))
                     .bg(rgb(tk::selected()))
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T12))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::on_selected()))
                     .child(format!("{} × {}", c.w.round(), c.h.round()))
@@ -3294,7 +3326,7 @@ impl EditorView {
                                 .py(px(2.))
                                 .rounded_full()
                                 .bg(tk::alpha(tk::DARK.warning_bg, 0.9))
-                                .text_size(px(tk::T11))
+                                .text_size(px(tk::T12))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(tk::DARK.warning))
                                 .child("Low resolution")
@@ -3446,7 +3478,7 @@ impl EditorView {
 
     fn export_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::imaging::codec::{self, PngLevel, TiffCompression};
-        use gpui_kit::component::switch::Switch;
+        use crate::ui::Switch;
         let s = self.export;
         let format = s.effective_format();
         // A setting control: (label, selected, handler) rows built from a list of values.
@@ -3490,7 +3522,7 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(tk::T15)).font_weight(FontWeight::BOLD).text_color(rgb(tk::text())).child("Export"))
+                    .child(ui::heading("Export"))
                     .child(ui::kbd("⌘E")),
             )
             .child(ui::field("Format", None, ui::segmented_opt("format", formats)));
@@ -3511,7 +3543,7 @@ impl EditorView {
                 ))
                 .child(ui::field("Resolution", Some("pixels per inch".into()), ui::segmented("dpi", choices!(export::DPI_CHOICES, |d: u32| format!("{d}"), |s: &export::Settings| s.dpi, |e: &mut export::Settings, d| e.dpi = d)))),
             Format::Webp => body
-                .child(Switch::new("webp-lossless").cursor_pointer().large().checked(s.webp_lossless).label("Lossless").on_click(cx.listener(|v, on: &bool, _, cx| {
+                .child(Switch::new("webp-lossless").checked(s.webp_lossless).label("Lossless").on_click(cx.listener(|v, on: &bool, _, cx| {
                     v.export.webp_lossless = *on;
                     v.export_changed(cx);
                 })))
@@ -3541,7 +3573,7 @@ impl EditorView {
         };
         body = body
             .child(ui::field("Scale", Some(format!("{} × {} px", w * k, h * k)), ui::segmented("scale", scales)))
-            .child(Switch::new("strip-meta").cursor_pointer().large().checked(s.strip_metadata).label("Remove metadata").on_click(cx.listener(|v, on: &bool, _, cx| {
+            .child(Switch::new("strip-meta").checked(s.strip_metadata).label("Remove metadata").on_click(cx.listener(|v, on: &bool, _, cx| {
                 v.export.strip_metadata = *on;
                 v.export_changed(cx);
             })))
@@ -3563,8 +3595,8 @@ impl EditorView {
             .child(ui::hint("Redactions are baked in and metadata is removed unless you keep it, so the file is safe to share."));
         div()
             .absolute()
-            .top(px(tk::HEADER_H - 4.0))
-            .right(px(ui::S4))
+            .top(px(tk::HEADER_H - 8.0))
+            .right(px(tk::PAGE_X))
             .w(px(360.))
             .occlude()
             .child(ui::bezel(ui::R_LG + 4.0, 5.0, body))
@@ -3709,10 +3741,10 @@ impl Render for EditorView {
             let pill = ui::toast_pill()
                 .when(t.detail.is_some(), |d| d.h_auto().py(px(ui::S2)).rounded(px(tk::R_PANEL)))
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(if t.ok { tk::success() } else { tk::error() })))
-                .child(div().flex().flex_col().child(t.text.clone()).children(t.detail.map(|d| div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(d))))
+                .child(div().flex().flex_col().child(t.text.clone()).children(t.detail.map(|d| div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(d))))
                 .children(reveal.map(|path| ui::ghost_button("reveal").label("Show in folder").on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&path))))
                 .when(t.reveal.is_none(), |d| d.pr(px(ui::S4)));
-            div().absolute().top(px(ui::S4)).left_0().right_0().flex().justify_center().child(
+            div().absolute().bottom(px(tk::S6 + tk::CONTROL_H)).left_0().right_0().flex().justify_center().child(
                 pill.with_animation(id, gpui_kit::Animation::new(tk::motion(tk::TOAST_MS)).with_easing(ui::ease_out), |el, t| el.opacity(t)),
             )
         });
@@ -3722,20 +3754,18 @@ impl Render for EditorView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded(px(tk::R_STAGE))
-            .bg(rgb(tk::void()))
-            .border_1()
-            .border_color(ui::hairline())
+            .rounded(px(tk::R_PANEL))
+            .bg(rgb(tk::hero()))
             .overflow_hidden()
             .child(canvas_el)
             .child(self.tool_pill(stage_w, cx))
+            .child(self.zoom_bar(window.scale_factor(), cx))
             .children(toast);
 
         div()
             .id("editor")
             .size_full()
             .flex()
-            .flex_col()
             .bg(rgb(tk::void()))
             .text_color(rgb(tk::text()))
             .track_focus(&self.focus)
@@ -3757,17 +3787,23 @@ impl Render for EditorView {
             }))
             .relative()
             .font_family(tk::font())
-            .child(self.top_bar(window, cx))
+            .child(crate::nav::sidebar(Some(crate::nav::Page::Screenshots), true, window, cx))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .flex()
-                    .gap(px(ui::S4))
-                    .px(px(ui::S4))
-                    .pb(px(ui::S4))
-                    .child(stage)
-                    .when(!self.panel_hidden, |d| d.child(self.panel(window, cx))),
+                    .flex_col()
+                    .child(self.top_bar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(div().flex_1().min_w_0().h_full().pl(px(tk::PAGE_X)).pt(px(tk::S6)).pb(px(tk::S7)).when(self.panel_hidden, |d| d.pr(px(tk::PAGE_X))).flex().child(stage))
+                            .when(!self.panel_hidden, |d| d.child(self.panel(window, cx))),
+                    ),
             )
             .when(self.export_open, |d| d.child(self.export_menu(cx)))
             .children(self.header_overlays(window, cx))

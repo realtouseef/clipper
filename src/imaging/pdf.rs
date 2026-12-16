@@ -1,7 +1,7 @@
 //! PDF output with pdf-writer (MIT/Apache-2.0): one picture per page, for the Export dialog's
 //! PDF and "Merge into one PDF".
 //!
-//! - Page size: the picture at a DPI ("Fit to image"), or A4/Letter with a margin, the picture
+//! - Page size: the picture at a DPI ("Fit"), or A4/Letter with a margin, the picture
 //!   fit inside or filling the area (clipped), portrait/landscape per picture or fixed.
 //! - Pictures: a JPEG file is embedded as-is (its metadata segments removed) when the quality
 //!   is 100 or it isn't downsampled; anything with transparency is embedded losslessly (Flate
@@ -39,7 +39,7 @@ impl PageSize {
     pub const ALL: [PageSize; 3] = [PageSize::FitImage, PageSize::A4, PageSize::Letter];
     pub fn label(self) -> &'static str {
         match self {
-            PageSize::FitImage => "Fit to image",
+            PageSize::FitImage => "Fit",
             PageSize::A4 => "A4",
             PageSize::Letter => "Letter",
         }
@@ -101,12 +101,12 @@ pub struct Setup {
     /// 0..=24 mm (A4 and Letter).
     pub margin_mm: f32,
     pub fit: Fit,
-    /// Pixels per inch for "Fit to image".
+    /// Pixels per inch for "Fit".
     pub dpi: u32,
     /// 1..=100.
     pub quality: u8,
     pub page_numbers: bool,
-    /// Empty: "Clippy export <date>".
+    /// Empty: "Clipper export <date>".
     pub title: String,
 }
 
@@ -118,7 +118,7 @@ impl Default for Setup {
 
 pub fn default_title() -> String {
     let stamp = crate::recorder::stamp();
-    format!("Clippy export {}-{}-{}", &stamp.get(0..4).unwrap_or(""), &stamp.get(4..6).unwrap_or(""), &stamp.get(6..8).unwrap_or(""))
+    format!("Clipper export {}-{}-{}", &stamp.get(0..4).unwrap_or(""), &stamp.get(4..6).unwrap_or(""), &stamp.get(6..8).unwrap_or(""))
 }
 
 /// Pixels to points at `dpi`.
@@ -594,7 +594,7 @@ mod tests {
         assert!(objs.values().any(|o| o.dict.contains("/Count 3")));
         // Title only: no author/creator/producer.
         let info = objs.values().find(|o| o.dict.contains("/Title")).unwrap();
-        assert!(info.dict.contains("Clippy export"));
+        assert!(info.dict.contains("Clipper export"));
         for k in ["/Author", "/Creator", "/Producer"] {
             assert!(!String::from_utf8_lossy(&bytes).contains(k), "{k}");
         }

@@ -1,3 +1,4 @@
+mod art;
 mod audio;
 mod backgrounds;
 mod bgremove;
@@ -17,9 +18,10 @@ mod dropdown;
 mod cutting;
 mod editing;
 mod editor;
+mod edit_page;
 mod cursor;
 mod export;
-mod export_dialog;
+mod export_page;
 mod formats;
 mod frames;
 mod home;
@@ -33,6 +35,8 @@ mod mascot;
 mod menubar;
 mod models;
 mod mic_settings;
+mod nav;
+mod permissions;
 mod recorder;
 mod redact;
 mod region;
@@ -48,6 +52,7 @@ mod timeline;
 mod tools;
 mod ui;
 mod webcam;
+mod welcome;
 mod zoom;
 
 use crate::theme as tk;
@@ -63,15 +68,12 @@ use control_bar::BarState;
 use export::Preview;
 use gpui::PathPromptOptions;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
-use gpui_kit::AnimationExt;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClickEvent, Div, FocusHandle, FontWeight, Hsla, MouseButton, Pixels,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point, px, rgb, size,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -84,15 +86,9 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
-// Shell sizes, all from the theme tokens.
-const R_CARD: f32 = tk::R_STAGE;
-const GAP: f32 = tk::S4;
-const HEADER_H: f32 = tk::HEADER_H;
-const PANEL_W: f32 = tk::PANEL_W;
-const R_MID: f32 = tk::R_CONTROL;
 
-/// The app's name, as people see it (folders and bundle ids keep "Clipper").
-pub const APP_NAME: &str = "Clippy";
+/// The app's name, as people see it.
+pub const APP_NAME: &str = "Clipper";
 
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -126,17 +122,27 @@ enum Stage {
     Error(String),
 }
 
-/// Which screen the main window shows while no recording is open (`Stage::Idle`): the
-/// Library, or the recording setup. Every other stage is the editor.
+/// Which page the main window shows while no recording is open (`Stage::Idle`). Every other
+/// stage is the editor. (The sidebar's "Screenshots" is the Library with its filter set.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
+    /// The first-launch page (no sidebar: it leads to the rest).
+    Welcome(welcome::Welcome),
     Library,
+    /// The recording setup.
     Studio,
+    /// The Image tools.
+    Tools,
+    Teleprompter,
 }
 
-/// Tabs of the settings panel (a pill row at its top).
+/// What the column on the right shows (the recording setup and the editor).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    /// The page's own cards: the layout at a glance, or the transcript. The rest open from
+    /// there and lead back to it.
+    Overview,
+    /// Background and frame.
     Scene,
     /// Output format and webcam layout.
     Layout,
@@ -145,31 +151,37 @@ enum Panel {
     /// Blur, pixelate or solid boxes over sensitive parts (editor only).
     Blur,
     Captions,
-    /// Source, audio, export and screenshot settings.
+    /// Source, audio, frame rate, save folder, screenshots and shortcuts.
     Output,
 }
 
 impl Panel {
-    const ALL: [Panel; 6] = [Panel::Scene, Panel::Layout, Panel::Zoom, Panel::Blur, Panel::Captions, Panel::Output];
+    #[cfg(debug_assertions)]
+    const ALL: [Panel; 7] = [Panel::Overview, Panel::Scene, Panel::Layout, Panel::Zoom, Panel::Blur, Panel::Captions, Panel::Output];
 
     fn label(self) -> &'static str {
         match self {
-            Panel::Layout => "Layout",
+            Panel::Overview => "Overview",
+            Panel::Layout => "Webcam",
             Panel::Scene => "Scene",
             Panel::Captions => "Captions",
             Panel::Zoom => "Zoom",
             Panel::Blur => "Blur",
-            Panel::Output => "Output",
+            Panel::Output => "Recording settings",
         }
     }
 }
 
 struct Clipper {
     stage: Stage,
-    /// Library or recording setup, while `Idle`.
+    /// The page shown while `Idle`.
     screen: Screen,
+    /// The page the keyboard was last handed to (see `focus_page`).
+    focused_page: Option<(Screen, bool, bool)>,
     /// The start screen.
     library: gpui_kit::Entity<home::Library>,
+    /// The Image tools page.
+    tools: gpui_kit::Entity<tools::Tools>,
     /// "Discard changes" asked; the confirm dialog is up.
     confirm_discard: bool,
     /// The "…" menu or the shortcuts popover in the header.
@@ -213,14 +225,13 @@ struct Clipper {
     download: Option<models::Download>,
     stt: Option<captions::transcribe::Job>,
     cap_error: Option<String>,
-    /// Caption list: the line being edited inline, and the selected line.
+    /// The caption being typed in, in the transcript.
     cap_edit: Option<captions_panel::CaptionEdit>,
-    cap_selected: Option<usize>,
     /// Rendered caption for the preview and the inputs it was made from.
     cap_art: Option<(String, Arc<gpui_kit::RenderImage>, (f32, f32, f32, f32))>,
     cap_dropdowns: captions_panel::CaptionDropdowns,
     /// Export dialog (formats, estimates, the running export) and its options.
-    export: export_dialog::ExportDialog,
+    export: export_page::Export,
     export_opts: formats::Options,
     /// The export's file name, if the user types one (blank: `clip_<date-time>`).
     export_name: gpui_kit::Entity<gpui_kit::component::input::InputState>,
@@ -260,7 +271,7 @@ struct Clipper {
     player: audio::Player,
     /// Restart preview audio at the playhead on the next tick (after a seek or loop).
     audio_restart: bool,
-    /// 1×1 fill shown in the clip area before there is footage.
+    /// A drawing of an app window, shown in the clip area before there is footage.
     empty_frame: Arc<gpui_kit::RenderImage>,
     out_dir: PathBuf,
     /// Zoom regions on the clip timeline, sorted and non-overlapping.
@@ -295,7 +306,7 @@ struct Clipper {
     tl_scroll: f32,
     /// The timeline shows only its toolbar.
     tl_collapsed: bool,
-    /// The settings panel is hidden (the stage takes the room).
+    /// The column on the right is hidden (the timeline takes the room).
     panel_hidden: bool,
     /// "Reset all edits" asked; waiting for the confirmation click.
     confirm_reset: bool,
@@ -348,10 +359,6 @@ struct Clipper {
     script_input: gpui_kit::Entity<gpui_kit::component::input::TextareaState>,
     script_name: gpui_kit::Entity<gpui_kit::component::input::InputState>,
     script_sync: bool,
-    /// The recording screen's "More settings" card is open.
-    studio_more: bool,
-    /// The Captions card's sample, drawn with the caption renderer: (style key, image, size).
-    cap_sample: Option<(String, Arc<gpui_kit::RenderImage>, f32, f32)>,
 
     _ticker: Task<()>,
     _job: Option<Task<()>>,
@@ -443,6 +450,13 @@ impl Clipper {
         let style = Style::default();
         let motion = ZoomMotion::default();
         let mut subs = Vec::new();
+        // The level meter is drawn on the recording setup too.
+        let mic = cx.new(|cx| MicSettings::new(window, cx));
+        subs.push(cx.observe(&mic, |this, _, cx| {
+            if matches!(this.stage, Stage::Idle) && this.screen == Screen::Studio {
+                cx.notify();
+            }
+        }));
         let cap = captions_panel::CaptionSettings::load();
         let cap_dropdowns = captions_panel::CaptionDropdowns::new(&cap, cx, &mut subs);
         let bg_picker = bg_picker::new_picker(style.bg.clone(), true, None, window, cx);
@@ -473,15 +487,16 @@ impl Clipper {
         let shot = screenshot::Settings::load();
         let out_dir = export::load_export_dir();
         let library = {
-            let (e, p, k) = (out_dir.clone(), shot.folder.clone(), hotkey_config.screenshot.label().to_string());
-            cx.new(|cx| home::Library::new(weak, e, p, k, window, cx))
+            let (e, p) = (out_dir.clone(), shot.folder.clone());
+            let keys = (hotkey_config.screenshot.label().to_string(), hotkey_config.stop.label().to_string());
+            cx.new(|cx| home::Library::new(weak, e, p, keys, window, cx))
         };
+        let tools = cx.new(|cx| tools::Tools::new(tools::Mode::Cutout, true, window, cx));
         let name_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         let prompter = teleprompter::Store::load();
         let script_input = cx.new(|cx| {
             gpui_kit::component::input::TextareaState::new(window, cx)
-                .auto_grow(6, 14)
-                .placeholder("Paste your script here")
+                .placeholder("Paste or write what you want to say. It scrolls at your speed while you record.")
         });
         subs.push(cx.subscribe(&script_input, |this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
             if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
@@ -507,7 +522,9 @@ impl Clipper {
         Self {
             stage: Stage::Idle,
             screen: Screen::Library,
+            focused_page: None,
             library,
+            tools,
             confirm_discard: false,
             header_menu: HeaderMenu::None,
             name_input,
@@ -532,7 +549,7 @@ impl Clipper {
             cam_notice: None,
             saved: None,
             clicks: Vec::new(),
-            export: export_dialog::ExportDialog::default(),
+            export: export_page::Export::default(),
             export_opts: formats::Options::default(),
             export_name: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("clip_YYYYMMDD-HHMMSS")),
             export_focus: cx.focus_handle(),
@@ -548,7 +565,6 @@ impl Clipper {
             stt: None,
             cap_error: None,
             cap_edit: None,
-            cap_selected: None,
             cap_art: None,
             cap_dropdowns,
             knob_bounds: knob::new_bounds(),
@@ -561,14 +577,7 @@ impl Clipper {
             audio: None,
             player: audio::Player::default(),
             audio_restart: false,
-            empty_frame: canvas_preview::to_render_image(image::RgbaImage::from_pixel(
-                1,
-                1,
-                {
-                    let m = tk::surface();
-                    image::Rgba([(m >> 16) as u8, (m >> 8) as u8, m as u8, 0xff])
-                },
-            )),
+            empty_frame: art::mock_app(),
             out_dir,
             zooms: Vec::new(),
             motion,
@@ -595,12 +604,12 @@ impl Clipper {
             playhead: 0.0,
             playing: false,
             last_tick: Instant::now(),
-            panel: Panel::Scene,
+            panel: Panel::Overview,
             gesture: timeline::Gesture::None,
             picker_bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
             muted: false,
-            mic: cx.new(|cx| MicSettings::new(window, cx)),
+            mic,
             main_window,
             bar: None,
             hotkey_config,
@@ -620,8 +629,6 @@ impl Clipper {
             script_input,
             script_name,
             script_sync: true,
-            studio_more: false,
-            cap_sample: None,
             _ticker: ticker,
             _job: None,
             _subs: subs,
@@ -1054,13 +1061,28 @@ impl Clipper {
     fn bar_state(&self) -> BarState {
         let rec = self.recorder.as_ref();
         let elapsed = rec.map(|r| r.elapsed()).unwrap_or_default();
+        // Dev: CLIPPER_BAR=<1|paused|lost> shows that state without a recording.
+        #[cfg(debug_assertions)]
+        if let (None, Ok(look)) = (rec, std::env::var("CLIPPER_BAR")) {
+            return BarState {
+                starting: false,
+                paused: look == "paused",
+                muted: look == "paused",
+                has_audio: true,
+                secs: 767,
+                cam_lost: look == "lost",
+                has_webcam: true,
+                webcam_on: look != "lost",
+                pause_key: self.hotkey_config.pause.label(),
+                stop_key: self.hotkey_config.stop.label(),
+            };
+        }
         BarState {
             starting: rec.is_none_or(|r| r.is_warming_up()),
             paused: rec.is_some_and(|r| r.is_paused()),
             muted: self.muted,
             has_audio: rec.is_none_or(|r| r.has_audio()),
             secs: elapsed.as_secs(),
-            blink_on: elapsed.as_millis() / 600 % 2 == 0,
             cam_lost: rec.is_some_and(|r| r.webcam_lost()),
             has_webcam: rec.map_or(self.webcam.enabled, |r| r.has_webcam()),
             webcam_on: rec.map_or(self.webcam.enabled, |r| r.webcam_on()),
@@ -1145,10 +1167,10 @@ impl Clipper {
         self.recompute();
         self.playhead = 0.0;
         self.playing = true;
-        self.panel = Panel::Zoom;
+        self.panel = Panel::Overview;
         self.stage = Stage::Review;
         self.screen = Screen::Studio;
-        self.name_sync = self.recording.as_ref().and_then(|r| r.dir.file_name().map(|n| n.to_string_lossy().to_string()));
+        self.name_sync = self.project_name();
         self.cap_art = None;
         let have_captions = captions.is_some();
         self.captions = captions;
@@ -1156,7 +1178,6 @@ impl Clipper {
         self.load_blurs();
         // Transcription runs only now, after Stop, in the background.
         if self.cap.enabled && !have_captions {
-            self.panel = Panel::Captions;
             self.start_transcription(cx);
         }
     }
@@ -1217,7 +1238,6 @@ impl Clipper {
         self.captions = None;
         self.stt = None;
         self.cap_edit = None;
-        self.cap_selected = None;
         self.cap_art = None;
         self.cap_error = None;
         self.player.stop();
@@ -1238,7 +1258,7 @@ impl Clipper {
         self.playhead = 0.0;
         self.playing = false;
         self.gesture = timeline::Gesture::None;
-        self.panel = Panel::Scene;
+        self.panel = Panel::Overview;
         self.stage = Stage::Idle;
         self.confirm_discard = false;
         self.header_menu = HeaderMenu::None;
@@ -1252,7 +1272,8 @@ impl Clipper {
         let Some(rec) = self.recording.clone().filter(|_| matches!(self.stage, Stage::Review)) else { return };
         let name = self.name_input.read(cx).value().trim().to_string();
         let current = rec.dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        if name.is_empty() || name == current {
+        // A timestamped folder shows as a readable date; leaving that alone renames nothing.
+        if name.is_empty() || name == current || self.project_name().as_deref() == Some(name.as_str()) {
             return;
         }
         self.reset(false, cx);
@@ -1287,6 +1308,81 @@ impl Clipper {
             self.screen = Screen::Studio;
             cx.notify();
         }
+    }
+
+    /// Sidebar: opens a page. From the editor, its recording is closed first (edits are
+    /// already saved next to it); while a recording or an export runs the window stays put.
+    pub(crate) fn go_to(&mut self, page: nav::Page, cx: &mut Context<Self>) {
+        match self.stage {
+            Stage::Idle => {}
+            Stage::Review | Stage::Error(_) => self.reset(false, cx),
+            _ => return,
+        }
+        self.header_menu = HeaderMenu::None;
+        self.panel = Panel::Overview;
+        match page {
+            nav::Page::Library | nav::Page::Screenshots => {
+                let filter = if page == nav::Page::Library { home::Filter::All } else { home::Filter::Screenshots };
+                self.library.update(cx, |l, cx| l.set_filter(filter, cx));
+                self.go_library(cx);
+            }
+            nav::Page::Record => self.screen = Screen::Studio,
+            nav::Page::Tools => self.screen = Screen::Tools,
+            nav::Page::Teleprompter => self.screen = Screen::Teleprompter,
+        }
+        cx.notify();
+    }
+
+    /// The sidebar's highlighted place. The editor belongs to the Library.
+    fn page(&self, cx: &App) -> nav::Page {
+        match self.screen {
+            _ if !matches!(self.stage, Stage::Idle) => nav::Page::Library,
+            Screen::Library if self.library.read(cx).filter() == home::Filter::Screenshots => nav::Page::Screenshots,
+            Screen::Library | Screen::Welcome(_) => nav::Page::Library,
+            Screen::Studio => nav::Page::Record,
+            Screen::Tools => nav::Page::Tools,
+            Screen::Teleprompter => nav::Page::Teleprompter,
+        }
+    }
+
+    /// Opens the Image tools page on `mode` with `paths` added. `false` while a recording is
+    /// open or running: the tools get a window of their own then.
+    pub(crate) fn show_tools(&mut self, mode: tools::Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.stage, Stage::Idle) {
+            return false;
+        }
+        self.screen = Screen::Tools;
+        self.tools.update(cx, |t, cx| t.take(mode, paths, editor, cx));
+        self.show_main(cx);
+        cx.notify();
+        true
+    }
+
+    /// Vertical or landscape (a tile in the Library, the tabs on the recording setup).
+    pub(crate) fn set_ratio(&mut self, ratio: layout::Ratio, cx: &mut Context<Self>) {
+        self.layout.set_ratio(ratio);
+        self.recompute();
+        cx.notify();
+    }
+
+    /// Hands the keyboard to the page on screen when it changes (or when nothing has it), so
+    /// its shortcuts work without a click first.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let idle = matches!(self.stage, Stage::Idle);
+        let now = (self.screen, idle, self.export.open);
+        if self.focused_page == Some(now) && window.focused(cx).is_some() {
+            return;
+        }
+        self.focused_page = Some(now);
+        let handle = match self.screen {
+            Screen::Library if idle => self.library.read(cx).focus_handle().clone(),
+            Screen::Tools if idle => self.tools.read(cx).focus.clone(),
+            // The name field; its page while an export locks it.
+            _ if self.export.open && self.export.run.is_none() => gpui_kit::Focusable::focus_handle(self.export_name.read(cx), cx),
+            _ if self.export.open => self.export_focus.clone(),
+            _ => self.focus.clone(),
+        };
+        handle.focus(window, cx);
     }
 
     /// The header's back arrow: leave the editor (edits are already saved next to the
@@ -1348,32 +1444,6 @@ impl Clipper {
     }
 
     // ---------- preview (center) ----------
-
-    /// The composited 9:16 output, centered on the light stage.
-    fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let vp = window.viewport_size();
-        let panel = if self.panel_hidden { 0.0 } else { PANEL_W + GAP };
-        let area_w = f32::from(vp.width) - panel - GAP * 2.0 - tk::S6 * 2.0;
-        let area_h = f32::from(vp.height) - HEADER_H - self.timeline_height() - GAP * 2.0 - 48.0;
-        let (ow, oh) = self.layout.canvas();
-        let aspect = ow as f32 / oh as f32;
-        let ch = area_h.min(area_w / aspect).max(120.0).floor();
-        let cw = (ch * aspect).floor();
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .rounded(px(R_CARD))
-            .bg(rgb(tk::void()))
-            .border_1()
-            .border_color(ui::hairline())
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .child(self.canvas(cw, ch, window, cx))
-    }
 
     /// Background, framed clip and cursor via `canvas_preview`, the same layers the export uses.
     fn canvas(&mut self, cw: f32, ch: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1578,9 +1648,8 @@ impl Clipper {
             Stage::Recording => Some(("Recording...", false)),
             Stage::Processing => Some(("Preparing the preview...", true)),
             Stage::Error(_) => Some(("Something went wrong", false)),
-            _ => Some(("Preview appears after recording", false)),
+            _ => None,
         };
-        let idle_empty = matches!(self.stage, Stage::Idle) && !playing;
         let k = cw / output.0 as f32;
         let cam_handles = self.cam_handles(frame.cam, k, cx);
         let blur_handles = self.blur_handles(k, cx);
@@ -1607,11 +1676,10 @@ impl Clipper {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .text_size(px(tk::T11))
+                    .text_size(px(tk::T12))
                     .text_color(rgb(tk::ON_VIDEO))
                     .when(spin, |d| d.child(Spinner::new().color(c(tk::ON_VIDEO))))
-                    // The mascot greets you before the first recording.
-                    .when(idle_empty, |d| d.child(img(mascot::image(180)).h(px(84.)).w(px(84. * mascot::aspect())).mb_1()))
+                    .bg(tk::scrim(0.45))
                     .child(text),
             )
         })
@@ -1619,71 +1687,25 @@ impl Clipper {
 
     // ---------- settings (right) ----------
 
-    fn settings_pane(&self, cx: &mut Context<Self>) -> Div {
-        // Images are ordered for the output's shape (portrait first for 9:16).
-        let portrait = self.layout.ratio == layout::Ratio::Portrait;
-        self.bg_picker.update(cx, |p, cx| p.set_portrait(portrait, cx));
-        let tabs = ui::pill_tabs_fill(
-            "panel-tabs",
-            Panel::ALL
-                .into_iter()
-                // Blur boxes belong to a recording: the tab is there only in the editor.
-                .filter(|p| *p != Panel::Blur || self.recording.is_some())
-                .map(|p| {
-                    let on: ui::OnClick = Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.panel = p;
-                        cx.notify();
-                    }));
-                    (gpui_kit::SharedString::from(p.label()), p == self.panel, on)
-                })
-                .collect(),
-        );
-        let body = self.panel_body(self.panel, false, cx);
-        // A stack of floating cards: the tab row, then the tab's sections.
-        div()
-            .w(px(PANEL_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(tk::S3))
-            .child(ui::card().flex_none().rounded_full().p(px(tk::S1 + 2.0)).child(tabs))
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(div().flex().flex_col().pb(px(tk::S6)).child(body)),
-            )
-    }
-
-    /// One settings tab's contents (the editor panel and the recording screen's cards).
-    /// `studio`: on the recording screen, whose Microphone card already shows the audio
-    /// settings (one view can't be drawn twice).
-    fn panel_body(&self, panel: Panel, studio: bool, cx: &mut Context<Self>) -> Div {
+    /// The settings behind one card or tile, shown in the column on the right.
+    fn panel_body(&self, panel: Panel, cx: &mut Context<Self>) -> Div {
+        let stack = || div().flex().flex_col().gap(px(tk::S5));
         match panel {
+            Panel::Overview => div(),
             Panel::Layout => self.layout_panel(cx),
-            Panel::Scene if studio => ui::card().p(px(tk::S4)).child(self.frame_section(cx).child(self.knob(knob::Knob::ScreenZoom, "Screen zoom", cx))),
-            Panel::Scene => div().flex().flex_col().gap(px(tk::S4)).child(section("Background", self.background_section(cx))).child(section("Frame", self.frame_section(cx))),
-            Panel::Zoom => div()
-                .flex()
-                .flex_col()
-                .gap(px(tk::S4))
-                .child(self.zoom_panel(cx))
-                .child(section("Camera follow", self.camera_section(cx)))
-                .child(section("Cursor", self.cursor_section(cx))),
+            Panel::Scene => {
+                // Images are ordered for the output's shape (portrait first for 9:16).
+                let portrait = self.layout.ratio == layout::Ratio::Portrait;
+                self.bg_picker.update(cx, |p, cx| p.set_portrait(portrait, cx));
+                stack().child(section("Background", self.background_section(cx))).child(section("Frame", self.frame_section(cx)))
+            }
+            Panel::Zoom => stack().child(self.zoom_panel(cx)).child(section("Camera follow", self.camera_section(cx))).child(section("Cursor", self.cursor_section(cx))),
             Panel::Blur => self.blur_panel(cx),
             Panel::Captions => self.captions_panel(cx),
-            Panel::Output => div()
-                .flex()
-                .flex_col()
-                .gap(px(tk::S4))
+            Panel::Output => stack()
                 .child(section("Display", self.source_section(cx)))
-                .when(!studio, |d| d.child(section("Audio", div().child(self.mic.clone()))))
-                // The recording screen has its own Teleprompter card (one script editor per window).
-                .when(!studio, |d| d.child(section("Teleprompter", self.teleprompter_body(cx))))
-                .child(section("Export", self.output_section(cx)))
+                .child(section("Microphone", div().child(self.mic.clone())))
+                .child(section("Output", self.output_section(cx)))
                 .child(self.screenshot_panel(cx))
                 .child(section(
                     "Shortcuts while recording",
@@ -1701,11 +1723,12 @@ impl Clipper {
         let list = displays();
         let picked = self.settings.display.min(list.len().saturating_sub(1));
         let rows = list.iter().enumerate().map(|(i, (name, dims))| {
-            Button::new(format!("display-{i}")).cursor_pointer()
-                .secondary()
-                .rounded(px(R_MID))
+            ui::card_button(format!("display-{i}"), cx)
+                .rounded(px(tk::R_CONTROL))
                 .w_full()
-                .selected(i == picked)
+                .h(px(tk::BUTTON_H))
+                .border_2()
+                .border_color(if i == picked { rgb(tk::accent()).into() } else { gpui_kit::transparent_black() })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.settings.display = i;
                     cx.notify();
@@ -1717,7 +1740,7 @@ impl Clipper {
                         .justify_between()
                         .text_size(px(tk::T13))
                         .child(name.clone())
-                        .child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(dims.clone())),
+                        .child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(dims.clone())),
                 )
         });
         div()
@@ -1742,8 +1765,9 @@ impl Clipper {
         });
     }
 
-    /// The selector closed: `Some` with the confirmed region, `None` if cancelled.
-    pub(crate) fn region_selected(&mut self, region: Option<region::Region>, cx: &mut Context<Self>) {
+    /// The selector closed: `Some` with the picked region (recorded right away with
+    /// `record`), `None` if cancelled.
+    pub(crate) fn region_selected(&mut self, region: Option<region::Region>, record: bool, cx: &mut Context<Self>) {
         self.selector = None;
         if let Some(r) = region {
             self.region = Some(r);
@@ -1756,6 +1780,11 @@ impl Clipper {
         }
         self.art = None;
         self.recompute();
+        if record && self.region.is_some() && matches!(self.stage, Stage::Idle | Stage::Error(_)) {
+            self.start_recording(cx);
+            cx.notify();
+            return;
+        }
         let main = self.main_window;
         cx.defer(move |cx| {
             let _ = main.update(cx, |_, window, _| window.activate_window());
@@ -1776,7 +1805,7 @@ impl Clipper {
     fn cursor_section(&self, cx: &mut Context<Self>) -> Div {
         const RIPPLE_COLORS: [u32; 5] = tk::content::RIPPLE;
         let click = self.style.click;
-        let toggle = gpui_kit::component::switch::Switch::new("click-highlight").cursor_pointer().large()
+        let toggle = crate::ui::Switch::new("click-highlight")
             .checked(click.enabled)
             .label("Highlight clicks")
             .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -1843,11 +1872,10 @@ impl Clipper {
                 .into_iter()
                 .collect(),
         );
-        let folder = Button::new("folder").cursor_pointer()
-            .secondary()
-            .rounded(px(R_MID))
+        let folder = ui::card_button("folder", cx)
+            .rounded(px(tk::R_CONTROL))
             .w_full()
-            .h(px(tk::CONTROL_H + 8.0))
+            .h(px(tk::BUTTON_H))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
             .child(
                 div()
@@ -1866,399 +1894,55 @@ impl Clipper {
             .child(field("Frame rate", fps))
             .child(field("Save folder", folder))
     }
-
-    // ---------- header ----------
-
-    /// The editor header, shared in structure with the image editor: back to the Library,
-    /// the project name and a sentence of metadata, undo and redo, then the actions with the
-    /// coral Record or Export last.
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        use editor::icons;
-        let reviewing = matches!(self.stage, Stage::Review) && self.recording.is_some();
-        let meta = match &self.stage {
-            Stage::Idle => "Pick a format, a background and a source, then record.".to_string(),
-            Stage::Starting | Stage::Recording => "Recording".to_string(),
-            Stage::Processing => "Preparing the preview...".to_string(),
-            Stage::Error(_) => "Couldn't finish".to_string(),
-            _ if self.recording.is_some() => {
-                let d = self.out_duration().round() as u64;
-                let n = self.zooms.len();
-                let len = if d >= 60 { format!("{} min {} s", d / 60, d % 60) } else { format!("{d} s") };
-                format!("{len}, {n} zoom{}", if n == 1 { "" } else { "s" })
-            }
-            _ => String::new(),
-        };
-        let title: gpui_kit::AnyElement = if reviewing {
-            div()
-                .w(px(240.))
-                .child(gpui_kit::component::input::Input::new(&self.name_input).appearance(false).text_size(px(tk::T15)).font_weight(FontWeight::BOLD))
-                .into_any_element()
-        } else {
-            div()
-                .text_size(px(tk::T15))
-                .font_weight(FontWeight::BOLD)
-                .child(match self.stage {
-                    Stage::Idle => "New recording",
-                    Stage::Starting | Stage::Recording => "Recording",
-                    _ => "Recording",
-                })
-                .into_any_element()
-        };
-        let can_back = matches!(self.stage, Stage::Idle | Stage::Review | Stage::Error(_));
-        let left = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(tk::S2))
-            .when(!matches!(self.stage, Stage::Starting | Stage::Recording), |d| {
-                d.child(ui::icon_button("back", icons::back_arrow(), "Back to the Library").disabled(!can_back).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back_to_library(cx))))
-            })
-            .child(div().flex().flex_col().min_w_0().child(title).child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).truncate().child(meta)))
-            .when(reviewing, |d| {
-                d.child(ui::vdivider(20.).mx_1())
-                    .child(ui::icon_button("h-undo", icons::undo(), "Undo  ⌘Z").disabled(!self.edit_history.can_undo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.undo_edit();
-                        cx.notify();
-                    })))
-                    .child(ui::icon_button("h-redo", icons::redo(), "Redo  ⇧⌘Z").disabled(!self.edit_history.can_redo()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.redo_edit();
-                        cx.notify();
-                    })))
-            });
-        let menu_btn = |id: &'static str, icon: gpui_kit::component::Icon, tip: &'static str, which: HeaderMenu, cx: &mut Context<Self>| {
-            ui::icon_button(id, icon, tip).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.header_menu = if this.header_menu == which { HeaderMenu::None } else { which };
-                cx.notify();
-            }))
-        };
-        div()
-            .h(px(HEADER_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(tk::S3))
-            .pl(px(tk::TRAFFIC_INSET))
-            .pr(px(tk::S4))
-            .child(left)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(tk::S2))
-                    .child(menu_btn("shortcuts", icons::help(), "Keyboard shortcuts", HeaderMenu::Shortcuts, cx))
-                    .child(ui::icon_button("panel-toggle", icons::panel_right(), if self.panel_hidden { "Show the panel  ⌘." } else { "Hide the panel  ⌘." }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.panel_hidden = !this.panel_hidden;
-                        cx.notify();
-                    })))
-                    .when(reviewing, |d| d.child(menu_btn("more", icons::more(), "More", HeaderMenu::More, cx)))
-                    .child(self.header_actions(cx)),
-            )
-    }
-
-    /// The header's popovers and the discard confirmation.
-    fn header_overlays(&self, cx: &mut Context<Self>) -> Option<Div> {
-        use editor::icons;
-        if self.confirm_discard {
-            return Some(ui::dialog(
-                "Discard changes?",
-                "Cuts, zooms and blurs go back to the original recording. The recording itself is kept.",
-                vec![
-                    ui::ghost_button("discard-no").label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.confirm_discard = false;
-                        cx.notify();
-                    })),
-                    ui::danger_solid_button("discard-yes", cx).label("Discard changes").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.confirm_discard = false;
-                        this.reset_edits();
-                        this.zooms.clear();
-                        this.selected = None;
-                        this.blurs.clear();
-                        this.blur_sel = None;
-                        this.save_blurs();
-                        cx.notify();
-                    })),
-                ],
-                Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.confirm_discard = false;
-                    cx.notify();
-                })),
-            ));
-        }
-        let pop = match self.header_menu {
-            HeaderMenu::None => return None,
-            HeaderMenu::More => {
-                let dir = self.recording.as_ref().map(|r| r.dir.clone());
-                ui::menu(220.)
-                    .child(ui::menu_item("m-discard", Some(icons::rotate_left()), "Discard changes").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.header_menu = HeaderMenu::None;
-                        this.confirm_discard = true;
-                        cx.notify();
-                    })))
-                    .child(ui::menu_item("m-folder", Some(icons::folder()), "Show in folder").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.header_menu = HeaderMenu::None;
-                        if let Some(d) = &dir {
-                            cx.reveal_path(&d.join("raw.mp4"));
-                        }
-                        cx.notify();
-                    })))
-            }
-            HeaderMenu::Shortcuts => {
-                let k = &self.hotkey_config;
-                ui::popover()
-                    .w(px(300.))
-                    .p(px(tk::S4))
-                    .flex()
-                    .flex_col()
-                    .gap(px(tk::S2))
-                    .child(ui::heading("Keyboard shortcuts"))
-                    .child(ui::shortcut("Play or pause", "Space"))
-                    .child(ui::shortcut("Split at the playhead", "S"))
-                    .child(ui::shortcut("Add a zoom", "Z"))
-                    .child(ui::shortcut("Delete segment or zoom", "⌫"))
-                    .child(ui::shortcut("Step a frame", "← →"))
-                    .child(ui::shortcut("Step a second", "⇧ ← →"))
-                    .child(ui::shortcut("Undo", "⌘Z"))
-                    .child(ui::shortcut("Redo", "⇧⌘Z"))
-                    .child(ui::shortcut("Zoom the timeline", "− +"))
-                    .child(ui::shortcut("Show or hide the timeline", "⌘J"))
-                    .child(ui::shortcut("Show or hide the panel", "⌘."))
-                    .child(ui::shortcut("Pause or resume recording", k.pause.label()))
-                    .child(ui::shortcut("Stop recording", k.stop.label()))
-                    .child(ui::shortcut("Screenshot", k.screenshot.label()))
-            }
-        };
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(div().id("hm-dismiss").absolute().inset_0().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.header_menu = HeaderMenu::None;
-                    cx.notify();
-                })))
-                .child(div().absolute().top(px(HEADER_H - 4.0)).right(px(tk::S4)).occlude().child(pop.with_animation("hm-pop", ui::enter(), |el, t| el.opacity(t)))),
-        )
-    }
-
-    /// Auto / Light / Dark, in the Output tab.
-    /// What Record captures: the whole display or a region, right next to Record. In
-    /// Region mode the region's size is shown; click it to pick a new one.
-    pub(crate) fn source_picker(&self, cx: &mut Context<Self>) -> Div {
-        let seg = |id: &'static str, icon: gpui_kit::component::Icon, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .h(px(28.))
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .rounded_full()
-                .cursor_pointer()
-                .text_size(px(tk::T13))
-                .font_weight(FontWeight::MEDIUM)
-                .when(on, |d| d.bg(rgb(tk::selected())).text_color(rgb(tk::on_selected())))
-                .when(!on, |d| d.text_color(rgb(tk::text_soft())).hover(|d| d.bg(rgb(tk::raised())).text_color(rgb(tk::text()))))
-                .child(icon.size(px(tk::ICON_SM)))
-                .child(label)
-        };
-        let region_chip = self.region.filter(|_| self.use_region).map(|r| {
-            div()
-                .id("region-chip")
-                .h(px(34.))
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .rounded_full()
-                .bg(rgb(tk::card()))
-                .border_1()
-                .border_color(ui::hairline())
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(tk::raised())))
-                .text_size(px(tk::T11))
-                .text_color(rgb(tk::text()))
-                .child(format!("{} × {}", r.w, r.h))
-                .child(editor::icons::edit().size(px(tk::ICON_SM)).text_color(rgb(tk::text_soft())))
-                .tooltip(tip("Select a new region"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_selector(cx)))
-        });
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .p(px(3.))
-                    .rounded_full()
-                    .bg(rgb(tk::card()))
-                    .border_1()
-                    .border_color(ui::hairline())
-                    .child(seg("src-display", editor::icons::monitor(), "Full screen", !self.use_region).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.use_region = false;
-                        this.recompute();
-                        cx.notify();
-                    })))
-                    .child(seg("src-region", editor::icons::region(), "Region", self.use_region).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        // Always lets you draw: a new region, or adjust the current one.
-                        if this.use_region || this.region.is_none() {
-                            this.open_selector(cx);
-                        } else {
-                            this.use_region = true;
-                            this.recompute();
-                        }
-                        cx.notify();
-                    }))),
-            )
-            .children(region_chip)
-    }
-
-    fn header_actions(&self, cx: &mut Context<Self>) -> Div {
-        use editor::icons;
-        let row = div().flex().items_center().gap(px(tk::S2));
-        match &self.stage {
-            Stage::Idle => row.child(self.source_picker(cx)).child(
-                ui::primary_button("record")
-                    .icon(icons::record())
-                    .label("Record")
-                    .tooltip("Record the screen")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_recording(cx))),
-            ),
-            Stage::Starting | Stage::Recording => {
-                let elapsed = self.recorder.as_ref().map(|r| r.elapsed()).unwrap_or_default();
-                let paused = self.recorder.as_ref().is_some_and(|r| r.is_paused());
-                let secs = elapsed.as_secs();
-                let starting = matches!(self.stage, Stage::Starting);
-                row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(tk::S2))
-                        .h(px(36.))
-                        .px(px(tk::S3))
-                        .rounded_full()
-                        .bg(rgb(tk::surface()))
-                        .text_size(px(tk::T13))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(starting, |d| d.child(Spinner::new().color(c(tk::text_soft()))))
-                        .when(!starting, |d| d.child(dot(if paused { tk::text_soft() } else { tk::rec() }, 10.)))
-                        .child(if starting { "Starting..." } else if paused { "Paused" } else { "Recording" })
-                        .child(ui::timecode(format!("{}:{:02}", secs / 60, secs % 60))),
-                )
-                .child(ui::secondary_button("stop").icon(icons::stop()).label("Stop").tooltip(format!("Stop  {}", self.hotkey_config.stop.label())).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_recording(cx))))
-            }
-            Stage::Processing => row
-                .text_size(px(tk::T13))
-                .text_color(rgb(tk::text_soft()))
-                .child(Spinner::new().color(c(tk::text_soft())))
-                .child("Preparing the preview..."),
-            Stage::Review => {
-                // After an export: where it went. The editor stays open for changes.
-                let saved = self.saved.clone().map(|out| {
-                    let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    div()
-                        .id("saved-note")
-                        .flex()
-                        .items_center()
-                        .gap(px(tk::S1 + 2.0))
-                        .max_w(px(240.))
-                        .text_size(px(tk::T11))
-                        .text_color(rgb(tk::text_soft()))
-                        .cursor_pointer()
-                        .child(icons::circle_check().size(px(tk::ICON_SM)).text_color(rgb(tk::success())))
-                        .child(div().truncate().child(format!("Exported {name}")))
-                        .tooltip(tip("Show in folder"))
-                        .on_click(move |_, _, cx| cx.reveal_path(&out))
-                });
-                row.children(saved).child(ui::primary_button("export").icon(icons::export()).label("Export").tooltip("Export  ⌘E").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_export(cx))))
-            }
-            Stage::Exporting => {
-                let p = self.export.run.as_ref().map_or(0.0, |r| r.job.progress.render.load(Ordering::Relaxed) as f32 / 10.0);
-                row.child(div().text_size(px(tk::T13)).child("Exporting..."))
-                    .child(div().w(px(120.)).child(Progress::new("export-progress").value(p).color(c(tk::text()))))
-                    .child(ui::secondary_button("export-open").label("Details").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.export.open = true;
-                        cx.notify();
-                    })))
-            }
-            Stage::Error(_) => row,
-        }
-    }
 }
 
 impl Render for Clipper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let library = matches!(self.stage, Stage::Idle) && self.screen == Screen::Library;
         if let Some(n) = self.name_sync.take() {
             self.name_input.update(cx, |s, cx| s.set_value(n, window, cx));
         }
         if std::mem::take(&mut self.script_sync) {
             self.sync_script_inputs(window, cx);
         }
-        self.keep_export_focus(window, cx);
-        // Keep keyboard shortcuts working when nothing else has focus.
-        if window.focused(cx).is_none() {
-            if library {
-                let fh = self.library.read(cx).focus_handle().clone();
-                fh.focus(window, cx);
-            } else {
-                self.focus.focus(window, cx);
-            }
-        }
-        let root = div().size_full().relative().flex().flex_col().bg(rgb(tk::void())).text_color(rgb(tk::text())).font_family(theme::font());
-        if library {
-            return root.child(self.library.clone());
-        }
-        let error = match &self.stage {
-            Stage::Error(msg) => Some(msg.clone()),
+        self.focus_page(window, cx);
+        let _ = cx.theme();
+        let idle = matches!(self.stage, Stage::Idle);
+        let free = matches!(self.stage, Stage::Idle | Stage::Review | Stage::Error(_));
+        let welcome = match self.screen {
+            Screen::Welcome(w) if idle => Some(w),
             _ => None,
         };
-        let _ = cx.theme();
-        let root = root
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_move(cx.listener(Self::on_drag_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_drag_end));
-        // Before the first take: the hero recording screen (no timeline yet).
-        if matches!(self.stage, Stage::Idle) {
-            return root.child(self.studio(window, cx)).children(self.header_overlays(cx));
-        }
-        let has_take = self.recording.is_some();
-        root.child(self.header(cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap(px(GAP))
-                    .px(px(GAP))
-                    .child(self.preview_pane(window, cx))
-                    .when(!self.panel_hidden, |d| d.child(self.settings_pane(cx)))
-                    .when_some(error, |d, msg| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(tk::S6 + GAP))
-                                .bottom(px(tk::S6))
-                                .max_w(px(420.))
-                                .child(
-                                    ui::popover()
-                                        .p(px(tk::S4))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(tk::S1))
-                                        .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::error())).child("The recording couldn't finish"))
-                                        .child(note(&msg)),
-                                ),
-                        )
-                    }),
-            )
-            .when(has_take, |d| d.child(div().p(px(GAP)).child(self.timeline_pane(window, cx))))
-            .when(!has_take, |d| d.child(div().h(px(GAP))))
-            .children(self.export_dialog(cx))
+        let nav = welcome.is_none().then(|| nav::sidebar(Some(self.page(cx)), free, window, cx));
+        let page = div().flex_1().min_w_0().h_full().relative().flex().flex_col();
+        // The Library and the Image tools are views of their own, with their own keys.
+        let page = match self.screen {
+            Screen::Library if idle => page.child(self.library.clone()),
+            Screen::Tools if idle => page.child(self.tools.clone()),
+            _ => {
+                let page = page
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .on_mouse_move(cx.listener(Self::on_drag_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_drag_end))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_drag_end));
+                match self.screen {
+                    Screen::Welcome(w) if idle => page.child(self.welcome_page(w, window, cx)),
+                    Screen::Teleprompter if idle => page.child(self.teleprompter_page(window, cx)),
+                    _ if idle => page.child(self.studio(window, cx)),
+                    _ if self.export.open => page.child(self.export_page(window, cx)),
+                    _ => page.child(self.edit_page(window, cx)),
+                }
+            }
+        };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .bg(rgb(tk::void()))
+            .text_color(rgb(tk::text()))
+            .font_family(theme::font())
+            .children(nav)
+            .child(page)
             .children(self.header_overlays(cx))
     }
 }
@@ -2291,10 +1975,6 @@ fn grid(cols: u16) -> Div {
 
 fn note(text: &str) -> Div {
     ui::hint(text.to_string())
-}
-
-fn dot(color: u32, d: f32) -> Div {
-    div().size(px(d)).rounded_full().bg(rgb(color))
 }
 
 /// `/Users/me/Movies/Clipper` → `~/Movies/Clipper`.
@@ -2334,6 +2014,10 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
                 }
             });
         }
+        // With CLIPPER_EDIT or CLIPPER_SELECT the input below goes to the image editor's or the
+        // region selector's window.
+        let out_main = main;
+        let main = if std::env::var_os("CLIPPER_EDIT").is_some() || std::env::var_os("CLIPPER_SELECT").is_some() { cx.update(|cx| cx.windows().into_iter().rfind(|w| *w != main)).unwrap_or(main) } else { main };
         // CLIPPER_SNAPSHOT_SCROLL=x,y,dy[;x,y,dy...]: wheel scrolls (points) into the main
         // window before the capture, to check scroll areas.
         if let Ok(spec) = std::env::var("CLIPPER_SNAPSHOT_SCROLL") {
@@ -2467,7 +2151,7 @@ fn snapshot(main: AnyWindowHandle, cx: &mut App) {
         let _ = cx.update(|cx| {
             let mut others = 0;
             for w in cx.windows() {
-                let path = if w == main {
+                let path = if w == out_main {
                     out.clone()
                 } else {
                     others += 1;
@@ -2586,7 +2270,13 @@ fn main() {
         )
         .expect("failed to open window");
         mascot::set_dock_icon(cx);
-        let _ = main.1.update(cx, |c, cx| c.init_screenshots(cx));
+        nav::register(main.1.downgrade(), main.0, cx);
+        main.1.update(cx, |c, cx| {
+            c.init_screenshots(cx);
+            if permissions::first_launch() {
+                c.show_welcome(cx);
+            }
+        });
         #[cfg(feature = "snapshot")]
         snapshot(main.0, cx);
         // Quit with the main window (not when the control bar closes).
@@ -2599,7 +2289,7 @@ fn main() {
         if std::env::var_os("CLIPPER_BAR").is_some() {
             let clipper = main.1.clone();
             cx.defer(move |cx| {
-                let _ = control_bar::open(clipper, false, cx);
+                let _ = control_bar::open(clipper, true, cx);
             });
         }
         // Dev only: open on a settings tab / background type for screenshots.
@@ -2608,7 +2298,12 @@ fn main() {
             let tab = std::env::var("CLIPPER_PANEL").ok();
             let bg = std::env::var("CLIPPER_BG").ok();
             let _ = main.1.update(cx, |c, cx| {
-                if let Some(p) = Panel::ALL.into_iter().find(|p| Some(p.label().to_lowercase()) == tab) {
+                let named = |p: &Panel| match p {
+                    Panel::Layout => "layout".to_string(),
+                    Panel::Output => "output".to_string(),
+                    p => p.label().to_lowercase(),
+                };
+                if let Some(p) = Panel::ALL.into_iter().find(|p| Some(named(p)) == tab) {
                     c.panel = p;
                 }
                 // CLIPPER_BG=gradient|animated|image|color picks a background type.
@@ -2726,6 +2421,14 @@ fn main() {
                     }
                 }
                 // Dev: open on the recording setup (CLIPPER_STUDIO=1), as before the Library.
+                // CLIPPER_PAGE=welcome|screenshots|tools|teleprompter: start on that page.
+                match std::env::var("CLIPPER_PAGE").as_deref() {
+                    Ok("welcome") => c.show_welcome(cx),
+                    Ok("screenshots") => c.go_to(nav::Page::Screenshots, cx),
+                    Ok("tools") => c.go_to(nav::Page::Tools, cx),
+                    Ok("teleprompter") => c.go_to(nav::Page::Teleprompter, cx),
+                    _ => {}
+                }
                 if std::env::var_os("CLIPPER_STUDIO").is_some() || std::env::var_os("CLIPPER_PANEL").is_some() || std::env::var_os("CLIPPER_SELECT").is_some() {
                     c.screen = Screen::Studio;
                 }

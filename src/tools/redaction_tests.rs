@@ -1,7 +1,7 @@
 //! Redactions made in the screenshot editor stay hidden through every image tool: compress
 //! (each output format, and the "never larger" fallback), Export (every format), Convert
 //! (every format, including "already in this format"), Copy (the clipboard's quick PNG),
-//! background removal (the cutout pipeline) and PDF export/merge.
+//! background removal (the cutout pipeline), PDF export/merge and merging onto a board.
 
 use crate::editor::doc::*;
 use crate::imaging::{codec, compress, convert, decode, pdf};
@@ -194,6 +194,27 @@ fn pdf_merge_uses_the_render_not_the_file() {
                 assert_hidden(&original, &back, &format!("pdf {effect:?} jpeg {jpeg} q{quality}"));
             }
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn merging_never_brings_redacted_pixels_back() {
+    let dir = tmp("merge");
+    let mut originals = Vec::new();
+    let mut paths = Vec::new();
+    for (k, effect) in EFFECTS.into_iter().enumerate() {
+        let (path, original) = redacted_file(&dir, &format!("shot{k}.png"), effect, k == 1);
+        paths.push(path);
+        originals.push(original);
+    }
+    let board = crate::editor::view::new_merge(&paths, &dir).unwrap();
+    // The board's layers are copies on disk: each has to be the render, not the original.
+    let doc = crate::editor::load_doc(&board).unwrap();
+    let layers: Vec<PathBuf> = doc.images().into_iter().map(|o| match &o.kind { Kind::Image(i) => i.src.clone(), _ => unreachable!() }).collect();
+    assert_eq!(layers.len(), paths.len());
+    for (layer, original) in layers.iter().zip(&originals) {
+        assert_hidden(original, &decode::load(layer).unwrap().rgba, &format!("merge {}", layer.display()));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -81,6 +81,7 @@ pub struct Options {
     pub mp4: bool,
     pub gif: bool,
     pub webp: bool,
+    pub mp4_quality: export::Quality,
     pub gif_opts: GifOptions,
     pub webp_opts: WebpOptions,
     /// Warn when a GIF or WebP is estimated above this.
@@ -95,6 +96,7 @@ impl Default for Options {
             mp4: true,
             gif: false,
             webp: false,
+            mp4_quality: export::Quality::High,
             gif_opts: GifOptions::default(),
             webp_opts: WebpOptions::default(),
             limit_mb: 10.0,
@@ -306,7 +308,7 @@ impl ExportJob {
             } else {
                 input.rec.dir.join("master.mp4")
             };
-            let encode = if opts.mp4 { Encode::Final } else { Encode::Master };
+            let encode = if opts.mp4 { Encode::Final(opts.mp4_quality) } else { Encode::Master };
             export::render(input.job(), &master, encode, None, &p.render, &c)?;
             if opts.mp4 {
                 if let (true, Some((caps, _))) = (input.srt, &input.captions) {
@@ -378,7 +380,7 @@ pub fn estimate(input: &Owned, opts: &Options, sample: &Path, cancel: &AtomicBoo
     let k = duration / len;
     let none = AtomicU32::new(0);
     if !sample.exists() {
-        export::render(input.job(), sample, Encode::Sample, Some(len), &none, cancel)?;
+        export::render(input.job(), sample, Encode::Sample(opts.mp4_quality), Some(len), &none, cancel)?;
     }
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let mut est = Estimate::default();

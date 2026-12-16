@@ -11,9 +11,8 @@
 use crate::theme as tk;
 use crate::recorder::{self, DEFAULT_MIC, sessions_root};
 use crate::dropdown::{Dropdown, DropdownEvent};
-use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{px, Entity, FontWeight, SharedString, Subscription, Task, Window, div, rgb};
+use gpui_kit::{px, Div, Entity, SharedString, Subscription, Task, Window, div, rgb};
 use std::io::{BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -23,6 +22,14 @@ use std::time::{Duration, Instant};
 const SYSTEM_DEFAULT: &str = "System default";
 /// Bars in the waveform (one per meter tick, 50 ms).
 const WAVE_BARS: usize = 36;
+
+/// See `MicSettings::meter`.
+pub struct Meter {
+    pub on: bool,
+    pub device: String,
+    /// Recent levels, 0..=1, oldest first.
+    pub bars: Vec<f32>,
+}
 
 pub struct MicSettings {
     enabled: bool,
@@ -89,6 +96,22 @@ impl MicSettings {
         self.enabled.then(|| self.device.clone().unwrap_or_else(|| DEFAULT_MIC.to_string()))
     }
 
+    /// What the recording setup's Microphone row shows. Reading it keeps the meter running,
+    /// as drawing this view does.
+    pub fn meter(&mut self) -> Meter {
+        self.last_render = Instant::now();
+        let failed = self.meter.as_ref().is_some_and(|m| m.failed());
+        Meter {
+            on: self.enabled,
+            device: match &self.device {
+                _ if failed => "Can't open it. Check Microphone permission in System Settings.".into(),
+                Some(d) => d.clone(),
+                None => SYSTEM_DEFAULT.into(),
+            },
+            bars: self.history.iter().copied().skip(WAVE_BARS - 24).collect(),
+        }
+    }
+
     fn visible(&self) -> bool {
         self.last_render.elapsed() < Duration::from_millis(300)
     }
@@ -148,7 +171,7 @@ impl MicSettings {
         .detach();
     }
 
-    fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         self.select.update(cx, |s, cx| s.set_disabled(!enabled, cx));
         save(self.enabled, self.device.as_deref());
@@ -159,7 +182,6 @@ impl MicSettings {
 impl Render for MicSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.last_render = Instant::now();
-        let muted_fg = cx.theme().muted_foreground;
         let failed = self.meter.as_ref().is_some_and(|m| m.failed());
         let missing = self.device.as_ref().is_some_and(|d| !self.devices.is_empty() && !self.devices.contains(d));
         let note = if !self.enabled {
@@ -172,62 +194,27 @@ impl Render for MicSettings {
             None
         };
 
-        // A voice-message bubble: the mute button and the live waveform in a white pill.
         let enabled = self.enabled;
-        let mute = div()
-            .id("mic-enabled")
-            .size(px(40.))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(rgb(tk::BLACK))
-            .text_color(rgb(tk::WHITE))
-            .child(if enabled { crate::editor::icons::mic().size(px(tk::ICON)) } else { mic_off_icon().size(px(tk::ICON)) })
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if enabled { "Turn the microphone off" } else { "Turn the microphone on" }).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_enabled(!enabled, cx)));
-        let bars = self.history.iter().map(|&l| {
-            let h = 4.0 + 22.0 * l.clamp(0.0, 1.0);
-            div().w(px(3.)).h(px(h)).flex_none().rounded_full().bg(if enabled { tk::alpha(tk::BLACK, 0.85) } else { tk::alpha(tk::BLACK, 0.2) })
-        });
-        let pill = div()
-            .h(px(52.))
-            .w_full()
-            .rounded_full()
-            .bg(rgb(tk::WHITE))
-            .pl(px(6.))
-            .pr(px(tk::S4))
-            .flex()
-            .items_center()
-            .gap(px(tk::S3))
-            .child(mute)
-            .child(div().flex_1().min_w_0().h(px(28.)).overflow_hidden().flex().items_center().justify_end().gap(px(2.)).children(bars))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tk::T11))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(tk::BLACK))
-                    .child(if enabled { "On" } else { "Off" }),
-            );
-        let _ = muted_fg;
+        let toggle = crate::ui::Switch::new("mic-enabled").checked(enabled).label("Record audio").on_click(cx.listener(|this, on: &bool, _, cx| this.set_enabled(*on, cx)));
         div()
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
-            .child(pill)
-            .when(enabled, |d| d.child(self.select.clone()))
-            .when(enabled && self.level > 0.95, |d| d.child(div().text_size(px(tk::T11)).text_color(rgb(tk::warning())).child("Too loud: move back from the microphone.")))
-            .when_some(note, |d, note| d.child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(note)))
+            .child(toggle)
+            .when(enabled, |d| d.child(level_bars(self.history.iter().copied(), true).h(px(26.)).w_full().gap(px(1.)).justify_between()).child(self.select.clone()))
+            .when(enabled && self.level > 0.95, |d| d.child(div().text_size(px(tk::T12)).text_color(rgb(tk::warning())).child("Too loud: move back from the microphone.")))
+            .when_some(note, |d, note| d.child(div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(note)))
     }
 }
 
-/// Lucide `mic-off` (ISC).
-fn mic_off_icon() -> Icon {
-    Icon::default().data(include_bytes!("../assets/icons/editor/mic-off.svg"))
+/// Levels as a row of bars: orange where there's sound, gray where it's quiet.
+pub fn level_bars(levels: impl Iterator<Item = f32>, on: bool) -> Div {
+    div().flex().items_end().gap(px(4.)).children(levels.map(|l| {
+        let l = l.clamp(0.0, 1.0);
+        let heard = on && l > 0.06;
+        div().w(px(4.)).h(px(3.0 + 17.0 * l)).flex_none().rounded_full().bg(rgb(if heard { tk::accent() } else { tk::line_strong() }))
+    }))
 }
 
 // ---------- level meter ----------

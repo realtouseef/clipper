@@ -1,5 +1,6 @@
-//! The Image tools window: Compress, Convert (to another format), Remove background and Merge
-//! into PDF, on pictures dropped, pasted, picked, or sent from the Library and the editor.
+//! The Image tools page: Compress, Convert (to another format), Remove background and Merge
+//! into PDF, on pictures dropped, pasted, picked, or sent from the Library and the editor. It's
+//! a page of the main window; while a recording is open there it gets a window of its own.
 //!
 //! State (see docs/state-machines.md): one `Mode`; per picture a `Job` for its compression, a
 //! `Job` for its conversion and a `Cut` for its background removal (each Idle → Running →
@@ -48,13 +49,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Compress, Mode::Convert, Mode::Cutout, Mode::Pdf];
+    pub const ALL: [Mode; 4] = [Mode::Compress, Mode::Cutout, Mode::Convert, Mode::Pdf];
     pub fn label(self) -> &'static str {
         match self {
             Mode::Compress => "Compress",
             Mode::Convert => "Convert",
             Mode::Cutout => "Remove background",
-            Mode::Pdf => "Merge to PDF",
+            Mode::Pdf => "Merge into one PDF",
         }
     }
 }
@@ -142,11 +143,12 @@ impl<T> Job<T> {
 
 /// One picture's background removal.
 pub struct CutData {
-    pub engine: Engine,
     /// The refined mask at full resolution (before edge controls and brushes).
     pub mask: Arc<GrayImage>,
     /// The same at the proxy's size (live preview).
     pub proxy_mask: Arc<GrayImage>,
+    /// The cutout on the checkerboard, small, for its card.
+    pub thumb: Arc<RenderImage>,
     pub low_confidence: bool,
     pub strokes: Vec<refine::Stroke>,
     pub undone: Vec<refine::Stroke>,
@@ -240,6 +242,8 @@ impl Knob {
 }
 
 pub struct Tools {
+    /// A page of the main window (which draws the sidebar), not a window of its own.
+    embedded: bool,
     pub mode: Mode,
     pub items: Vec<Item>,
     pub sel: Option<u64>,
@@ -253,6 +257,10 @@ pub struct Tools {
     convert_due: Option<Instant>,
     pub reveal: f32,
     pub pan: (f32, f32),
+    /// The preview fills the hero: full size for comparing, room to paint with the brushes.
+    pub big: bool,
+    /// Keeps the current tool's tile in view.
+    pub tiles: gpui_kit::ScrollHandle,
     pub compare: Option<Compare>,
     compare_loading: Option<(Mode, u64, u64)>,
     pub brush: Option<refine::Brush>,
@@ -289,24 +297,24 @@ pub struct Tools {
 struct Open(AnyWindowHandle, WeakEntity<Tools>);
 impl Global for Open {}
 
-/// Opens the Image tools window (or brings it forward) on `mode`, adding `paths`.
+/// Opens the Image tools on `mode`, adding `paths`.
 pub fn open(mode: Mode, paths: Vec<PathBuf>, cx: &mut App) {
     open_from(mode, paths, None, cx)
 }
 
 /// As `open`, from an editor: "Add to editor" returns the cutout to the picture at `editor`.
 pub fn open_from(mode: Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &mut App) {
+    let (p, e) = (paths.clone(), editor.clone());
+    crate::nav::with_main(cx, move |c, _, cx| c.show_tools(mode, p, e, cx), move |cx| open_window(mode, paths, editor, cx));
+}
+
+/// The window of its own, for while the main one is busy with a recording.
+fn open_window(mode: Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &mut App) {
     if let Some(Open(h, v)) = cx.try_global::<Open>()
         && let Some(v) = v.upgrade()
     {
         let h = *h;
-        v.update(cx, |t, cx| {
-            t.set_mode(mode, cx);
-            if editor.is_some() {
-                t.return_to = editor.clone();
-            }
-            t.add_paths(paths.clone(), cx);
-        });
+        v.update(cx, |t, cx| t.take(mode, paths.clone(), editor.clone(), cx));
         if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
             cx.activate(true);
             return;
@@ -318,15 +326,14 @@ pub fn open_from(mode: Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("Image tools".into()), appears_transparent: true, traffic_light_position: Some(point(px(18.), px(19.))) }),
             is_resizable: true,
-            window_min_size: Some(size(px(980.), px(640.))),
+            window_min_size: Some(size(px(tk::MIN_W), px(tk::MIN_H))),
             ..Default::default()
         },
         cx,
         move |window, cx| {
             cx.new(|cx| {
-                let mut t = Tools::new(mode, window, cx);
-                t.return_to = editor;
-                t.add_paths(paths, cx);
+                let mut t = Tools::new(mode, false, window, cx);
+                t.take(mode, paths, editor, cx);
                 t
             })
         },
@@ -345,6 +352,9 @@ pub fn open_from(mode: Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &
         let _ = handle.update(cx, |_, window, _| window.activate_window());
     }
 }
+
+/// Longest side of a card's picture, in pixels.
+const THUMB: u32 = 640;
 
 /// Where an item's outputs go by default: next to it, unless that folder can't be written
 /// (then the screenshots folder).
@@ -385,7 +395,7 @@ pub fn render_cutout(path: &Path, data_mask: &GrayImage, strokes: &[refine::Stro
 }
 
 impl Tools {
-    fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mode: Mode, embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = Prefs::load();
         let start_bg = match &prefs.backdrop {
             Backdrop::Background(b) => b.clone(),
@@ -430,7 +440,9 @@ impl Tools {
             }),
         ];
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        if !embedded {
+            window.focus(&focus, cx);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(60)).await;
@@ -441,6 +453,7 @@ impl Tools {
         })
         .detach();
         Self {
+            embedded,
             mode,
             items: Vec::new(),
             sel: None,
@@ -452,6 +465,8 @@ impl Tools {
             convert_due: None,
             reveal: 0.5,
             pan: (0.0, 0.0),
+            big: false,
+            tiles: gpui_kit::ScrollHandle::new(),
             compare: None,
             compare_loading: None,
             brush: None,
@@ -481,6 +496,16 @@ impl Tools {
         }
     }
 
+    /// Pictures sent here from somewhere else: switch to `mode` and add them. From an editor,
+    /// "Add to editor" returns the cutout to the picture at `editor`.
+    pub fn take(&mut self, mode: Mode, paths: Vec<PathBuf>, editor: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.set_mode(mode, cx);
+        if editor.is_some() {
+            self.return_to = editor;
+        }
+        self.add_paths(paths, cx);
+    }
+
     pub fn selected(&self) -> Option<&Item> {
         self.sel.and_then(|id| self.items.iter().find(|i| i.id == id))
     }
@@ -492,6 +517,8 @@ impl Tools {
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            self.big = false;
+            self.tiles.scroll_to_item(Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0));
             self.brush = None;
             self.stroke = None;
             self.pdf_done = None;
@@ -555,7 +582,7 @@ impl Tools {
                 let dims = img.dimensions();
                 let proxy = imaging::resize::proxy(&img, 1600);
                 drop(img);
-                let thumb = imaging::resize::proxy(&proxy, 160);
+                let thumb = imaging::resize::proxy(&proxy, THUMB);
                 anyhow::Ok((dims, proxy, thumb))
             });
             cx.spawn(async move |this, cx| {
@@ -630,8 +657,11 @@ impl Tools {
     }
 
     pub fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(t) = self.items.iter_mut().find(|i| i.id == id).and_then(|i| i.thumb.take()) {
-            self.stale.push(t);
+        if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+            self.stale.extend(it.thumb.take());
+            if let Cut::Ready(d) = &it.cut {
+                self.stale.push(d.thumb.clone());
+            }
         }
         self.items.retain(|i| i.id != id);
         if self.sel == Some(id) {
@@ -856,7 +886,10 @@ impl Tools {
             let cut = bgremove::remove(&img, engine)?;
             let (pw, ph) = imaging::resize::fit_long_side(img.width(), img.height(), 1600);
             let proxy_mask = imaging::resize::gray(&cut.mask, pw, ph);
-            Ok(CutData { engine, mask: Arc::new(cut.mask), proxy_mask: Arc::new(proxy_mask), low_confidence: cut.low_confidence, strokes: Vec::new(), undone: Vec::new() })
+            let small = imaging::resize::proxy(&img, THUMB);
+            let (tw, th) = small.dimensions();
+            let thumb = refine::compose(&small, &imaging::resize::gray(&cut.mask, tw, th), true, Some(&refine::checker(tw, th, 12)));
+            Ok(CutData { mask: Arc::new(cut.mask), proxy_mask: Arc::new(proxy_mask), thumb: crate::canvas_preview::to_render_image(thumb), low_confidence: cut.low_confidence, strokes: Vec::new(), undone: Vec::new() })
         });
         self.drain(rx, cancel, cx, move |t, id, r, cx| {
             if let Some(it) = t.item_mut(id) {
@@ -881,7 +914,9 @@ impl Tools {
             self.batch = None;
         }
         for it in &mut self.items {
-            it.cut = Cut::Idle;
+            if let Cut::Ready(d) = std::mem::replace(&mut it.cut, Cut::Idle) {
+                self.stale.push(d.thumb);
+            }
         }
         self.preview = None;
         self.schedule(cx);

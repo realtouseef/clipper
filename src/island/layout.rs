@@ -4,16 +4,16 @@
 use serde::{Deserialize, Serialize};
 
 /// Compact pill (recording dot, time, mic level).
-pub const COMPACT: (f64, f64) = (148.0, 36.0);
+pub const COMPACT: (f64, f64) = (226.0, 40.0);
 /// Countdown circle.
 pub const COUNTDOWN: (f64, f64) = (64.0, 64.0);
 /// "Saved" pill.
-pub const SAVED: (f64, f64) = (112.0, 36.0);
+pub const SAVED: (f64, f64) = (108.0, 40.0);
 /// Teleprompter height, and its width range and default.
-pub const PROMPTER_H: f64 = 190.0;
+pub const PROMPTER_H: f64 = 258.0;
 pub const WIDTH_MIN: f64 = 420.0;
 pub const WIDTH_MAX: f64 = 800.0;
-pub const WIDTH_DEFAULT: f64 = 560.0;
+pub const WIDTH_DEFAULT: f64 = 520.0;
 /// Largest corner radius (the expanded rectangle); smaller shapes are full capsules.
 pub const RADIUS_MAX: f64 = 28.0;
 /// Gap between the island and the screen edges / menu bar.
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn corner_radius_rule() {
-        assert_eq!(corner_radius(COMPACT.1), 18.0, "compact pill is a full capsule");
+        assert_eq!(corner_radius(COMPACT.1), COMPACT.1 / 2.0, "compact pill is a full capsule");
         assert_eq!(corner_radius(COUNTDOWN.1), 28.0, "the countdown is a circle");
         assert_eq!(corner_radius(PROMPTER_H), 28.0, "expanded is a rounded rectangle");
         assert_eq!(corner_radius(0.0), 0.0);
@@ -256,16 +256,16 @@ mod tests {
 
     #[test]
     fn corners_grow_inward() {
-        let (cx, _) = place(Anchor::TopLeft, (560.0, 190.0), AREA);
+        let (cx, _) = place(Anchor::TopLeft, (560.0, PROMPTER_H), AREA);
         assert_eq!(cx - 280.0, MARGIN, "left edge stays put while expanding");
         let (cx, _) = place(Anchor::TopRight, COMPACT, AREA);
-        assert_eq!(cx + 74.0, 1440.0 - MARGIN);
+        assert_eq!(cx + COMPACT.0 / 2.0, 1440.0 - MARGIN);
     }
 
     #[test]
     fn always_fully_on_screen() {
         for anchor in [Anchor::Free { cx: -500.0, top: 9000.0 }, Anchor::Free { cx: 1430.0, top: -40.0 }] {
-            for size in [COMPACT, (800.0, 190.0)] {
+            for size in [COMPACT, (800.0, PROMPTER_H)] {
                 let (cx, top) = place(anchor, size, AREA);
                 let r = Rect::new(cx - size.0 / 2.0, top, size.0, size.1);
                 assert!(r.x >= AREA.x && r.right() <= AREA.right() && r.y >= AREA.y && r.bottom() <= AREA.bottom(), "{anchor:?} {size:?} -> {r:?}");
@@ -273,7 +273,7 @@ mod tests {
         }
         // A second display to the left, with negative coordinates.
         let left = Rect::new(-1920.0, 0.0, 1920.0, 1080.0);
-        let (cx, _) = place(Anchor::TopRight, (800.0, 190.0), left);
+        let (cx, _) = place(Anchor::TopRight, (800.0, PROMPTER_H), left);
         assert!(cx + 400.0 <= 0.0);
     }
 

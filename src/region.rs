@@ -10,6 +10,79 @@ use serde::{Deserialize, Serialize};
 /// Smallest region, in physical pixels per side.
 pub const MIN: u32 = 160;
 
+/// The shape a selection is held to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Aspect {
+    #[default]
+    Free,
+    Wide,
+    Tall,
+}
+
+impl Aspect {
+    pub const ALL: [Aspect; 3] = [Aspect::Free, Aspect::Wide, Aspect::Tall];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Aspect::Free => "Free",
+            Aspect::Wide => "16:9",
+            Aspect::Tall => "9:16",
+        }
+    }
+
+    /// Width over height.
+    pub fn ratio(self) -> Option<f32> {
+        match self {
+            Aspect::Free => None,
+            Aspect::Wide => Some(16.0 / 9.0),
+            Aspect::Tall => Some(9.0 / 16.0),
+        }
+    }
+
+    /// `(x, y, w, h)` in this shape, inside an area `dw` × `dh`. `ex`, `ey` say which edges
+    /// the pointer holds (-1 left or top, 1 right or bottom, 0 neither): the opposite edge or
+    /// corner stays where it is, and (0, 0) keeps the center.
+    pub fn fit(self, (x, y, w, h): (f32, f32, f32, f32), (ex, ey): (i8, i8), (dw, dh): (f32, f32)) -> (f32, f32, f32, f32) {
+        let Some(a) = self.ratio() else { return (x, y, w, h) };
+        // The held edge leads; a corner (or nothing held) keeps the larger of the two.
+        let (mut nw, mut nh) = match (ex, ey) {
+            (0, 0) => {
+                let nw = (w * h * a).max(0.0).sqrt();
+                (nw, nw / a)
+            }
+            (0, _) => (h * a, h),
+            (_, 0) => (w, w / a),
+            _ if w / a >= h => (w, w / a),
+            _ => (h * a, h),
+        };
+        // The fixed point: the edge across from the held one, or the middle.
+        let anchor = |from: f32, len: f32, e: i8| match e {
+            -1 => from + len,
+            1 => from,
+            _ => from + len / 2.0,
+        };
+        let (px, py) = (anchor(x, w, ex), anchor(y, h, ey));
+        let room = |p: f32, e: i8, total: f32| match e {
+            -1 => p,
+            1 => total - p,
+            _ if (ex, ey) == (0, 0) => total,
+            _ => 2.0 * p.min(total - p),
+        };
+        let k = (room(px, ex, dw) / nw.max(1e-3)).min(room(py, ey, dh) / nh.max(1e-3)).min(1.0);
+        nw *= k;
+        nh *= k;
+        let place = |p: f32, len: f32, e: i8, total: f32| {
+            let at = match e {
+                -1 => p - len,
+                1 => p,
+                _ => p - len / 2.0,
+            };
+            at.clamp(0.0, (total - len).max(0.0))
+        };
+        (place(px, nw, ex, dw), place(py, nh, ey, dh), nw, nh)
+    }
+}
+
 /// One connected display.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
@@ -104,9 +177,6 @@ impl Region {
         p.0 >= 0.0 && p.1 >= 0.0 && p.0 < self.w as f64 && p.1 < self.h as f64
     }
 
-    pub fn label(&self) -> String {
-        format!("{} × {} px", self.w, self.h)
-    }
 }
 
 /// What gets recorded.
@@ -155,6 +225,31 @@ mod tests {
     fn second() -> Display {
         // A 100% display to the right of the main one.
         Display { id: 9, origin: (1680.0, -200.0), size: (1920.0, 1080.0), scale: 1.0 }
+    }
+
+    #[test]
+    fn an_aspect_holds_from_any_edge() {
+        let area = (1440.0, 900.0);
+        let ok = |(x, y, w, h): (f32, f32, f32, f32), a: f32| {
+            assert!((w / h - a).abs() < 0.01, "{w} x {h}");
+            assert!(x >= -0.01 && y >= -0.01 && x + w <= area.0 + 0.01 && y + h <= area.1 + 0.01, "{x},{y} {w}x{h}");
+        };
+        let r = (200.0, 100.0, 600.0, 300.0);
+        for a in [Aspect::Wide, Aspect::Tall] {
+            for ex in -1..=1i8 {
+                for ey in -1..=1i8 {
+                    ok(a.fit(r, (ex, ey), area), a.ratio().unwrap());
+                    // Against the edges of the screen it shrinks instead of spilling over.
+                    ok(a.fit((0.0, 0.0, 1400.0, 880.0), (ex, ey), area), a.ratio().unwrap());
+                    ok(a.fit((900.0, 500.0, 540.0, 400.0), (ex, ey), area), a.ratio().unwrap());
+                }
+            }
+        }
+        assert_eq!(Aspect::Free.fit(r, (1, 1), area), r);
+        // Dragging the right edge keeps the left one, and the bottom right corner the top left.
+        assert_eq!(Aspect::Wide.fit(r, (1, 0), area).0, r.0);
+        let c = Aspect::Wide.fit(r, (1, 1), area);
+        assert_eq!((c.0, c.1), (r.0, r.1));
     }
 
     #[test]

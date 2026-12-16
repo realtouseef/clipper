@@ -524,7 +524,7 @@ mod tests {
         let path = CameraPath { crop_w: 1600, crop_h: tall(1600), frames: frames.clone() };
         let out = dir.join("motion.mp4");
         let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &[] };
-        crate::export::render(job, &out, crate::export::Encode::Sample, None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        crate::export::render(job, &out, crate::export::Encode::Sample(crate::export::Quality::High), None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
 
         let (cw, ch) = layout.canvas();
         let bytes = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i"]).arg(&out).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
@@ -1042,7 +1042,7 @@ mod tests {
         let placed = crate::redact::place(&[solid, blur], None, (1600, 1000), 2.0);
         let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &placed };
         let out = dir.join("out.mp4");
-        crate::export::render(job, &out, crate::export::Encode::Final, None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        crate::export::render(job, &out, crate::export::Encode::Final(crate::export::Quality::High), None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
 
         // The canvas center (540, 960) shows the screen center (800, 500), inside the box.
         let row = |t: &str| {

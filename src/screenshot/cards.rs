@@ -1,7 +1,7 @@
 //! Thumbnail cards after a capture: a small always-on-top window at the bottom-left of the
-//! screen. Each card is the picture with three round buttons on it: Edit (white, top right),
-//! Delete (red, bottom left) and Copy (violet, bottom right; green once copied). Newest at
-//! the bottom, at most 4 shown (older ones collapse into "+N"). Each card auto-dismisses
+//! screen. Each card is the picture with four round buttons on it: Save as (dark, top left),
+//! Edit (white, top right), Delete (dark with a red icon, bottom left) and Copy (orange, bottom
+//! right; a check once copied). Newest at the bottom, at most 4 shown (older ones collapse into "+N"). Each card auto-dismisses
 //! after 8 s (paused while hovered); the file stays saved. Delete moves the file aside with
 //! a 5 s Undo toast, then to the Trash. The window is hidden from screen capture, so it
 //! never shows up in the next screenshot.
@@ -13,8 +13,7 @@ use crate::region::Display;
 use crate::ui::{self, OnImage};
 
 use gpui_kit::AnimationExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, tooltip::Tooltip};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, ClickEvent, Entity, FontWeight, Global, RenderImage, Window, WindowBackgroundAppearance,
@@ -190,7 +189,11 @@ fn relayout(cx: &mut App) {
         return;
     }
     let h = height_of(n, toast || err);
-    let _ = handle.update(cx, |_, window, _| crate::selector::overlay_window(window, 25, false, frame(&display, h)));
+    let _ = handle.update(cx, |_, window, cx| {
+        crate::selector::overlay_window(window, 25, false, frame(&display, h));
+        // Busy with this very update, the window misses its own resize event.
+        window.bounds_changed(cx);
+    });
 }
 
 /// Runs on the app, not inside the cards window: `relayout` has to update (and close) that
@@ -318,9 +321,31 @@ impl Cards {
         .detach();
     }
 
+    /// Saves the screenshot (with its edits) under another name or in another folder.
+    fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // The panel belongs to the app: without this it can open behind the one in front.
+        cx.activate(true);
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Screenshot");
+        let picked = cx.prompt_for_new_path(&dir, Some(&format!("{stem} copy.png")));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = picked.await else { return };
+            let dest = if dest.extension().is_some() { dest } else { dest.with_extension("png") };
+            let job = cx.background_executor().spawn(async move { editor::clipboard_png(&path).and_then(|png| Ok(std::fs::write(&dest, png)?)) });
+            if let Err(e) = job.await {
+                let _ = this.update(cx, |c, cx| {
+                    c.notice = Some((Notice::Error(format!("Could not save: {e}")), Instant::now()));
+                    cx.notify();
+                    cx.defer(relayout);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn card(&self, i: usize, c: &Card, cx: &mut Context<Self>) -> impl IntoElement {
         let path = c.path.clone();
-        let (p_open, p_edit, p_copy, p_delete, p_hover) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
+        let (p_save, p_open, p_edit, p_copy, p_delete, p_hover) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
         let copied = self.copied.as_ref().is_some_and(|(p, _)| *p == path);
         let copying = self.copying.as_ref() == Some(&path);
         // The picture fills the card; clicking it opens the editor too.
@@ -335,6 +360,15 @@ impl Cards {
                 None => ui::skeleton().size_full().rounded(px(radius)).into_any_element(),
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit(p_open.clone(), cx)));
+        let save = ui::image_button(
+            ("card-save", i),
+            icons::download(),
+            "Save as",
+            OnImage::Dark,
+            false,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.save_as(p_save.clone(), cx)),
+            cx,
+        );
         let edit = ui::image_button(
             ("card-edit", i),
             icons::pen(),
@@ -355,7 +389,7 @@ impl Cards {
         );
         let copy = ui::image_button(
             ("card-copy", i),
-            if copied { icons::check() } else { icons::duplicate() },
+            if copied { icons::check() } else { icons::copy() },
             if copied { "Copied" } else { "Copy" },
             if copied { OnImage::Done } else { OnImage::Accent },
             copying,
@@ -382,6 +416,7 @@ impl Cards {
                 }
             }))
             .child(picture)
+            .child(div().absolute().top(inset).left(inset).child(save))
             .child(div().absolute().top(inset).right(inset).child(edit))
             .child(div().absolute().bottom(inset).left(inset).child(delete))
             .child(div().absolute().bottom(inset).right(inset).child(copy))
@@ -406,10 +441,10 @@ impl Render for Cards {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .bg(rgb(tk::surface()))
+                    .bg(rgb(tk::void()))
                     .border_1()
-                    .border_color(ui::hairline())
-                    .text_size(px(tk::T13))
+                    .border_color(ui::hairline_strong())
+                    .text_size(px(tk::T12))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tk::text()))
                     .child(format!("+{hidden} more")),
@@ -419,26 +454,13 @@ impl Render for Cards {
             let el = self.card(i, &self.cards[i], cx).into_any_element();
             col = col.child(el);
         }
-        let tick = |color: u32| {
-            div().size(px(20.)).flex_none().rounded_full().bg(rgb(color)).flex().items_center().justify_center().child(icons::check().size(px(12.)).text_color(rgb(tk::WHITE)))
-        };
         if let Some(left) = self.toast_seconds() {
             col = col.child(
                 ui::toast_pill()
                     .shadow(ui::contact_shadow())
-                    .pl(px(ui::S2))
-                    .w(px(CARD_W))
-                    .justify_between()
-                    .child(div().flex().items_center().gap(px(ui::S2)).child(tick(tk::success())).child(format!("Deleted, undo for {left} s")))
-                    .child(
-                        Button::new("undo").cursor_pointer()
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .label("Undo")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo(cx))),
-                    ),
+                    .pr(px(ui::S1 + 2.0))
+                    .child(div().font_features(ui::tnum()).child(format!("Deleted · {left} s")))
+                    .child(ui::paper_button("undo", cx).label("Undo").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo(cx)))),
             );
         } else if let Some((Notice::Error(msg), _)) = &self.notice {
             col = col.child(

@@ -328,10 +328,6 @@ impl Clipper {
             .relative()
             .h(px(row_height(n)))
             .w_full()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(tk::line()))
-            .border_dashed()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -344,7 +340,7 @@ impl Clipper {
                 }),
             )
             .when(editing && self.blurs.is_empty(), |d| {
-                d.flex().items_center().justify_center().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child("Double-click to hide something, or press B")
+                d.flex().items_center().text_size(px(tk::T12)).text_color(rgb(tk::text_faint())).child("Double-click here to hide something")
             });
         if !editing {
             return row;
@@ -387,7 +383,8 @@ impl Clipper {
                         .w(px(bw))
                         .h(px(LANE_H))
                         .rounded(px(7.))
-                        .bg(rgb(if sel { tk::selected() } else { tk::raised() }))
+                        // A blur is a filled block, a pixelate only its outline.
+                        .when(sel || r.effect != redact::Effect::Pixelate, |d| d.bg(rgb(if sel { tk::selected() } else { tk::raised() })))
                         .border_1()
                         .border_color(if sel { rgb(tk::selected()).into() } else { crate::ui::hairline_strong() })
                         .overflow_hidden()
@@ -396,11 +393,11 @@ impl Clipper {
                         .items_center()
                         .justify_center()
                         .gap_1()
-                        .text_size(px(tk::T11))
+                        .text_size(px(tk::T12))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if sel { tk::on_selected() } else { tk::text() }))
                         .when(bw > 64.0, |d| d.child(crate::editor::icons::redact().size(px(tk::ICON_SM))))
-                        .child(div().truncate().child(r.effect.label()))
+                        .when(bw > 44.0, |d| d.child(div().truncate().child(r.effect.label())))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {

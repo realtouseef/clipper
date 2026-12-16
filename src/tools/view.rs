@@ -1,18 +1,16 @@
 //! Drawing the Image tools window and handling its pointer and keys.
 
 use super::*;
+use crate::art::Drawing;
 use crate::editor::icons;
 use crate::imaging::codec::{Format, human_size};
 use crate::ui;
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Sizable};
+use crate::ui::Switch;
+use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnimationExt, AnyElement, ClickEvent, Div, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollEvent,
+    AnyElement, ClickEvent, Div, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollEvent,
     SharedString, Stateful, canvas, div, img, rgb,
 };
 
@@ -74,6 +72,11 @@ impl Tools {
         Some((fit_in(dims.0 as f32, dims.1 as f32, f32::from(b.size.width), f32::from(b.size.height), ui::S6), it.dims))
     }
 
+    /// The small cutout preview shows before and after (no brush, not enlarged).
+    fn splitting(&self) -> bool {
+        !self.big && self.brush.is_none()
+    }
+
     fn to_image(&self, sx: f32, sy: f32) -> Option<(f32, f32)> {
         let ((x, y, w, h), (iw, ih)) = self.cut_rect()?;
         Some(((sx - x) / w * iw as f32, (sy - y) / h * ih as f32))
@@ -84,6 +87,11 @@ impl Tools {
         let (sx, sy) = self.stage_point(ev.position.x, ev.position.y);
         match self.mode {
             Mode::Compress | Mode::Convert => {
+                let w = f32::from(self.stage.get().size.width).max(1.0);
+                self.reveal = (sx / w).clamp(0.0, 1.0);
+                cx.notify();
+            }
+            Mode::Cutout if self.splitting() => {
                 let w = f32::from(self.stage.get().size.width).max(1.0);
                 self.reveal = (sx / w).clamp(0.0, 1.0);
                 cx.notify();
@@ -115,10 +123,17 @@ impl Tools {
         }
         let (sx, sy) = self.stage_point(ev.position.x, ev.position.y);
         match self.mode {
-            Mode::Compress | Mode::Convert if ev.pressed_button == Some(MouseButton::Left) => {
+            Mode::Compress | Mode::Convert if ev.pressed_button == Some(MouseButton::Left) && self.stage.get().contains(&ev.position) => {
                 let w = f32::from(self.stage.get().size.width).max(1.0);
                 self.reveal = (sx / w).clamp(0.0, 1.0);
                 cx.notify();
+            }
+            Mode::Cutout if self.splitting() => {
+                if ev.pressed_button == Some(MouseButton::Left) && self.stage.get().contains(&ev.position) {
+                    let w = f32::from(self.stage.get().size.width).max(1.0);
+                    self.reveal = (sx / w).clamp(0.0, 1.0);
+                    cx.notify();
+                }
             }
             Mode::Cutout => {
                 if self.stroke.is_some()
@@ -154,7 +169,7 @@ impl Tools {
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.mode, Mode::Compress | Mode::Convert) {
+        if !matches!(self.mode, Mode::Compress | Mode::Convert) || !self.big {
             return;
         }
         let d = ev.delta.pixel_delta(window.line_height());
@@ -200,6 +215,7 @@ impl Tools {
             }
             "escape" => {
                 self.brush = None;
+                self.big = false;
                 cx.notify();
             }
             _ => return,
@@ -228,38 +244,153 @@ impl Tools {
         )
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = Mode::ALL
-            .into_iter()
-            .map(|m| {
-                let on: ui::OnClick = Box::new(cx.listener(move |t, _: &ClickEvent, _, cx| t.set_mode(m, cx)));
-                (SharedString::from(m.label()), self.mode == m, on)
-            })
-            .collect();
-        let has_items = !self.items.is_empty();
-        let primary = match self.mode {
-            Mode::Pdf => ui::primary_button("save-pdf")
-                .icon(icons::file_text())
-                .label("Save PDF")
-                .disabled(!has_items || self.pdf_job.is_some())
-                .on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.save_pdf(cx))),
-            _ => ui::primary_button("save-all").icon(icons::export()).label("Save all").disabled(!has_items).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.save_all(cx))),
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let n = self.items.len();
+        let title = match n {
+            0 => self.mode.label().to_string(),
+            n => format!("{} · {}", self.mode.label(), plural(n, "picture")),
         };
-        div()
-            .h(px(tk::HEADER_H + 8.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(ui::S4))
-            .pl(px(tk::TRAFFIC_INSET))
-            .pr(px(ui::S6))
-            .child(div().flex_none().text_size(px(tk::T18)).font_weight(FontWeight::EXTRA_BOLD).child("Image tools"))
-            .child(div().flex_1().flex().justify_center().child(ui::pill_tabs("tool-mode", tabs)))
-            .child(ui::secondary_button("add").h(px(tk::BUTTON_H)).px(px(ui::S4)).icon(icons::add_image()).label("Add pictures").tooltip("Add pictures  ⌘O").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx))))
-            .child(primary)
+        let add = ui::secondary_button("add").label("Add pictures").tooltip("Add pictures  ⌘O").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx)));
+        // The PDF is one file: its Save is on the hero.
+        // Background removal has nothing to save until a model is picked and there.
+        let ready = n > 0 && (self.mode != Mode::Cutout || self.prefs.engine.ready());
+        let all = (self.mode != Mode::Pdf).then(|| {
+            ui::primary_button("save-all").h(px(tk::BUTTON_M)).label("Save all").tooltip("Save every result into a folder  ⌘S").disabled(!ready).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.save_all(cx)))
+        });
+        ui::page_header(ui::page_title("Image tools", title), div().flex().items_center().gap(px(ui::S4)).child(add).children(all))
     }
 
-    fn drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The preview, what this page promises with the selected picture's actions, and the four
+    /// tools. `big` gives the preview all of it.
+    fn hero(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let vp = window.viewport_size();
+        let hero_w = f32::from(vp.width) - crate::nav::width(window) - 2.0 * tk::PAGE_X;
+        let vh = f32::from(vp.height);
+        let big = self.big && !self.items.is_empty();
+        let hero_h = if big { (vh - tk::HEADER_H - 2.0 * ui::S7 - 170.0).max(320.0) } else { (vh * 0.34).clamp(296.0, 440.0) };
+        let hero = ui::hero().h(px(hero_h)).pl(px(ui::HERO_PAD)).gap(px(ui::S7));
+        let side = hero_h - 2.0 * ui::HERO_PAD;
+        if big {
+            return hero.child(self.stage(window, cx).h(px(side)).flex_1().min_w_0()).pr(px(ui::HERO_PAD));
+        }
+        // As many tiles as leave the preview its room; the rest scroll, the next one peeking.
+        const TEXT: f32 = 226.0;
+        let tile = ui::TILE_W + ui::S4;
+        let spare = hero_w - ui::HERO_PAD - 2.0 * ui::S7 - TEXT;
+        let tiles_w = [4.0 * tile - ui::S4 + ui::HERO_PAD, 3.0 * tile + 36.0, 2.0 * tile + 36.0].into_iter().find(|t| spare - t >= 280.0).unwrap_or(tile + 60.0);
+        let stage_w = (spare - tiles_w).min(side * 1.6);
+        let tiles = Mode::ALL.into_iter().enumerate().map(|(i, m)| {
+            let (title, art) = match m {
+                Mode::Compress => ("Compress", Drawing::Compress),
+                Mode::Cutout => ("Remove\nbackground", Drawing::Cutout),
+                Mode::Convert => ("Convert", Drawing::Convert),
+                Mode::Pdf => ("Merge into\none PDF", Drawing::Pdf),
+            };
+            ui::tile(("tool", i), i + 1, title, art, self.mode == m).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.set_mode(m, cx)))
+        });
+        let row = div().id("tool-tiles").flex_1().min_w_0().flex().gap(px(ui::S4)).overflow_x_scroll().track_scroll(&self.tiles).children(tiles).child(div().w(px(ui::S4)).flex_none());
+        let text = div()
+            .w(px(TEXT))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(ui::S3))
+            .child(ui::hero_eyebrow("Everything happens on this Mac").text_size(px(tk::T14)))
+            .child(ui::headline("Originals are\nnever changed", tk::T32))
+            .child(div().pt(px(ui::S1)).flex().flex_col().items_start().gap(px(ui::S2 + 2.0)).children(self.hero_actions(cx)));
+        hero.child(self.stage(window, cx).w(px(stage_w)).h(px(side)).flex_none()).child(text).child(row)
+    }
+
+    /// What can be done with the selected picture (or first, adding one).
+    fn hero_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(it) = self.selected() else {
+            return vec![ui::primary_button("choose").label("Choose pictures").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx))).into_any_element()];
+        };
+        let (id, ready) = (it.id, self.result_ready(it));
+        if self.mode == Mode::Pdf {
+            return vec![ui::primary_button("save-pdf").label("Save PDF").tooltip("Save PDF  ⌘S").disabled(self.pdf_job.is_some()).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.save_pdf(cx))).into_any_element()];
+        }
+        let label = match (self.mode, &it.compressed) {
+            (Mode::Cutout, _) => format!("Save as {}", self.prefs.cut_format.label()),
+            (Mode::Convert, _) => format!("Save as {}", self.prefs.convert.target.label()),
+            _ => "Save the smaller one".into(),
+        };
+        let save = ui::primary_button("save-one").label(label).tooltip("Save next to the original").disabled(!ready).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.save_item(id, None, cx)));
+        let second = if self.mode == Mode::Cutout {
+            let label = if self.return_to.is_some() { "Add to the editor" } else { "Open in the editor" };
+            ui::hero_button("edit-one", cx).label(label).disabled(!ready).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.send_cutout(id, false, cx)))
+        } else {
+            ui::hero_button("copy-one", cx).label("Copy").disabled(!ready).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.copy_item(id, cx)))
+        };
+        vec![save.into_any_element(), second.into_any_element()]
+    }
+
+    /// The selected mode has a finished result for this picture.
+    fn result_ready(&self, it: &Item) -> bool {
+        match self.mode {
+            Mode::Compress => matches!(it.compressed, Job::Done(..)),
+            Mode::Convert => matches!(&it.converted, Job::Done(_, o) if !o.already),
+            Mode::Cutout => matches!(it.cut, Cut::Ready(_)),
+            Mode::Pdf => false,
+        }
+    }
+
+    /// The preview: before and after, the brush's canvas, or the PDF's page.
+    fn stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let store = self.stage.clone();
+        let body = if self.items.is_empty() {
+            self.drop_hint().into_any_element()
+        } else {
+            match self.mode {
+                Mode::Compress | Mode::Convert => self.compare_stage(window),
+                Mode::Cutout => self.cutout_stage(window, cx),
+                Mode::Pdf => self.pdf_stage(cx),
+            }
+        };
+        let splits = match self.mode {
+            Mode::Compress | Mode::Convert => self.compare.as_ref().is_some_and(|c| c.mode == self.mode),
+            Mode::Cutout => self.splitting() && self.selected().is_some_and(|i| matches!(i.cut, Cut::Ready(_))),
+            Mode::Pdf => false,
+        };
+        let cursor = match (self.mode == Mode::Cutout && self.brush.is_some(), splits) {
+            (true, _) => gpui_kit::CursorStyle::Crosshair,
+            (_, true) => gpui_kit::CursorStyle::ResizeLeftRight,
+            _ => gpui_kit::CursorStyle::Arrow,
+        };
+        let size = (!self.items.is_empty()).then(|| {
+            let (icon, tip) = if self.big { (icons::collapse(), "Smaller preview  esc") } else { (icons::expand(), "Larger preview") };
+            div().absolute().bottom(px(ui::S2 + 2.0)).right(px(ui::S2 + 2.0)).child(ui::image_button(
+                "stage-size",
+                icon,
+                tip,
+                ui::OnImage::Dark,
+                false,
+                cx.listener(|t, _: &ClickEvent, _, cx| {
+                    t.big = !t.big;
+                    if !t.big {
+                        t.brush = None;
+                    }
+                    cx.notify();
+                }),
+                cx,
+            ))
+        });
+        div()
+            .id("stage")
+            .relative()
+            .rounded(px(tk::R_TILE))
+            .bg(rgb(tk::void()))
+            .overflow_hidden()
+            .cursor(cursor)
+            .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(body)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .children(size)
+    }
+
+    fn drop_hint(&self) -> Div {
         div()
             .size_full()
             .flex()
@@ -267,47 +398,110 @@ impl Tools {
             .items_center()
             .justify_center()
             .gap(px(ui::S3))
-            .child(div().size(px(64.)).rounded_full().bg(rgb(tk::raised())).flex().items_center().justify_center().child(icons::image().size(px(28.)).text_color(rgb(tk::text_soft()))))
-            .child(ui::headline("Drop pictures here", tk::T32).text_center())
-            .child(div().text_size(px(tk::T15)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::text_soft())).child("PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF or BMP. Paste with ⌘V, or choose files."))
-            .child(div().pt(px(ui::S3)).child(ui::secondary_button("choose").h(px(tk::BUTTON_H)).px(px(ui::S6)).icon(icons::folder()).label("Choose files").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx)))))
-            .child(ui::hint("Everything happens on this Mac. Originals are never changed."))
+            .p(px(ui::S4))
+            .child(icons::merge().size(px(28.)).text_color(rgb(tk::accent())))
+            .child(div().text_center().text_size(px(tk::T14)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child("Before and after show here"))
     }
 
-    fn compare_stage(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(it) = self.selected() else { return self.drop_zone(cx).into_any_element() };
+    /// A short line in the middle of the preview, with a spinner while something runs.
+    fn stage_note(text: impl Into<SharedString>, busy: bool) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(ui::S3))
+            .p(px(ui::S4))
+            .children(busy.then(|| Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft())))))
+            .child(ui::hint(text).text_center())
+            .into_any_element()
+    }
+
+    /// The line between before and after, at `x`, with its handle in the middle.
+    fn split_line(x: f32, y: f32, h: f32) -> [Div; 2] {
+        const HANDLE: f32 = 32.0;
+        [
+            div().absolute().left(px(x - 1.0)).top(px(y)).w(px(2.)).h(px(h)).bg(rgb(tk::WHITE)),
+            div()
+                .absolute()
+                .left(px(x - HANDLE / 2.0))
+                .top(px(y + h / 2.0 - HANDLE / 2.0))
+                .size(px(HANDLE))
+                .rounded_full()
+                .bg(rgb(tk::WHITE))
+                .shadow(ui::contact_shadow())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::compare().size(px(tk::ICON_SM)).text_color(rgb(tk::INK))),
+        ]
+    }
+
+    /// "Before" and "After" over the preview's top corners.
+    fn split_labels(before: String, after: String) -> [Div; 2] {
+        let label = |text: String| div().h(px(22.)).px(px(ui::S2 + 1.0)).flex().items_center().rounded_full().bg(tk::scrim(0.72)).text_size(px(tk::T11)).font_weight(FontWeight::MEDIUM).text_color(rgb(tk::WHITE)).child(text);
+        [div().absolute().top(px(ui::S2 + 2.0)).left(px(ui::S2 + 2.0)).child(label(before)), div().absolute().top(px(ui::S2 + 2.0)).right(px(ui::S2 + 2.0)).child(label(after))]
+    }
+
+    /// Two pictures of the same shape filling the preview, split at `reveal`.
+    fn split_fill(&self, before: Arc<RenderImage>, after: Arc<RenderImage>, labels: (String, String)) -> Div {
+        let b = self.stage.get();
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let x = self.reveal * w;
+        let fill = |i: Arc<RenderImage>| img(i).absolute().top_0().w(px(w)).h(px(h)).rounded(px(tk::R_TILE)).object_fit(ObjectFit::Cover);
+        div()
+            .size_full()
+            .relative()
+            .child(fill(before).left_0())
+            .child(div().absolute().left(px(x)).top_0().bottom_0().right_0().overflow_hidden().child(fill(after).left(px(-x))))
+            .children(Self::split_line(x, 0.0, h))
+            .children(Self::split_labels(labels.0, labels.1))
+    }
+
+    fn compare_stage(&mut self, window: &Window) -> AnyElement {
+        let Some(it) = self.selected() else { return self.drop_hint().into_any_element() };
         // What's shown depends on the mode: the compression or the conversion of this picture.
         let (rev, status, waiting, before_label, after_label): (Option<u64>, Option<String>, &str, String, String) = match self.mode {
             Mode::Convert => {
-                let before = format!("Before · {} · {}", source_label(&it.path), human_size(it.bytes));
+                let before = format!("{} · {}", source_label(&it.path), human_size(it.bytes));
                 match &it.converted {
-                    Job::Done(r, o) if o.already => (Some(*r), Some(format!("Already {}: nothing to convert.", o.target.label())), "", before, "Original (kept)".into()),
-                    Job::Done(r, o) => (Some(*r), None, "", before, format!("After · {}{} · {}", o.target.label(), resized_note(o), human_size(o.after))),
+                    Job::Done(r, o) if o.already => (Some(*r), Some(format!("Already {}: nothing to convert.", o.target.label())), "", before, "Kept as it is".into()),
+                    Job::Done(r, o) => (Some(*r), None, "", before, format!("{}{} · {}", o.target.label(), resized_note(o), human_size(o.after))),
                     Job::Failed(r, e) => (Some(*r), Some(format!("This picture couldn't be converted: {e}")), "", before, "After".into()),
                     j => (j.rev(), None, "Converting…", before, "After".into()),
                 }
             }
             _ => match &it.compressed {
-                Job::Done(r, o) if o.already_optimized => (Some(*r), Some("Already optimized: the original is kept as it is.".into()), "", "Before".into(), "Original (kept)".into()),
-                Job::Done(r, o) => (Some(*r), None, "", "Before".into(), format!("After · {}", human_size(o.after))),
+                Job::Done(r, o) if o.already_optimized => (Some(*r), Some("Already optimized: the original is kept as it is.".into()), "", format!("Before · {}", human_size(it.bytes)), "Kept as it is".into()),
+                Job::Done(r, o) => (Some(*r), None, "", format!("Before · {}", human_size(o.before)), format!("After · {}", human_size(o.after))),
                 Job::Failed(r, _) => (Some(*r), Some("This picture couldn't be compressed.".into()), "", "Before".into(), "After".into()),
                 j => (j.rev(), None, "Compressing…", "Before".into(), "After".into()),
             },
         };
         let mode = self.mode;
         let Some(c) = self.compare.as_ref().filter(|c| c.mode == mode && c.id == it.id && Some(c.rev) == rev) else {
-            let spin = status.is_none();
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(ui::S3))
-                .children(spin.then(|| Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft())))))
-                .child(ui::hint(status.unwrap_or_else(|| waiting.to_string())))
-                .into_any_element();
+            let busy = status.is_none();
+            return Self::stage_note(status.unwrap_or_else(|| waiting.to_string()), busy);
         };
+        // Small: the whole picture. Big: one picture pixel per screen pixel, so the two can be
+        // told apart.
+        if !self.big {
+            let key = (mode, c.id, c.rev, 0, 0, 0, 0);
+            let pair = match &self.compare_view {
+                Some((k, b, a)) if *k == key => (b.clone(), a.clone()),
+                _ => {
+                    let small = |i: &RgbaImage| crate::canvas_preview::to_render_image(imaging::resize::proxy(i, 1000));
+                    let (b, a) = (small(&c.before), small(&c.after));
+                    if let Some((_, ob, oa)) = self.compare_view.replace((key, b.clone(), a.clone())) {
+                        self.stale.push(ob);
+                        self.stale.push(oa);
+                    }
+                    (b, a)
+                }
+            };
+            return self.split_fill(pair.0, pair.1, (before_label, after_label)).into_any_element();
+        }
         // 100%: one picture pixel per screen pixel, centered, moved with the scroll wheel.
         let b = self.stage.get();
         let k = window.scale_factor();
@@ -342,34 +536,36 @@ impl Tools {
         let (dw, dh) = (cw as f32 / k, ch as f32 / k);
         let (ox, oy) = ((sw - dw) / 2.0, (sh - dh) / 2.0);
         let line = (self.reveal * sw).clamp(ox, ox + dw);
-        let label = |text: String| div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::WHITE)).child(text);
+        let note = div().h(px(24.)).px(px(ui::S2 + 2.0)).flex().items_center().rounded_full().bg(tk::scrim(0.72)).text_size(px(tk::T11)).text_color(rgb(tk::WHITE));
         div()
             .size_full()
             .relative()
             .overflow_hidden()
             .child(img(before).absolute().left(px(ox)).top(px(oy)).w(px(dw)).h(px(dh)).object_fit(ObjectFit::Fill))
             .child(div().absolute().left(px(line)).top(px(oy)).w(px((ox + dw - line).max(0.0))).h(px(dh)).overflow_hidden().child(img(after).absolute().left(px(ox - line)).top_0().w(px(dw)).h(px(dh)).object_fit(ObjectFit::Fill)))
-            .child(div().absolute().left(px(line - 1.0)).top(px(oy)).w(px(2.)).h(px(dh)).bg(rgb(tk::WHITE)))
-            .child(div().absolute().left(px(line - 14.0)).top(px(oy + dh / 2.0 - 14.0)).size(px(28.)).rounded_full().bg(rgb(tk::WHITE)).shadow(ui::float_shadow()))
-            .child(div().absolute().top(px(ui::S4)).left(px(ui::S4)).child(label(before_label)))
-            .child(div().absolute().top(px(ui::S4)).right(px(ui::S4)).child(label(after_label)))
-            .child(div().absolute().bottom(px(ui::S4)).left_0().right_0().flex().justify_center().child(div().px(px(ui::S3)).h(px(28.)).flex().items_center().rounded_full().bg(tk::scrim(0.6)).text_size(px(tk::T11)).text_color(rgb(tk::WHITE)).child(status.unwrap_or_else(|| "100% · drag to compare · scroll to look around".into()))))
+            .children(Self::split_line(line, oy, dh))
+            .children(Self::split_labels(before_label, after_label))
+            .child(div().absolute().bottom(px(ui::S3)).left_0().right_0().flex().justify_center().child(note.child(status.unwrap_or_else(|| "100% · drag to compare · scroll to look around".into()))))
             .into_any_element()
     }
 
     fn cutout_stage(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(it) = self.selected() else { return self.drop_zone(cx).into_any_element() };
+        let _ = cx;
+        let Some(it) = self.selected() else { return self.drop_hint().into_any_element() };
         if !self.prefs.engine.ready() {
-            return div().size_full().flex().flex_col().items_center().justify_center().gap(px(ui::S3)).child(ui::headline("Download a model to start", tk::T24)).child(ui::hint("Background removal runs on this Mac. Pick a model on the right and download it once, or use Apple Vision.")).into_any_element();
+            return Self::stage_note("Download a model once on the right, or pick Apple Vision. Everything runs on this Mac.", false);
         }
-        let center = |msg: String, spin: bool| div().size_full().flex().flex_col().items_center().justify_center().gap(px(ui::S3)).children(spin.then(|| Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft()))))).child(ui::hint(msg)).into_any_element();
         match &it.cut {
-            Cut::Failed(e) => return center(format!("Couldn't remove the background: {e}"), false),
-            Cut::Idle | Cut::Running => return center("Finding the subject…".into(), true),
+            Cut::Failed(e) => return Self::stage_note(format!("Couldn't remove the background: {e}"), false),
+            Cut::Idle | Cut::Running => return Self::stage_note("Finding the subject…", true),
             Cut::Ready(_) => {}
         }
-        let Some((_, image, _)) = self.preview.as_ref().filter(|p| p.0 == it.id) else { return center("Preparing the preview…".into(), true) };
-        let Some(((x, y, w, h), (iw, _))) = self.cut_rect() else { return center(String::new(), true) };
+        let Some((_, image, _)) = self.preview.as_ref().filter(|p| p.0 == it.id) else { return Self::stage_note("Preparing the preview…", true) };
+        // Small and not painting: before and after, like the other tools.
+        if !self.big && self.brush.is_none() && let Some(before) = it.thumb.clone() {
+            return self.split_fill(before, image.clone(), ("Before".into(), "After".into())).into_any_element();
+        }
+        let Some(((x, y, w, h), (iw, _))) = self.cut_rect() else { return Self::stage_note("", true) };
         let mut stage = div().size_full().relative().child(img(image.clone()).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(tk::R_CONTROL)).object_fit(ObjectFit::Fill));
         // The brush ring under the pointer.
         if self.brush.is_some() {
@@ -389,11 +585,12 @@ impl Tools {
     }
 
     fn pdf_stage(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(it) = self.selected() else { return self.drop_zone(cx).into_any_element() };
+        let _ = cx;
+        let Some(it) = self.selected() else { return self.drop_hint().into_any_element() };
         let Some(thumb) = it.proxy.as_ref() else { return div().size_full().flex().items_center().justify_center().child(Spinner::new().color(gpui_kit::Hsla::from(rgb(tk::text_soft())))).into_any_element() };
         let b = self.stage.get();
         let at = pdf::place(&self.prefs.pdf, it.dims.0.max(1), it.dims.1.max(1));
-        let (px0, py0, pw, ph) = fit_in(at.page.0, at.page.1, f32::from(b.size.width), f32::from(b.size.height) - 40.0, ui::S6);
+        let (px0, py0, pw, ph) = fit_in(at.page.0, at.page.1, f32::from(b.size.width), f32::from(b.size.height) - 28.0, ui::S4);
         let k = pw / at.page.0;
         // PDF origin is bottom-left; the screen's is top-left.
         let to_screen = |(x, y, w, h): (f32, f32, f32, f32)| (x * k, (at.page.1 - y - h) * k, w * k, h * k);
@@ -425,7 +622,7 @@ impl Tools {
                     .child(div().absolute().left(px(cx0)).top(px(cy0)).w(px(cw)).h(px(ch)).overflow_hidden().child(img(image).absolute().left(px(ix - cx0)).top(px(iy - cy0)).w(px(iw)).h(px(ih)).object_fit(ObjectFit::Fill)))
                     .when(self.prefs.pdf.page_numbers, |d| d.child(div().absolute().bottom(px(4.0_f32.max(self.prefs.pdf.margin_mm * pdf::MM * k / 2.0 - 6.0))).left_0().right_0().flex().justify_center().text_size(px(9.0 * k.max(0.6))).text_color(gpui_kit::rgb(0x737373)).child(format!("{page_no}")))),
             )
-            .child(div().absolute().bottom(px(ui::S2)).left_0().right_0().flex().justify_center().child(ui::hint(format!("Page {page_no} of {} · {:.0} × {:.0} pt", self.items.len(), at.page.0, at.page.1))))
+            .child(div().absolute().bottom(px(ui::S2 + 2.0)).left_0().right_0().flex().justify_center().child(ui::hint(format!("Page {page_no} of {} · {:.0} × {:.0} pt", self.items.len(), at.page.0, at.page.1))))
             .into_any_element()
     }
 
@@ -462,7 +659,7 @@ impl Tools {
         let quality_on = s.uses_quality(target);
         let quality = self.slider(Knob::Quality, "Quality", format!("{}", s.quality), quality_on, cx);
         let switch = |id: &'static str, label: &'static str, on: bool, f: fn(&mut compress::Settings, bool)| {
-            Switch::new(id).cursor_pointer().large().checked(on).label(label).on_click(cx.listener(move |t, v: &bool, _, cx| {
+            Switch::new(id).checked(on).label(label).on_click(cx.listener(move |t, v: &bool, _, cx| {
                 f(&mut t.prefs.compress, *v);
                 t.compress_changed(cx);
             }))
@@ -480,7 +677,7 @@ impl Tools {
             .child(ui::field(
                 "Max dimension",
                 custom.then(|| format!("custom: {} px", s.max_dim)),
-                div().flex().flex_col().gap(px(ui::S2)).child(ui::segmented("c-dim", dims)).child(Input::new(&self.custom_dim).large()),
+                div().flex().flex_col().gap(px(ui::S2)).child(ui::segmented("c-dim", dims)).child(Input::new(&self.custom_dim).rounded(px(tk::R_CONTROL))),
             ))
             .child(switch("c-strip", "Remove metadata", s.strip_metadata, |c, v| c.strip_metadata = v))
             .child(switch("c-alpha", "Keep transparency", s.keep_transparency, |c, v| c.keep_transparency = v));
@@ -490,23 +687,7 @@ impl Tools {
         if target == Format::Webp {
             body = body.child(switch("c-webp-ll", "Lossless WebP", s.webp_lossless, |c, v| c.webp_lossless = v));
         }
-        // Totals over the finished results.
-        let (before, after, n) = self.items.iter().fold((0u64, 0u64, 0usize), |(b, a, n), it| match &it.compressed {
-            Job::Done(_, o) => (b + o.before, a + o.after, n + 1),
-            _ => (b, a, n),
-        });
-        if n > 0 {
-            let pct = if before > 0 { (1.0 - after as f64 / before as f64) * 100.0 } else { 0.0 };
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(format!("{} done", plural(n, "picture"))))
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{} → {}  −{pct:.0}%", human_size(before), human_size(after)))),
-            );
-        }
-        ui::section("Compress", true, body)
+        ui::section("Every picture", true, body)
     }
 
     fn convert_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -529,7 +710,7 @@ impl Tools {
             }
         }).collect();
         let switch = |id: &'static str, label: &'static str, on: bool, f: fn(&mut convert::Settings, bool)| {
-            Switch::new(id).cursor_pointer().large().checked(on).label(label).on_click(cx.listener(move |t, v: &bool, _, cx| {
+            Switch::new(id).checked(on).label(label).on_click(cx.listener(move |t, v: &bool, _, cx| {
                 f(&mut t.prefs.convert, *v);
                 t.convert_changed(cx);
             }))
@@ -560,82 +741,14 @@ impl Tools {
             body = body.child(ui::field("Transparent areas become", Some(format!("{} has no transparency", to.label())), ui::segmented("cv-matte", mattes)));
         }
         body = body.child(switch("cv-strip", "Remove metadata", s.strip_metadata, |c, v| c.strip_metadata = v));
-        // Totals over the converted pictures.
-        let (before, after, n) = self.items.iter().fold((0u64, 0u64, 0usize), |(b, a, n), it| match &it.converted {
-            Job::Done(_, o) if !o.already => (b + o.before, a + o.after, n + 1),
-            _ => (b, a, n),
-        });
-        if n > 0 {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child(format!("{} converted", plural(n, "picture"))))
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).child(format!("{} → {}", human_size(before), human_size(after)))),
-            );
-        }
-        ui::section("Convert", true, body)
+        ui::section("Every picture", true, body)
     }
 
     fn cutout_settings(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.prefs;
-        let engines = Engine::ALL
-            .into_iter()
-            .map(|e| {
-                let on: ui::OnClick = Box::new(cx.listener(move |t, _: &ClickEvent, _, cx| {
-                    if t.prefs.engine != e {
-                        t.prefs.engine = e;
-                        t.prefs.save();
-                        t.redo_cutouts(cx);
-                    }
-                }));
-                (SharedString::from(e.label()), p.engine == e, on)
-            })
-            .collect();
-        let mut model = div().flex().flex_col().gap(px(ui::S3)).child(ui::segmented("engine", engines)).child(ui::hint(p.engine.detail()));
-        if let Some(m) = p.engine.model() {
-            if let Some(d) = self.download.as_ref().filter(|d| d.model.id == m.id) {
-                model = model.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(ui::S3))
-                        .child(div().flex_1().child(Progress::new("dl").value(d.fraction() * 100.0).color(rgb(tk::selected()))))
-                        .child(div().text_size(px(tk::T11)).font_features(ui::tnum()).child(format!("{:.0}%", d.fraction() * 100.0)))
-                        .child(ui::ghost_button("dl-cancel").label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
-                            if let Some(d) = &t.download {
-                                d.cancel();
-                            }
-                            cx.notify();
-                        }))),
-                );
-            } else if m.installed() {
-                model = model.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().flex().items_center().gap(px(ui::S2)).child(icons::circle_check().size(px(tk::ICON_SM)).text_color(rgb(tk::success()))).child(div().text_size(px(tk::T13)).child(format!("Installed · {}", m.size_label()))))
-                        .child(ui::danger_button("dl-delete", cx).label("Delete").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.delete_model(m, cx)))),
-                );
-            } else {
-                let partial = m.partial();
-                model = model.child(
-                    ui::secondary_button("dl-go")
-                        .h(px(tk::BUTTON_H))
-                        .w_full()
-                        .icon(icons::export())
-                        .label(if partial > 0 { format!("Resume download ({})", m.size_label()) } else { format!("Download ({})", m.size_label()) })
-                        .on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.download_model(cx))),
-                );
-                model = model.child(ui::hint("Downloaded once from GitHub (rembg's ONNX export), checked with SHA-256, kept on this Mac. The only network use in Clippy."));
-                model = model.child(ui::ghost_button("credits").label("Models and licenses").on_click(|_: &ClickEvent, _, cx| crate::credits::open(cx)));
-            }
-            if let Some(e) = &self.download_error {
-                model = model.child(div().text_size(px(tk::T11)).text_color(rgb(tk::error())).child(e.clone()));
-            }
-        }
+        let models = div().flex().flex_col().gap(px(ui::S3)).child(ui::eyebrow("Model")).children(Engine::ALL.into_iter().map(|e| self.model_card(e, cx))).children(
+            self.download_error.clone().map(|e| div().text_size(px(tk::T12)).line_height(px(17.)).text_color(rgb(tk::error())).child(e)),
+        );
         // Backdrop.
         let kinds: Vec<(SharedString, bool, ui::OnClick)> = [("Transparent", 0usize), ("Color", 1), ("Background", 2)]
             .into_iter()
@@ -672,48 +785,46 @@ impl Tools {
             Backdrop::Transparent => {}
         }
         backdrop = backdrop.child(ui::hint("Saving keeps what you see: transparent, or on the color or background."));
-        // Edge.
-        let edge = div()
-            .flex()
-            .flex_col()
-            .gap(px(ui::S3))
-            .child(self.slider(Knob::Feather, "Feather", format!("{} px", p.edge.feather.round()), true, cx))
-            .child(self.slider(Knob::Shift, "Shift edge", format!("{:+} px", p.edge.shift.round()), true, cx))
-            .child(Switch::new("spill").cursor_pointer().large().checked(p.edge.spill).label("Remove color spill").on_click(cx.listener(|t, v: &bool, _, cx| {
-                t.prefs.edge.spill = *v;
-                t.prefs_changed(cx);
-            })));
-        // Brushes.
-        let tools: Vec<(SharedString, bool, ui::OnClick)> = [("Off", None), ("Restore", Some(refine::Brush::Restore)), ("Erase", Some(refine::Brush::Erase))]
+        // The edge, and the brushes that fix it by hand.
+        let tools: Vec<(SharedString, bool, ui::OnClick)> = [("Restore", refine::Brush::Restore), ("Erase", refine::Brush::Erase)]
             .into_iter()
             .map(|(label, b)| {
+                // Picking a brush opens the big preview to paint on; again puts it down.
                 let on: ui::OnClick = Box::new(cx.listener(move |t, _: &ClickEvent, _, cx| {
-                    t.brush = b;
+                    t.brush = (t.brush != Some(b)).then_some(b);
+                    t.big = t.brush.is_some();
                     cx.notify();
                 }));
-                (SharedString::from(label), self.brush == b, on)
+                (SharedString::from(label), self.brush == Some(b), on)
             })
             .collect();
         let (can_undo, can_redo) = match self.selected().map(|i| &i.cut) {
             Some(Cut::Ready(d)) => (!d.strokes.is_empty(), !d.undone.is_empty()),
             _ => (false, false),
         };
-        let brushes = div()
+        let edge = div()
             .flex()
             .flex_col()
-            .gap(px(ui::S3))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(ui::S2))
-                    .child(div().flex_1().child(ui::segmented("brush", tools)))
-                    .child(ui::icon_button("b-undo", icons::undo(), "Undo stroke  ⌘Z").disabled(!can_undo).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.undo_stroke(cx))))
-                    .child(ui::icon_button("b-redo", icons::redo(), "Redo stroke  ⇧⌘Z").disabled(!can_redo).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.redo_stroke(cx)))),
-            )
-            .child(self.slider(Knob::BrushSize, "Size", format!("{} px", p.brush_size.round()), true, cx))
-            .child(self.slider(Knob::Hardness, "Hardness", format!("{}%", (p.brush_hardness * 100.0).round()), true, cx))
-            .child(ui::hint("Paint on the picture: Restore brings parts back, Erase removes them. The original is never changed."));
+            .gap(px(ui::S2))
+            .child(self.slider(Knob::Feather, "Feather", format!("{} px", p.edge.feather.round()), true, cx))
+            .child(self.slider(Knob::Shift, "Shift edge", format!("{:+} px", p.edge.shift.round()), true, cx))
+            .child(ui::segmented("brush", tools))
+            .when(self.brush.is_some() || can_undo || can_redo, |d| {
+                d.child(self.slider(Knob::BrushSize, "Brush size", format!("{} px", p.brush_size.round()), true, cx))
+                    .child(self.slider(Knob::Hardness, "Hardness", format!("{}%", (p.brush_hardness * 100.0).round()), true, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().child(ui::hint("Paint on the picture.")))
+                            .child(ui::icon_button("b-undo", icons::undo(), "Undo stroke  ⌘Z").disabled(!can_undo).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.undo_stroke(cx))))
+                            .child(ui::icon_button("b-redo", icons::redo(), "Redo stroke  ⇧⌘Z").disabled(!can_redo).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.redo_stroke(cx)))),
+                    )
+            })
+            .child(div().pt(px(ui::S1)).child(Switch::new("spill").checked(p.edge.spill).label("Remove color spill").on_click(cx.listener(|t, v: &bool, _, cx| {
+                t.prefs.edge.spill = *v;
+                t.prefs_changed(cx);
+            }))));
         let formats = CutFormat::ALL
             .into_iter()
             .map(|f| {
@@ -729,10 +840,9 @@ impl Tools {
             .flex()
             .flex_col()
             .gap(px(ui::S4))
-            .child(ui::section("Model", true, model))
-            .child(ui::section("Background", false, backdrop))
-            .child(ui::section("Edge", false, edge))
-            .child(ui::section("Clean up", false, brushes))
+            .child(models)
+            .child(ui::card().p(px(ui::S3)).child(edge))
+            .child(ui::section("Behind the subject", false, backdrop))
             .child(ui::section(
                 "Save as",
                 false,
@@ -741,7 +851,7 @@ impl Tools {
                     .flex_col()
                     .gap(px(ui::S3))
                     .child(ui::segmented("cut-format", formats))
-                    .child(Switch::new("save-mask").cursor_pointer().large().checked(p.save_mask).label("Also save the mask").on_click(cx.listener(|t, v: &bool, _, cx| {
+                    .child(Switch::new("save-mask").checked(p.save_mask).label("Also save the mask").on_click(cx.listener(|t, v: &bool, _, cx| {
                         t.prefs.save_mask = *v;
                         t.prefs.save();
                         cx.notify();
@@ -752,6 +862,68 @@ impl Tools {
                         "Only the cutout is saved. Turn on to also get its black-and-white mask (_mask.png)."
                     })),
             ))
+    }
+
+    /// One background-removal model: what it costs and gives, and its download.
+    fn model_card(&self, e: Engine, cx: &mut Context<Self>) -> Stateful<Div> {
+        let current = self.prefs.engine == e;
+        let pick = move |t: &mut Self, cx: &mut Context<Self>| {
+            if t.prefs.engine != e {
+                t.prefs.engine = e;
+                t.prefs.save();
+                t.redo_cutouts(cx);
+            }
+        };
+        let (name, about) = match e {
+            Engine::Standard => ("U²-Netp", "fast, on this Mac"),
+            Engine::HighQuality => ("BiRefNet lite", "finer hair and edges"),
+            Engine::Apple => ("Apple Vision", "nothing to download"),
+        };
+        let model = e.model();
+        let size = model.map_or("Built into macOS".to_string(), |m| m.size_label());
+        let tag = (e == Engine::Standard).then(|| ui::tag("Recommended", Some(tk::accent())));
+        let loading = model.and_then(|m| self.download.as_ref().filter(|d| d.model.id == m.id));
+        let mut card = ui::info_card(name, tag, format!("{size} · {about}"), current);
+        if let Some(d) = loading {
+            card = card.child(
+                div()
+                    .pt(px(ui::S1))
+                    .flex()
+                    .items_center()
+                    .gap(px(ui::S3))
+                    .child(div().flex_1().child(ui::bar(d.fraction())))
+                    .child(div().text_size(px(tk::T12)).font_features(ui::tnum()).child(format!("{:.0}%", d.fraction() * 100.0)))
+                    .child(ui::card_button("dl-cancel", cx).label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(d) = &t.download {
+                            d.cancel();
+                        }
+                        cx.notify();
+                    }))),
+            );
+        } else if let Some(m) = model {
+            if !m.installed() {
+                let go = ui::card_button(("dl-go", e as usize), cx)
+                    .label(if m.partial() > 0 { "Resume download" } else { "Download" })
+                    .tooltip("Once, from GitHub (rembg's ONNX export), checked with SHA-256 and kept on this Mac")
+                    .on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        pick(t, cx);
+                        t.download_model(cx);
+                    }));
+                let licenses = ui::link(("credits", e as usize), "Licenses").on_click(|_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    crate::credits::open(cx)
+                });
+                card = card.child(div().pt(px(ui::S1)).flex().items_center().gap(px(ui::S3)).child(go).child(licenses));
+            } else if current {
+                card = card.child(div().pt(px(ui::S1)).flex().child(ui::danger_button("dl-delete", cx).h(px(tk::CONTROL_H)).px(px(ui::S3 + 2.0)).text_size(px(tk::T13)).label("Delete model").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    t.delete_model(m, cx)
+                }))));
+            }
+        }
+        ui::focusable(div().id(("model", e as usize)).rounded(px(tk::R_TILE)).cursor_pointer()).child(card).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| pick(t, cx)))
     }
 
     fn pdf_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -796,272 +968,302 @@ impl Tools {
         body = body
             .child(self.slider(Knob::PdfQuality, "Quality", format!("{}", s.quality), true, cx))
             .child(ui::hint("At 100, JPEGs go in untouched and screenshots losslessly. Lower re-encodes as JPEG (and downsamples past 300 dpi on paper). Transparent pictures always go in losslessly."))
-            .child(Switch::new("pdf-numbers").cursor_pointer().large().checked(s.page_numbers).label("Add page numbers").on_click(cx.listener(|t, v: &bool, _, cx| {
+            .child(Switch::new("pdf-numbers").checked(s.page_numbers).label("Add page numbers").on_click(cx.listener(|t, v: &bool, _, cx| {
                 t.prefs.pdf.page_numbers = *v;
                 t.pdf_done = None;
                 t.prefs_changed(cx);
             })))
-            .child(ui::field("Title", None, Input::new(&self.title).large()));
-        if let Some(j) = &self.pdf_job {
+            .child(ui::field("Title", None, Input::new(&self.title).rounded(px(tk::R_CONTROL))));
+        let status = if let Some(j) = &self.pdf_job {
             let v = j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32;
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(ui::S3))
-                    .child(div().flex_1().child(Progress::new("pdf-progress").value(v * 100.0).color(rgb(tk::selected()))))
-                    .child(ui::ghost_button("pdf-cancel").label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
+            Some(
+                ui::info_card(format!("Writing {:.0}%", v * 100.0), Some(ui::tag("Working", Some(tk::accent()))), plural(j.total, "page"), false)
+                    .child(div().pt(px(ui::S1)).child(ui::bar(v)))
+                    .child(div().pt(px(ui::S2)).flex().child(ui::card_button("pdf-cancel", cx).label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
                         if let Some(j) = &t.pdf_job {
                             j.cancel.store(true, Ordering::Relaxed);
                         }
                         cx.notify();
-                    }))),
-            );
-        }
-        if let Some(d) = &self.pdf_done {
-            let path = d.path.clone();
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).child(format!("{} · {}", plural(d.pages, "page"), human_size(d.bytes))))
-                    .child(ui::ghost_button("pdf-show").label("Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path))),
-            );
-            if d.bytes > pdf::WARN_BYTES {
-                body = body.child(div().text_size(px(tk::T11)).line_height(px(18.)).text_color(rgb(tk::warning())).child("Over 20 MB. Lower the quality, or pick A4 or Letter (sharper pictures are downsampled to 300 dpi) for a smaller file."));
-            }
-        }
-        ui::section("PDF", true, body)
+                    })))),
+            )
+        } else {
+            self.pdf_done.as_ref().map(|d| {
+                let path = d.path.clone();
+                let detail = if d.bytes > pdf::WARN_BYTES { "Over 20 MB. Lower the quality, or pick A4 or Letter, for a smaller file.".to_string() } else { format!("{} · {}", plural(d.pages, "page"), human_size(d.bytes)) };
+                ui::info_card("Saved", Some(ui::tag("Done", Some(tk::text_soft()))), detail, false)
+                    .child(div().pt(px(ui::S2)).flex().child(ui::paper_button("pdf-show", cx).label("Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path))))
+            })
+        };
+        div().flex().flex_col().gap(px(ui::S4)).children(status).child(ui::section("Pages", true, body))
     }
 
-    fn row(&self, it: &Item, cx: &mut Context<Self>) -> AnyElement {
+    /// What a picture's card says about it: the tag on the picture (with its dot), and the
+    /// line under its name.
+    fn card_state(&self, it: &Item) -> (SharedString, Option<u32>, String) {
+        let (good, quiet, bad) = (Some(tk::accent()), Some(tk::text_soft()), Some(tk::error()));
+        let dims = if it.dims.0 > 0 { format!("{} × {}", it.dims.0, it.dims.1) } else { human_size(it.bytes) };
+        if let Some(e) = &it.load_error {
+            return ("Can't open".into(), bad, e.clone());
+        }
+        match self.mode {
+            Mode::Compress => match &it.compressed {
+                Job::Done(_, o) if o.already_optimized => ("Already small".into(), quiet, format!("{} · kept as it is", human_size(o.before))),
+                Job::Done(_, o) => (format!("−{:.0}%", o.percent_saved()).into(), good, format!("{} → {}", human_size(o.before), human_size(o.after))),
+                Job::Failed(_, e) => ("Failed".into(), bad, e.clone()),
+                Job::Running(_) => ("Compressing…".into(), None, human_size(it.bytes)),
+                Job::Idle => ("Waiting".into(), None, human_size(it.bytes)),
+            },
+            Mode::Convert => match &it.converted {
+                Job::Done(_, o) if o.already => (format!("Already {}", o.target.label()).into(), quiet, human_size(o.before)),
+                Job::Done(_, o) => (format!("{}{}", o.target.label(), resized_note(o)).into(), good, format!("{} → {}", human_size(o.before), human_size(o.after))),
+                Job::Failed(_, e) => ("Failed".into(), bad, e.clone()),
+                Job::Running(_) => ("Converting…".into(), None, human_size(it.bytes)),
+                Job::Idle => ("Waiting".into(), None, human_size(it.bytes)),
+            },
+            Mode::Cutout => match &it.cut {
+                Cut::Ready(d) if d.low_confidence => ("No clear subject".into(), bad, "Try Apple Vision or the larger model".into()),
+                Cut::Ready(_) => ("Ready".into(), good, format!("{dims} → {}", self.prefs.cut_format.label())),
+                Cut::Failed(e) => ("Failed".into(), bad, e.clone()),
+                Cut::Running => ("Finding the subject…".into(), None, dims),
+                Cut::Idle => (if self.prefs.engine.ready() { "Waiting" } else { "Needs a model" }.into(), None, dims),
+            },
+            Mode::Pdf => (SharedString::default(), None, format!("{dims} px · {}", human_size(it.bytes))),
+        }
+    }
+
+    /// One picture of the batch: its result, how it's going, and on hover what to do with it.
+    fn card(&self, it: &Item, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let id = it.id;
         let selected = self.sel == Some(id);
-        let (status, ok): (String, Option<bool>) = if let Some(e) = &it.load_error {
-            (e.clone(), Some(false))
-        } else {
-            match self.mode {
-                Mode::Compress => match &it.compressed {
-                    Job::Done(_, o) if o.already_optimized => (format!("Already optimized · {}", human_size(o.before)), Some(true)),
-                    Job::Done(_, o) => (format!("−{:.0}% · {} → {}", o.percent_saved(), human_size(o.before), human_size(o.after)), Some(true)),
-                    Job::Failed(_, e) => (format!("Failed: {e}"), Some(false)),
-                    Job::Running(_) => (format!("{} · compressing…", human_size(it.bytes)), None),
-                    Job::Idle => (human_size(it.bytes), None),
-                },
-                Mode::Cutout => match &it.cut {
-                    Cut::Ready(d) if d.low_confidence => ("No clear subject".into(), Some(false)),
-                    Cut::Ready(d) => (format!("Ready · {}", d.engine.label()), Some(true)),
-                    Cut::Failed(e) => (format!("Failed: {e}"), Some(false)),
-                    Cut::Running => ("Removing the background…".into(), None),
-                    Cut::Idle => (if self.prefs.engine.ready() { "Waiting".into() } else { "Needs a model".into() }, None),
-                },
-                Mode::Convert => match &it.converted {
-                    Job::Done(_, o) if o.already => (format!("Already {} · {}", o.target.label(), human_size(o.before)), Some(true)),
-                    // The name already says what it was.
-                    Job::Done(_, o) => (format!("{}{} · {} → {}", o.target.label(), resized_note(o), human_size(o.before), human_size(o.after)), Some(true)),
-                    Job::Failed(_, e) => (format!("Failed: {e}"), Some(false)),
-                    Job::Running(_) => (format!("{} · converting…", human_size(it.bytes)), None),
-                    Job::Idle => (human_size(it.bytes), None),
-                },
-                Mode::Pdf => (format!("{} × {} px · {}", it.dims.0, it.dims.1, human_size(it.bytes)), None),
-            }
+        let ready = self.result_ready(it);
+        let (state, dot, detail) = self.card_state(it);
+        let picture = match (&it.cut, self.mode) {
+            (Cut::Ready(d), Mode::Cutout) => Some(d.thumb.clone()),
+            _ => it.thumb.clone(),
         };
-        let ready = match self.mode {
-            Mode::Compress => matches!(it.compressed, Job::Done(..)),
-            Mode::Convert => matches!(&it.converted, Job::Done(_, o) if !o.already),
-            Mode::Cutout => matches!(it.cut, Cut::Ready(_)),
-            Mode::Pdf => false,
-        };
-        let rows = self.list_rows.clone();
-        let small = |b: gpui_kit::component::button::Button| b.size(px(32.)).ghost();
+        let group: SharedString = format!("tool-card-{id}").into();
+        let disc = |key: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| ui::disc_button((key, id as usize), icon, tip, cx).size(px(tk::CONTROL_H)).bg(rgb(tk::void()));
         let actions = div()
+            .absolute()
+            .top(px(ui::S2 + 2.0))
+            .right(px(ui::S2 + 2.0))
             .flex()
-            .flex_none()
-            .gap(px(2.))
-            .when(matches!(self.mode, Mode::Compress | Mode::Convert), |d| {
-                d.child(small(ui::icon_button(("cmp", id as usize), icons::eye(), "Compare")).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    t.select(id, cx);
-                })))
-            })
+            .gap(px(ui::S1 + 2.0))
+            .opacity(0.0)
+            .group_hover(group.clone(), |d| d.opacity(1.0))
             .when(self.mode == Mode::Cutout && ready, |d| {
-                d.child(small(ui::icon_button(("to-editor", id as usize), icons::edit(), if self.return_to.is_some() { "Add to the editor as a layer" } else { "Open in the editor" })).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                d.child(disc("to-editor", icons::edit(), if self.return_to.is_some() { "Add to the editor as a layer" } else { "Open in the editor" }).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     t.send_cutout(id, false, cx);
                 })))
-                .child(small(ui::icon_button(("to-bg", id as usize), icons::background(), "Use as a background")).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                .child(disc("to-bg", icons::background(), "Use as a background").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     t.send_cutout(id, true, cx);
                 })))
             })
-            .when(self.mode != Mode::Pdf, |d| {
-                d.child(small(ui::icon_button(("save", id as usize), icons::save(), "Save next to the original")).disabled(!ready).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+            .when(ready, |d| {
+                d.child(disc("save", icons::save(), "Save next to the original").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     t.save_item(id, None, cx);
                 })))
-                .child(small(ui::icon_button(("copy", id as usize), icons::copy(), "Copy")).disabled(!ready).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+                .child(disc("copy", icons::copy(), "Copy").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     t.copy_item(id, cx);
                 })))
             })
-            .child(small(ui::icon_button(("remove", id as usize), icons::close(), "Remove from the list")).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+            .child(disc("remove", icons::close(), "Take out of the batch").on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 t.remove_item(id, cx);
             })));
+        let frame = div()
+            .relative()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(tk::R_TILE))
+            .overflow_hidden()
+            .bg(rgb(tk::card()))
+            .children(picture.map(|t| img(t).absolute().inset_0().size_full().rounded(px(tk::R_TILE)).object_fit(ObjectFit::Cover)))
+            .child(div().absolute().inset_0().rounded(px(tk::R_TILE)).bg(tk::scrim(0.4)).opacity(0.0).group_hover(group.clone(), |d| d.opacity(1.0)))
+            .child(div().absolute().left(px(ui::S2)).bottom(px(ui::S2)).child(ui::tag(state, dot)))
+            .child(actions)
+            .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(tk::R_TILE)).border_2().border_color(rgb(tk::accent()))));
+        ui::focusable(div().id(("item", id as usize)).group(group).w(px(w)).flex().flex_col().rounded(px(tk::R_TILE)).cursor_pointer())
+            .child(frame)
+            .child(
+                div()
+                    .pt(px(ui::S2))
+                    .px(px(ui::S1))
+                    .child(div().text_size(px(tk::T13)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).truncate().child(it.name.clone()))
+                    .child(div().text_size(px(tk::T12)).line_height(px(17.)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(detail)),
+            )
+            .on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.select(id, cx)))
+            .into_any_element()
+    }
+
+    /// The pictures in as many columns as fit, each going to the shortest one.
+    fn cards(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let n = ((width + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor().max(1.0) as usize;
+        let w = ((width - CARD_GAP * (n - 1) as f32) / n as f32).floor();
+        let mut columns: Vec<(f32, Vec<AnyElement>)> = (0..n).map(|_| (0.0, Vec::new())).collect();
+        for it in &self.items {
+            let shape = if it.dims.0 > 0 { it.dims.0 as f32 / it.dims.1 as f32 } else { 4.0 / 3.0 };
+            let h = (w / shape.clamp(0.7, 1.9)).round();
+            let to = (0..n).min_by(|&a, &b| columns[a].0.total_cmp(&columns[b].0)).unwrap_or(0);
+            columns[to].1.push(self.card(it, w, h, cx));
+            columns[to].0 += h + 54.0;
+        }
+        div().flex().items_start().gap(px(CARD_GAP)).children(columns.into_iter().map(|(_, c)| div().w(px(w)).flex_none().flex().flex_col().gap(px(ui::S4)).children(c)))
+    }
+
+    /// A page of the PDF: drag it by its grip to move it.
+    fn row(&self, n: usize, it: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let id = it.id;
+        let selected = self.sel == Some(id);
+        let (_, _, detail) = self.card_state(it);
+        let rows = self.list_rows.clone();
         let dragging = self.drag_page.is_some_and(|d| d.0 == id);
         ui::focusable(
-            div()
+            ui::card()
                 .id(("item", id as usize))
                 .relative()
                 .flex()
                 .items_center()
                 .gap(px(ui::S3))
-                .p(px(ui::S2))
-                .rounded(px(tk::R_CONTROL + 4.0))
+                .p(px(ui::S2 + 2.0))
                 .cursor_pointer()
                 .border_2()
-                .border_color(if selected { gpui_kit::Hsla::from(rgb(tk::selected())) } else { tk::ink(0.0) })
+                .border_color(if selected { gpui_kit::Hsla::from(rgb(tk::accent())) } else { tk::ink(0.0) })
                 .hover(|d| d.bg(rgb(tk::raised())))
                 .when(dragging, |d| d.opacity(0.5)),
         )
         .child(canvas(move |b, _, _| rows.borrow_mut().push((id, b)), |_, _, _, _| {}).absolute().size_full())
-        .when(self.mode == Mode::Pdf, |d| {
-            d.child(
-                div()
-                    .id(("grip", id as usize))
-                    .flex_none()
-                    .cursor_grab()
-                    .child(icons::grip().size(px(tk::ICON_SM)).text_color(rgb(tk::text_faint())))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            t.drag_page = Some((id, f32::from(ev.position.y)));
-                            cx.notify();
-                        }),
-                    ),
-            )
-        })
         .child(
-            div()
-                .size(px(48.))
-                .flex_none()
-                .rounded(px(tk::R_CONTROL))
-                .overflow_hidden()
-                .bg(rgb(tk::raised()))
-                .children(it.thumb.clone().map(|t| ui::image_fill(t, tk::R_CONTROL))),
+            div().id(("grip", id as usize)).flex_none().cursor_grab().child(icons::dots().size(px(tk::ICON_SM)).text_color(rgb(tk::text_soft()))).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    t.drag_page = Some((id, f32::from(ev.position.y)));
+                    cx.notify();
+                }),
+            ),
         )
+        .child(div().w(px(22.)).flex_none().text_size(px(tk::T12)).font_weight(FontWeight::SEMIBOLD).font_features(ui::tnum()).text_color(rgb(tk::accent())).child(format!("{n:02}")))
+        .child(div().size(px(48.)).flex_none().rounded(px(tk::R_CONTROL)).overflow_hidden().bg(rgb(tk::raised())).children(it.thumb.clone().map(|t| ui::image_fill(t, tk::R_CONTROL))))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().text_size(px(tk::T13)).font_weight(FontWeight::SEMIBOLD).truncate().child(it.name.clone()))
-                .child(
-                    div()
-                        .text_size(px(tk::T11))
-                        .font_features(ui::tnum())
-                        .truncate()
-                        .text_color(match ok {
-                            Some(false) => rgb(tk::warning()),
-                            _ => rgb(tk::text_soft()),
-                        })
-                        .child(status),
-                ),
+                .child(div().text_size(px(tk::T14)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).truncate().child(it.name.clone()))
+                .child(div().text_size(px(tk::T12)).line_height(px(17.)).font_features(ui::tnum()).text_color(rgb(tk::text_soft())).truncate().child(detail)),
         )
-        .child(actions)
+        .child(ui::icon_button(("remove", id as usize), icons::close(), "Take out of the PDF").size(px(tk::CONTROL_H)).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            t.remove_item(id, cx);
+        })))
         .on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.select(id, cx)))
         .into_any_element()
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> Div {
-        self.list_rows.borrow_mut().clear();
-        let title = match self.mode {
-            Mode::Pdf => format!("Pages ({})", self.items.len()),
-            _ => format!("Pictures ({})", self.items.len()),
-        };
-        let mut body = div().flex().flex_col().gap(px(2.));
-        if self.items.is_empty() {
-            body = body.child(ui::hint("Nothing here yet. Drop pictures anywhere in this window."));
-        }
-        for it in &self.items {
-            body = body.child(self.row(it, cx));
-        }
-        if self.mode == Mode::Pdf && self.items.len() > 1 {
-            body = body.child(div().pt(px(ui::S2)).child(ui::hint("Drag the handles to reorder the pages.")));
-        }
+    /// How the batch is going (with Cancel), or what it came to.
+    fn progress(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let line = div().flex().items_center().gap(px(ui::S3)).text_size(px(tk::T13)).font_features(ui::tnum());
         if let Some(b) = &self.batch {
-            let done = b.done.load(Ordering::Relaxed);
-            body = body.child(
-                div()
-                    .pt(px(ui::S3))
-                    .flex()
-                    .items_center()
-                    .gap(px(ui::S3))
-                    .child(div().flex_1().flex().flex_col().gap(px(ui::S1)).child(div().text_size(px(tk::T11)).text_color(rgb(tk::text_soft())).child(format!("{} {} of {}", b.label, (done + 1).min(b.total), b.total))).child(Progress::new("batch").value(done as f32 / b.total.max(1) as f32 * 100.0).color(rgb(tk::selected()))))
-                    .child(ui::ghost_button("batch-cancel").label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.cancel_batch(cx)))),
+            let done = b.done.load(Ordering::Relaxed).min(b.total);
+            return Some(
+                line.child(div().w(px(140.)).child(ui::bar(done as f32 / b.total.max(1) as f32)))
+                    .child(format!("{done} of {} {}", b.total, if b.label == "Saving" { "saved" } else { "done" }))
+                    .child(ui::link("batch-cancel", "Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.cancel_batch(cx)))),
             );
         }
-        ui::section(title, false, body)
+        // The sizes before and after, over what's finished.
+        let (before, after) = self.items.iter().fold((0u64, 0u64), |(b, a), it| match (self.mode, &it.compressed, &it.converted) {
+            (Mode::Compress, Job::Done(_, o), _) => (b + o.before, a + o.after),
+            (Mode::Convert, _, Job::Done(_, o)) if !o.already => (b + o.before, a + o.after),
+            _ => (b, a),
+        });
+        (before > 0).then(|| {
+            let saved = (1.0 - after as f64 / before as f64) * 100.0;
+            line.child(div().text_color(rgb(tk::text_soft())).child(format!("{} → {}", human_size(before), human_size(after))))
+                .when(saved >= 1.0, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("−{saved:.0}%"))))
+        })
+    }
+
+    fn batch_section(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.list_rows.borrow_mut().clear();
+        let width = f32::from(window.viewport_size().width) - crate::nav::width(window) - tk::ASIDE_W - 2.0 * tk::PAGE_X;
+        let pdf = self.mode == Mode::Pdf;
+        let (over, title) = if pdf { ("Pages", "In this PDF") } else { ("Pictures", "In this batch") };
+        let head = div()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(px(ui::S4))
+            .pb(px(ui::S4))
+            .child(div().child(ui::eyebrow(over)).child(ui::heading(title)))
+            .children(if pdf { (self.items.len() > 1).then(|| div().child(ui::hint("Drag a page by its dots to move it"))) } else { self.progress(cx) });
+        let body = if self.items.is_empty() {
+            self.drop_zone(cx).into_any_element()
+        } else if pdf {
+            div().flex().flex_col().gap(px(ui::S2)).children(self.items.iter().enumerate().map(|(i, it)| self.row(i + 1, it, cx))).into_any_element()
+        } else {
+            self.cards(width, cx).into_any_element()
+        };
+        div().id("batch").flex_1().min_w_0().h_full().overflow_y_scroll().px(px(tk::PAGE_X)).pt(px(ui::S6)).pb(px(ui::S6)).child(head).child(body)
+    }
+
+    /// Where pictures go when there are none yet; a click chooses files.
+    fn drop_zone(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        ui::focusable(
+            div()
+                .id("drop-zone")
+                .h(px(200.))
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(ui::S1 + 2.0))
+                .rounded(px(tk::R_TILE))
+                .border_1()
+                .border_dashed()
+                .border_color(ui::hairline_strong())
+                .cursor_pointer()
+                .hover(|d| d.border_color(rgb(tk::PAPER_SOFT))),
+        )
+        .child(div().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).child("Drop pictures here, paste with ⌘V, or click to choose"))
+        .child(div().text_size(px(tk::T13)).text_color(rgb(tk::text_soft())).child("PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF or BMP"))
+        .on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx)))
     }
 }
+
+/// The batch's columns: at least this wide, this far apart.
+const CARD_MIN: f32 = 220.0;
+const CARD_GAP: f32 = 16.0;
 
 impl Render for Tools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for img in self.stale.drain(..) {
             let _ = window.drop_image(img);
         }
-        let store = self.stage.clone();
-        let stage_body = if self.items.is_empty() {
-            self.drop_zone(cx).into_any_element()
-        } else {
-            match self.mode {
-                Mode::Compress | Mode::Convert => self.compare_stage(window, cx),
-                Mode::Cutout => self.cutout_stage(window, cx),
-                Mode::Pdf => self.pdf_stage(cx),
-            }
-        };
-        let cursor = if self.mode == Mode::Cutout && self.brush.is_some() {
-            gpui_kit::CursorStyle::Crosshair
-        } else if matches!(self.mode, Mode::Compress | Mode::Convert) && self.compare.as_ref().is_some_and(|c| c.mode == self.mode) {
-            gpui_kit::CursorStyle::ResizeLeftRight
-        } else {
-            gpui_kit::CursorStyle::Arrow
-        };
-        let stage = div()
-            .id("stage")
-            .flex_1()
-            .min_w_0()
-            .relative()
-            .rounded(px(tk::R_STAGE))
-            .bg(rgb(tk::surface()))
-            .border_1()
-            .border_color(ui::hairline())
-            .overflow_hidden()
-            .cursor(cursor)
-            .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
-            .child(stage_body)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
-            .on_scroll(cx.listener(Self::on_scroll));
         let settings = match self.mode {
             Mode::Compress => self.compress_settings(cx),
             Mode::Convert => self.convert_settings(cx),
             Mode::Cutout => self.cutout_settings(cx),
             Mode::Pdf => self.pdf_settings(cx),
         };
-        let side = div().id("side").w(px(tk::PANEL_W + 40.0)).flex_none().h_full().overflow_y_scrollbar().child(div().flex().flex_col().gap(px(ui::S4)).pb(px(ui::S6)).child(settings).child(self.list(cx)));
+        let aside = ui::aside("tool-settings", ui::heading("Settings"), None::<Div>, settings);
         let toast = self.toast.as_ref().map(|(text, ok, at)| {
             ui::toast_layer(
                 ("tool-toast", at.elapsed().as_nanos() as usize & 0xffff),
-                ui::toast_pill().child(div().size(px(8.)).rounded_full().bg(rgb(if *ok { tk::success() } else { tk::warning() }))).child(text.clone()).child(div().w(px(ui::S2))),
+                ui::toast_pill().child(div().size(px(8.)).rounded_full().bg(rgb(if *ok { tk::success() } else { tk::error() }))).child(text.clone()).child(div().w(px(ui::S2))),
             )
         });
-        div()
+        let page = div()
             .id("tools")
             .track_focus(&self.focus)
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .relative()
             .flex()
             .flex_col()
@@ -1074,8 +1276,11 @@ impl Render for Tools {
             .drag_over::<ExternalPaths>(|d, _, _, _| d.bg(ui::accent_tint()))
             .on_drop(cx.listener(|t, paths: &ExternalPaths, _, cx| t.add_paths(paths.paths().to_vec(), cx)))
             .child(self.header(cx))
-            .child(div().flex_1().min_h_0().flex().gap(px(ui::S4)).px(px(ui::S6)).pb(px(ui::S6)).child(stage).child(side))
-            .children(toast)
-            .with_animation("tools-in", ui::enter(), |el, t| el.opacity(t))
+            .child(self.hero(window, cx))
+            .child(ui::split_page(self.batch_section(window, cx), aside))
+            .children(toast);
+        // In a window of its own it brings the sidebar along.
+        let nav = (!self.embedded).then(|| crate::nav::sidebar(Some(crate::nav::Page::Tools), true, window, cx));
+        div().size_full().flex().bg(rgb(tk::void())).text_color(rgb(tk::text())).font_family(tk::font()).children(nav).child(page)
     }
 }

@@ -421,7 +421,7 @@ pub fn canvas_preview(
 }
 
 /// The preview's corner radius (the stage it sits in is rounded the same).
-pub const STAGE_RADIUS: f32 = crate::theme::R_STAGE;
+pub const STAGE_RADIUS: f32 = crate::theme::R_PANEL;
 
 /// A full-size layer, rounded to the stage: GPUI clips children to a square box, so a
 /// rounded parent alone would leave square image corners.

@@ -158,15 +158,20 @@ pub fn install(shortcut: &str) {
                 send_int(mi, c"setKeyEquivalentModifierMask:", mods);
             }
         };
-        let _ = shortcut; // the hotkey follows the Shots tab's mode, so it isn't shown on either
-        add("Capture full screen", Action::ShotFull, "", 0);
-        add("Capture region", Action::ShotRegion, "", 0);
-        add("Edit an image", Action::EditImage, "", 0);
+        let _ = shortcut; // the hotkey follows the screenshot mode, so it isn't shown on either
+        let separator = || send1(menu, c"addItem:", send0(class(c"NSMenuItem"), c"separatorItem"));
         add("Record screen", Action::Record, "", 0);
-        send1(menu, c"addItem:", send0(class(c"NSMenuItem"), c"separatorItem"));
-        add("Open Clippy", Action::Open, "", 0);
-        send1(menu, c"addItem:", send0(class(c"NSMenuItem"), c"separatorItem"));
-        add("Quit Clippy", Action::Quit, "q", 1 << 20);
+        add("Capture region", Action::ShotRegion, "", 0);
+        add("Capture full screen", Action::ShotFull, "", 0);
+        add("Edit an image…", Action::EditImage, "", 0);
+        separator();
+        add("Open Clipper", Action::Open, "", 0);
+        add("Quit Clipper", Action::Quit, "q", 1 << 20);
+        separator();
+        // A line of text, not a choice: no action, so it's drawn disabled.
+        let fi: extern "C" fn(Id, Id, Id, Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let note = fi(menu, sel(c"addItemWithTitle:action:keyEquivalent:"), nsstring("With the window closed, camera and microphone stay off"), std::ptr::null_mut(), nsstring(""));
+        send_int(note, c"setEnabled:", 0);
         send1(item, c"setMenu:", menu);
 
         // Living in the menu bar with no window, macOS App Nap throttles Clipper's timers, so

@@ -26,7 +26,7 @@ pub const COUNTDOWNS: [u8; 3] = [0, 3, 5];
 /// Text size range and default (px).
 pub const SIZE_MIN: f32 = 18.0;
 pub const SIZE_MAX: f32 = 48.0;
-pub const SIZE_DEFAULT: f32 = 28.0;
+pub const SIZE_DEFAULT: f32 = 22.0;
 pub const SIZE_STEP: f32 = 2.0;
 pub const LINE_HEIGHT: f32 = 1.45;
 /// Opacity range for the lines above the reading line. The low end keeps 7:1 contrast on
@@ -54,7 +54,7 @@ impl Default for Settings {
         Self {
             wpm: scroll::WPM_DEFAULT,
             text_size: SIZE_DEFAULT,
-            align: Align::Left,
+            align: Align::Center,
             dim: 0.65,
             width: crate::island::layout::WIDTH_DEFAULT,
             countdown: 3,
