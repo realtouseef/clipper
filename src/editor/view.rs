@@ -686,6 +686,11 @@ pub fn add_layer(editor: &std::path::Path, picture: PathBuf, cx: &mut App) -> bo
     true
 }
 
+/// Whether `picture` has an editor window open.
+pub fn is_open(picture: &std::path::Path, cx: &App) -> bool {
+    cx.try_global::<Open>().and_then(|o| o.0.get(picture)).is_some_and(|(_, v)| v.upgrade().is_some())
+}
+
 /// Opens the editor for a screenshot (or brings its window forward).
 pub fn open(path: PathBuf, cx: &mut App) {
     open_with(path, false, cx)

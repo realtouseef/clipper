@@ -201,10 +201,10 @@ impl Tools {
                     self.remove_item(id, cx);
                 }
             }
-            "up" | "down" => {
+            "up" | "down" | "left" | "right" => {
                 let k = self.sel.and_then(|id| self.items.iter().position(|i| i.id == id));
                 let next = match (k, ks.key.as_str()) {
-                    (Some(k), "up") => k.checked_sub(1),
+                    (Some(k), "up" | "left") => k.checked_sub(1),
                     (Some(k), _) => (k + 1 < self.items.len()).then_some(k + 1),
                     (None, _) => (!self.items.is_empty()).then_some(0),
                 };
@@ -214,9 +214,7 @@ impl Tools {
                 }
             }
             "escape" => {
-                self.brush = None;
-                self.big = false;
-                cx.notify();
+                self.enlarge(false, cx);
             }
             _ => return,
         }
@@ -246,10 +244,15 @@ impl Tools {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let n = self.items.len();
-        let title = match n {
-            0 => self.mode.label().to_string(),
-            n => format!("{} · {}", self.mode.label(), plural(n, "picture")),
+        let mode = self.mode.label();
+        let title = match (self.selected().filter(|_| self.big), n) {
+            // The larger preview is about one picture.
+            (Some(it), 1) => ui::page_title(mode, it.name.clone()),
+            (Some(it), n) => ui::page_title(format!("{mode} · {} of {n}", self.items.iter().position(|i| i.id == it.id).unwrap_or(0) + 1), it.name.clone()),
+            (None, 0) => ui::page_title("Image tools", mode),
+            (None, n) => ui::page_title("Image tools", format!("{mode} · {}", plural(n, "picture"))),
         };
+        let back = ui::disc_button("tools-back", icons::back_arrow(), self.back_tip(cx), cx).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.back(cx)));
         let add = ui::secondary_button("add").label("Add pictures").tooltip("Add pictures  ⌘O").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.choose_files(cx)));
         // The PDF is one file: its Save is on the hero.
         // Background removal has nothing to save until a model is picked and there.
@@ -257,22 +260,51 @@ impl Tools {
         let all = (self.mode != Mode::Pdf).then(|| {
             ui::primary_button("save-all").h(px(tk::BUTTON_M)).label("Save all").tooltip("Save every result into a folder  ⌘S").disabled(!ready).on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.save_all(cx)))
         });
-        ui::page_header(ui::page_title("Image tools", title), div().flex().items_center().gap(px(ui::S4)).child(add).children(all))
+        // With the batch out of sight, how its work is going (and Cancel) is up here.
+        let running = (self.big && self.batch.is_some()).then(|| self.progress(cx)).flatten();
+        ui::page_header(div().flex().min_w_0().items_center().gap(px(ui::S3)).child(back).child(title), div().flex().items_center().gap(px(ui::S4)).children(running).child(add).children(all))
+    }
+
+    /// The larger preview: it fills the page beside the settings, which keep the page's height
+    /// too. Under it, the batch to pick from and the selected picture's actions.
+    fn big_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        const THUMB: f32 = 52.0;
+        let strip = (self.items.len() > 1).then(|| {
+            div().id("strip").flex_1().min_w_0().flex().gap(px(ui::S1)).p(px(ui::S1)).m(px(-ui::S1)).overflow_x_scroll().track_scroll(&self.strip).children(self.items.iter().map(|it| {
+                let id = it.id;
+                let picture = div().size_full().rounded(px(ui::SWATCH_FILL_R)).when(it.thumb.is_none(), |d| d.bg(rgb(tk::card()))).children(it.thumb.clone().map(|t| ui::image_cover(t, ui::SWATCH_FILL_R).into_any_element()));
+                ui::swatch(("strip", id as usize), self.sel == Some(id), picture)
+                    .size(px(THUMB))
+                    .flex_none()
+                    .tooltip(crate::tip_owned(it.name.clone()))
+                    .on_click(cx.listener(move |t, _: &ClickEvent, _, cx| t.select(id, cx)))
+            }))
+        });
+        let actions = div().flex_none().ml_auto().flex().items_center().gap(px(ui::S2 + 2.0)).children(self.hero_actions(cx));
+        div()
+            .flex_1()
+            .min_w_0()
+            .mx(px(tk::PAGE_X))
+            .my(px(ui::S6))
+            .p(px(ui::S5))
+            .rounded(px(tk::R_PANEL))
+            .bg(rgb(tk::hero()))
+            .flex()
+            .flex_col()
+            .gap(px(ui::S4))
+            .child(self.stage(window, cx).flex_1().min_h_0())
+            .child(div().flex_none().flex().items_center().gap(px(ui::S5)).children(strip).child(actions))
     }
 
     /// The preview, what this page promises with the selected picture's actions, and the four
-    /// tools. `big` gives the preview all of it.
+    /// tools.
     fn hero(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let vp = window.viewport_size();
         let hero_w = f32::from(vp.width) - crate::nav::width(window) - 2.0 * tk::PAGE_X;
         let vh = f32::from(vp.height);
-        let big = self.big && !self.items.is_empty();
-        let hero_h = if big { (vh - tk::HEADER_H - 2.0 * ui::S7 - 170.0).max(320.0) } else { (vh * 0.34).clamp(296.0, 440.0) };
+        let hero_h = (vh * 0.34).clamp(296.0, 440.0);
         let hero = ui::hero().h(px(hero_h)).pl(px(ui::HERO_PAD)).gap(px(ui::S7));
         let side = hero_h - 2.0 * ui::HERO_PAD;
-        if big {
-            return hero.child(self.stage(window, cx).h(px(side)).flex_1().min_w_0()).pr(px(ui::HERO_PAD));
-        }
         // As many tiles as leave the preview its room; the rest scroll, the next one peeking.
         const TEXT: f32 = 226.0;
         let tile = ui::TILE_W + ui::S4;
@@ -360,19 +392,15 @@ impl Tools {
         };
         let size = (!self.items.is_empty()).then(|| {
             let (icon, tip) = if self.big { (icons::collapse(), "Smaller preview  esc") } else { (icons::expand(), "Larger preview") };
-            div().absolute().bottom(px(ui::S2 + 2.0)).right(px(ui::S2 + 2.0)).child(ui::image_button(
+            // A press on it isn't one on the picture (that would move the line, or paint).
+            let place = div().absolute().bottom(px(ui::S2 + 2.0)).right(px(ui::S2 + 2.0)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            place.child(ui::image_button(
                 "stage-size",
                 icon,
                 tip,
                 ui::OnImage::Dark,
                 false,
-                cx.listener(|t, _: &ClickEvent, _, cx| {
-                    t.big = !t.big;
-                    if !t.big {
-                        t.brush = None;
-                    }
-                    cx.notify();
-                }),
+                cx.listener(|t, _: &ClickEvent, _, cx| t.enlarge(!t.big, cx)),
                 cx,
             ))
         });
@@ -383,7 +411,19 @@ impl Tools {
             .bg(rgb(tk::void()))
             .overflow_hidden()
             .cursor(cursor)
-            .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        // What's inside is placed by this size: draw it again when it changed.
+                        if store.replace(b).size != b.size {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(body)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -536,13 +576,15 @@ impl Tools {
         let (dw, dh) = (cw as f32 / k, ch as f32 / k);
         let (ox, oy) = ((sw - dw) / 2.0, (sh - dh) / 2.0);
         let line = (self.reveal * sw).clamp(ox, ox + dw);
+        // Where the picture reaches the preview's edges it has its corners.
+        let corner = px(if dw + 1.0 >= sw || dh + 1.0 >= sh { tk::R_TILE } else { 0.0 });
         let note = div().h(px(24.)).px(px(ui::S2 + 2.0)).flex().items_center().rounded_full().bg(tk::scrim(0.72)).text_size(px(tk::T11)).text_color(rgb(tk::WHITE));
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .child(img(before).absolute().left(px(ox)).top(px(oy)).w(px(dw)).h(px(dh)).object_fit(ObjectFit::Fill))
-            .child(div().absolute().left(px(line)).top(px(oy)).w(px((ox + dw - line).max(0.0))).h(px(dh)).overflow_hidden().child(img(after).absolute().left(px(ox - line)).top_0().w(px(dw)).h(px(dh)).object_fit(ObjectFit::Fill)))
+            .child(img(before).absolute().left(px(ox)).top(px(oy)).w(px(dw)).h(px(dh)).rounded(corner).object_fit(ObjectFit::Fill))
+            .child(div().absolute().left(px(line)).top(px(oy)).w(px((ox + dw - line).max(0.0))).h(px(dh)).overflow_hidden().child(img(after).absolute().left(px(ox - line)).top_0().w(px(dw)).h(px(dh)).rounded(corner).object_fit(ObjectFit::Fill)))
             .children(Self::split_line(line, oy, dh))
             .children(Self::split_labels(before_label, after_label))
             .child(div().absolute().bottom(px(ui::S3)).left_0().right_0().flex().justify_center().child(note.child(status.unwrap_or_else(|| "100% · drag to compare · scroll to look around".into()))))
@@ -792,8 +834,7 @@ impl Tools {
                 // Picking a brush opens the big preview to paint on; again puts it down.
                 let on: ui::OnClick = Box::new(cx.listener(move |t, _: &ClickEvent, _, cx| {
                     t.brush = (t.brush != Some(b)).then_some(b);
-                    t.big = t.brush.is_some();
-                    cx.notify();
+                    t.enlarge(t.brush.is_some(), cx);
                 }));
                 (SharedString::from(label), self.brush == Some(b), on)
             })
@@ -1276,8 +1317,13 @@ impl Render for Tools {
             .drag_over::<ExternalPaths>(|d, _, _, _| d.bg(ui::accent_tint()))
             .on_drop(cx.listener(|t, paths: &ExternalPaths, _, cx| t.add_paths(paths.paths().to_vec(), cx)))
             .child(self.header(cx))
-            .child(self.hero(window, cx))
-            .child(ui::split_page(self.batch_section(window, cx), aside))
+            .map(|d| {
+                if self.big && !self.items.is_empty() {
+                    d.child(div().flex_1().min_h_0().flex().child(self.big_stage(window, cx)).child(aside))
+                } else {
+                    d.child(self.hero(window, cx)).child(ui::split_page(self.batch_section(window, cx), aside))
+                }
+            })
             .children(toast);
         // In a window of its own it brings the sidebar along.
         let nav = (!self.embedded).then(|| crate::nav::sidebar(Some(crate::nav::Page::Tools), true, window, cx));

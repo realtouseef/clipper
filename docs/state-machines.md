@@ -50,6 +50,7 @@ struct) and add it here.
 | Export estimate (`estimate`) and estimating (`estimating`) | Both at once is meaningful: the old sizes stay visible while new ones are worked out. |
 | Editor export estimate (`editor::view::Estimate` `want` / `have`) | Same reason: the last size stays visible, marked "updating", while the one for the new settings or edit is computed. |
 | Model download (`tools.download`) and cutouts | A model can download while other pictures are compressed or cut out with an installed engine. |
+| Larger preview (`Tools::big`) and `Tools::brush` | Comparing uses the larger preview without a brush. A brush needs it, though: both change through `Tools::enlarge`, and closing the preview puts the brush down. |
 | `playing` and `audio_restart` | `audio_restart` is a one-shot "restart audio at the playhead on the next tick" signal, not a phase. |
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off; a recording opens the island (and its countdown) only when that is `Some`. |

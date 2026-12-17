@@ -6,104 +6,118 @@
 
 **Record your screen, edit it into a polished clip, and annotate screenshots, all on your Mac.**
 
-Vertical (9:16) and landscape (16:9) screen recordings with a camera that follows your cursor, automatic zooms, webcam layouts, local captions, trim and cut, and a full screenshot editor with callouts, arrows and image merging. Native, fast, and private: nothing leaves your Mac.
+Free and open source · macOS 15+ · Apple Silicon
 
-macOS 15+ · Apple Silicon · Free and open source
+[**Download**](../../releases/latest) · [Features](#features) · [Quick start](#quick-start) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
 
 </div>
 
----
+![Clipper's Library: recordings and screenshots, with buttons to record the screen or take a screenshot](docs/screenshots/00-hero.png)
 
 ## Contents
 
-- [What it does](#what-it-does)
+- [Features](#features): [Record](#record) · [Edit](#edit) · [Captions](#captions) · [Export](#export) · [Screenshots](#screenshots) · [Image tools](#image-tools) · [Teleprompter](#teleprompter) · [Out of your way](#out-of-your-way) · [Privacy](#privacy)
 - [Install](#install)
 - [First launch and permissions](#first-launch-and-permissions)
 - [Quick start](#quick-start)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Where your files go](#where-your-files-go)
-- [Privacy](#privacy)
 - [Build from source](#build-from-source)
 - [Project layout](#project-layout)
 - [Contributing](#contributing)
 - [Credits and license](#credits-and-license)
 
-## What it does
+## Features
 
-### Screen recording
+### Record
 
-- **Record** a whole display or a region you select, plus your microphone and webcam (each on its own track, so you can change the layout after recording).
-- **A small control bar** while recording: time, Stop, Pause/Resume, Mute and Webcam on/off. Clipper's own windows are never in the recording.
-- **Pause and resume** without gaps or freezes in the final video; muting records silence, so audio stays in sync.
-- **A live webcam bubble** while you record, which you can place anywhere afterwards.
+![The Record page: pick vertical or landscape, choose a source, then record](docs/screenshots/01-record.png)
 
-### Editing a recording
+- **Any source:** a whole display or a region you select, at 30 or 60 fps.
+- **Vertical or landscape:** 9:16 for TikTok, Shorts and Reels, or 16:9 for YouTube, LinkedIn and X, at 1080p or 720p. You can switch after recording too.
+- **Microphone and webcam** are recorded on their own tracks, so you can change the layout later.
+- **Pause and resume** with no gap or freeze in the video. Muting records silence, so the audio stays in sync.
 
-- **Format:** 9:16 for TikTok, YouTube Shorts and Instagram/Facebook Reels, or 16:9 for YouTube, LinkedIn and X, at 1080p or 720p. Switch at any time, also after recording.
-- **Camera that follows your cursor:** it stays still while you work and moves only when the cursor reaches the edge, so viewers never lose it.
-- **Zooms:** added automatically around your clicks, or by hand on the timeline. Each one follows the cursor or holds a fixed point, at 1.25× to 3×.
-- **Webcam layouts:** a circle or a card (square, portrait or wide) in any corner, or a split screen. The webcam always fills its frame; drag it on the preview to move it, or a corner (or the split's edge) to resize it.
-- **Trim and cut:**
-  - drag the clip's ends, split at the playhead, delete a part
-  - unlimited undo
-  - 15 ms audio crossfades, so there are no pops at a cut
-  - your original recording is never modified
-- **Timeline:** thumbnails and an audio waveform to spot mistakes and silence, with your zooms, captions and blurs in rows under the clip.
-- **Captions:**
-  - transcribed on your Mac (whisper.cpp), never uploaded
-  - editable line by line
-  - styled: font, colors, outline, pill, word highlight, position
+### Edit
+
+![The editor with a vertical recording: preview, transcript and timeline](docs/screenshots/02-editor-vertical.png)
+
+- **A camera that follows your cursor.** It stays still while you work and moves only when the cursor nears the edge, so viewers never lose it.
+- **Zooms** land on your clicks automatically, or add them by hand. Each one follows the cursor or holds a fixed point, from 1.25× to 3×.
+- **Trim, split and cut** on a timeline with thumbnails and an audio waveform. Undo is unlimited, cuts have no audio pops, and your original recording is never modified.
+- **Blur** passwords, emails or anything private: blur, pixelate or cover a spot for as long as you need. The box follows the screen when the camera zooms.
+
+![The editor with a landscape recording](docs/screenshots/03-editor-landscape.png)
+
+- **Webcam layouts:** a circle or a square, portrait or wide card in any corner, or a split screen. Drag it on the preview to move or resize it.
+- **Backgrounds:** gradients (built in or your own, still or moving), 50 built-in pictures, your own photos or a solid color, with padding, rounded corners and a shadow.
 - **Click highlights:** a ripple on every click.
-- **Backgrounds:**
-  - 576 gradients, animated gradients that loop seamlessly, 50 built-in images, your own photos, or solid colors
-  - padding, rounded corners and shadows
+
+### Captions
+
+![Captions in the editor, with the transcript beside the preview](docs/screenshots/04-captions.png)
+
+- **Transcribed on your Mac** with whisper.cpp and never uploaded. Download a speech model once (32 to 190 MB), then it works offline.
+- **17 languages**, or let Clipper detect the language.
+- **Fix any line** in the transcript, or join it with the next one.
+- **Make them yours:** font, size, colors, outline, background pill, uppercase, position, and a highlight on the spoken word.
 
 ### Export
 
-- **Formats:** MP4 (with audio and an optional `.srt`), GIF and animated WebP.
-- **Size estimates** before you export, with a warning above your size limit.
+![The Export page: format, settings and estimated file size](docs/screenshots/05-export.png)
+
+- **MP4** with sound and an optional `.srt` subtitle file, **GIF**, or animated **WebP**. Pick several and export them together.
+- **The file size is estimated first**, with a warning when a GIF or WebP goes over your limit.
 - **What you see is what you get:** captions, webcam, zooms and click ripples are in every format.
 
 ### Screenshots
 
-- **Take a screenshot** of a region, a window or the full screen, from the app, the menu bar, or **⌃⇧S** anywhere. Optional delay and pointer.
-- **macOS screenshots too:** when you press ⌘⇧3, ⌘⇧4 or ⌘⇧5, Clipper shows its card for that screenshot as soon as it's saved.
-- **A card** in the bottom-left corner: Edit, Copy, Save as or Delete (with Undo).
-- **Edit any image:** drop your own PNG, JPG, HEIC and more into the Library.
+![The screenshot editor: an arrow, numbered steps, a callout zoom and a pixelated email](docs/screenshots/06-screenshot-editor.png)
 
-### Screenshot and image editor
-
-- **Annotate:**
-  - arrows, lines, shapes, text, highlighter, numbered steps, pen, emoji, stickers
-  - every object stays editable, with unlimited undo
-- **Hide sensitive info:** blur, pixelate or solid fill, baked into every export so it can't be undone.
-- **Callout zoom:**
-  - draw a box over a detail and get a sharp, magnified copy you can place anywhere, with an optional connector arrow
-  - it updates live as you move the box
-  - redactions always show in it
-- **Reshapable arrows:**
-  - Curved, Straight, Elbow or Hand-drawn
-  - bend them by dragging, add points, attach their ends to objects
-- **Merge images:**
-  - combine 2 to 6 screenshots stacked, side by side or freely placed
-  - gaps, alignment and matched edges
-  - presets such as *Compare two screenshots*
-- **Frame:** backgrounds, padding, corners, shadow, a macOS or browser window bar, and fixed output sizes (1:1, 4:5, 16:9, 9:16, custom).
-- **Export** PNG, JPG, HEIC, TIFF, PDF or WebP at 1× or 2×, with a live size estimate; metadata removed unless you keep it; or copy to the clipboard.
-- **Remove background** of the picture as edited (More menu): the cutout comes back as a layer.
+- **Capture** a region, a window or the full screen with **⌃⇧S** from any app, or drop in your own PNG, JPG, HEIC and more.
+- **Annotate** with arrows, lines, shapes, text, highlighter, numbered steps, pen, emoji and stickers. Every object stays editable.
+- **Arrows you can bend:** curved, straight, elbow or hand-drawn. Drag them into shape and attach their ends to objects.
+- **Callout zoom:** draw a box over a detail to get a sharp, magnified copy you can place anywhere.
+- **Hide private details** with blur, pixelate or solid fill. Exports have it baked in, so it can't be undone.
+- **Merge** 2 to 6 pictures stacked, side by side or freely placed, with a one-click layout for comparing two screenshots.
+- **Frame it** with a background, padding, corners, a shadow, a macOS or browser window bar, and fixed sizes (1:1, 4:5, 16:9, 9:16 or custom).
+- **Export** PNG, JPG, HEIC, TIFF, PDF or WebP, or copy to the clipboard. Metadata is removed unless you keep it.
 
 ### Image tools
 
-Open them from **Image tools** in the sidebar, or pick pictures in the Library (⌘-click, ⇧-click or the round check on a card) and choose an action.
+![Image tools: removing the background from a batch of pictures](docs/screenshots/07-image-tools.png)
 
-- **Compress:** PNG (lossless, or fewer colors), JPG (progressive), WebP; quality, max dimension, metadata and transparency. A before/after slider at 100%, and never a larger file: if it can't be smaller, you keep the original.
-- **Remove background:** on this Mac, with a small model (U²-Netp, 5 MB), a higher quality one (BiRefNet lite, 224 MB) or Apple Vision. Feather, shift edge, color spill removal, Restore/Erase brushes with undo, and a preview on transparency, a color or any background. Saves a transparent PNG or WebP (and its black-and-white mask, if you turn that on); sends the cutout to the editor or your backgrounds.
-- **Merge into one PDF:** reorder pages by dragging; fit to the picture or A4/Letter with margins, fit or fill, orientation, quality and page numbers.
-- Originals are never changed: results are new files (`name_compressed`, `name_nobg`) or go to a folder you pick. Redactions from the editor stay baked into every result.
+Work on one picture or a whole batch, with a before and after slider. Originals are never changed: results are saved as new files.
 
-### Lives in the menu bar
+- **Compress** PNG, JPG and WebP. If a file can't get smaller, you keep the original.
+- **Remove background** with Apple Vision (nothing to download), a small model (U²-Netp, 5 MB) or a more precise one (BiRefNet lite, 224 MB). Refine the edge, paint parts back in or out, then save it transparent, on a color or on a background.
+- **Convert** between PNG, JPG, WebP, HEIC, AVIF, GIF, TIFF, BMP and ICO, or to PDF. Formats your Mac can't write are turned off.
+- **Merge into one PDF:** drag pages into order, then choose the picture's own size, A4 or Letter, margins, quality and page numbers.
 
-Close the window and Clipper keeps running quietly in the menu bar, with no Dock icon. It only watches for screenshots: the camera and microphone stay off until you record.
+### Teleprompter
+
+![The teleprompter: a script scrolling in a notch at the top of the screen](docs/screenshots/08-teleprompter.png)
+
+- **Your script scrolls at the top of the screen** while you record, and it never appears in the video.
+- **Write or import** as many scripts as you like (`.txt` or `.md`), and see how long each takes to read.
+- **Set the pace:** speed, text size, width, and a 3 or 5 second countdown before recording starts.
+- **Control it from any app** with [keyboard shortcuts](#keyboard-shortcuts), or drag it anywhere on the screen.
+
+### Out of your way
+
+![The recording control bar, the menu bar menu and the card shown after a screenshot](docs/screenshots/09-control-bar.png)
+
+- **A small control bar** while you record: time, pause, stop, microphone and webcam. Clipper's own windows are never in the recording.
+- **A card after every screenshot:** edit, copy, save or delete it (with Undo). It appears for macOS's own ⌘⇧3, ⌘⇧4 and ⌘⇧5 too.
+- **It lives in the menu bar.** Close the window and Clipper keeps running with no Dock icon, with the camera and microphone off.
+
+### Privacy
+
+![The first-launch page, explaining each permission and where files go](docs/screenshots/10-private.png)
+
+Clipper works entirely on your Mac. There's no account, no analytics and no cloud.
+
+The only network requests it ever makes are model downloads, and only when you click **Download**: a speech model from Hugging Face (Captions) or a background-removal model from GitHub (Image tools). Each one is checked with SHA-256 and kept on your Mac. After that, captions and background removal run offline.
 
 ## Install
 
@@ -133,7 +147,12 @@ Download the new `.dmg` and drag Clipper into Applications again, choosing **Rep
 
 ### Uninstalling
 
-Drag Clipper from Applications to the Trash. To remove its data too, delete `~/Library/Application Support/Clipper`. Your recordings in `~/Movies/Clipper` and screenshots in `~/Pictures/Clipper` are yours to keep or delete.
+Drag Clipper from Applications to the Trash. Your exports in `~/Movies/Clipper` and screenshots in `~/Pictures/Clipper` stay where they are.
+
+To remove its data too, delete `~/Library/Application Support/Clipper`.
+
+> [!WARNING]
+> That folder also holds your recordings. Export the ones you want to keep before you delete it.
 
 ## First launch and permissions
 
@@ -152,9 +171,15 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 **Record a clip**
 
 1. Open **Record** in the sidebar. Pick the format at the top, and the webcam style and background on the right.
-2. Click **Record** (or **Region** first to record part of the screen).
-3. Click **Stop** on the control bar (or press **⌥⇧S**).
-4. Trim, cut, adjust zooms and captions on the timeline, then click **Export**.
+2. Click **Record**, or pick **Region you select** first to record part of the screen.
+3. Click **Stop** on the control bar, or press **⌥⇧S**.
+4. Trim, cut, and adjust the zooms and captions, then click **Export**.
+
+**Read from a script while you record**
+
+1. Open **Teleprompter**, then write a script or click **Import**.
+2. Turn on **Use while recording**. It's off each time Clipper opens, so a script never shows up by surprise.
+3. Click **Preview on screen** to try it, then record as usual.
 
 **Annotate a screenshot**
 
@@ -177,6 +202,12 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 | Take a screenshot | ⌃⇧S |
 | Pause / resume recording | ⌥⇧P |
 | Stop recording | ⌥⇧S |
+| Teleprompter: open or close | ⌥⇧T |
+| Teleprompter: play or pause | ⌥⇧Space |
+| Teleprompter: slower / faster | ⌥⇧− / ⌥⇧= |
+| Teleprompter: back 5 seconds / start over | ⌥⇧R / ⌥⇧0 |
+
+The recording and teleprompter keys work while you record; the screenshot key always does.
 
 **Recording editor**
 
@@ -190,7 +221,7 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 | Start / end | Home / End |
 | Add a zoom / a blur | Z / B |
 | Hide or show the right column / the timeline | ⌘. / ⌘J |
-| Zoom the timeline | ⌃ + scroll, − / + |
+| Zoom the timeline | ⌘ or ⌃ + scroll, − / + |
 
 **Screenshot editor**
 
@@ -206,24 +237,32 @@ If you said no by mistake, turn it on in **System Settings → Privacy & Securit
 | Paste an image | ⌘V |
 | Copy result, save, export | ⌘C, ⌘S, ⌘E |
 | Fit / 100% | ⌘0 / ⌘1 |
+| Hide or show the right column | ⌘. |
 | Pan | Space-drag or two-finger scroll |
+
+**Image tools**
+
+| Action | Keys |
+|---|---|
+| Add pictures / paste | ⌘O / ⌘V |
+| Save all (or the PDF) | ⌘S |
+| Next or previous picture | Arrow keys |
+| Take the picture out of the batch | ⌫ |
+| Undo / redo a brush stroke | ⌘Z / ⌘⇧Z |
+| Close the larger preview | Esc |
 
 ## Where your files go
 
 | What | Where |
 |---|---|
-| Exported videos, GIFs, WebPs | `~/Movies/Clipper` (changeable in Output) |
-| Screenshots and edits | `~/Pictures/Clipper` (changeable in Shots) |
-| Recording sessions (raw tracks, edits, captions) | `~/Movies/Clipper/.sessions` |
-| Settings, hotkeys, caption and background-removal models, your backgrounds | `~/Library/Application Support/Clipper` |
+| Exported videos, GIFs and WebPs | `~/Movies/Clipper` (change it on the Export page) |
+| Screenshots and edits | `~/Pictures/Clipper` (change it in **Record → Output**) |
+| Recordings (raw tracks, edits, captions) | `~/Library/Application Support/Clipper/recordings` |
+| Settings, shortcuts, scripts, downloaded models, your backgrounds | `~/Library/Application Support/Clipper` |
+
+Recordings stay in Clipper's own folder until you export them; the save folder only gets exports. If you used an older version, yours were moved there from `~/Movies/Clipper/.sessions`.
 
 Screenshot edits are saved as a project file next to the original (`*.clipper.json`). It keeps the **unedited** original, so share the exported image, not the project file.
-
-## Privacy
-
-Clipper works entirely on your Mac. There's no account, no analytics and no cloud.
-
-The only network requests it ever makes are model downloads, and only when you click **Download**: a caption model from Hugging Face (Captions tab) or a background-removal model from GitHub (Image tools). Models are verified by SHA256 and stored locally; everything else, background removal included, runs offline.
 
 ## Build from source
 
@@ -288,30 +327,37 @@ Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses Scre
 
 ```
 src/
-  main.rs            app, window, recording lifecycle
-  theme.rs ui.rs     design tokens, shared components
-  nav.rs             the sidebar and the pages it opens
-  home.rs studio.rs edit_page.rs export_page.rs  Library, Record, editor and Export pages
-  welcome.rs permissions.rs  the first-launch page
-  recorder.rs        capture sessions, joining segments, cursor and webcam alignment
-  timeline.rs        timeline UI and pointer gestures
-  editing/           trim / split / cut: edit list, time mapping, audio crossfades (pure, tested)
-  cutting.rs         the edit list wired into the app (undo, preview data)
-  camera.rs zoom.rs  cursor-following camera and zoom regions
-  composite.rs       the ffmpeg graph for the styled canvas
-  export.rs formats.rs  MP4 / GIF / WebP export and size estimates
-  frames.rs          full-rate frame cache around the playhead
-  captions/          transcription, line breaking, caption rendering
-  backgrounds/       gradients, animated backgrounds, image library
-  screenshot/        capture, cards, library, macOS screenshot watcher
-  editor/            screenshot editor: doc model, renderer, splines, merge layout, UI
-  imaging/           still images: decode (EXIF, sRGB, HEIC), one encoder per format, PDF, compressor
-  bgremove/          background removal: models, ONNX / Apple Vision, mask refinement (pure, tested)
-  tools/             the Image tools page (Compress, Convert, Remove background, Merge to PDF)
-  menubar.rs         menu bar icon and menu
-helpers/             Swift helpers: ScreenCaptureKit capture and screenshots, Apple Vision masks (built by build.rs)
-scripts/             bundle.sh (app + dmg), fetch-ffmpeg.sh
-docs/                design notes, e.g. state-machines.md
+  main.rs                app, window, recording lifecycle
+  theme.rs ui.rs         design tokens, shared components
+  nav.rs                 the sidebar and the pages it opens
+  home.rs studio.rs      the Library and Record pages
+  edit_page.rs           the recording editor
+  export_page.rs         the Export page
+  welcome.rs             the first-launch page (with permissions.rs)
+  recorder.rs            capture sessions, joining segments, cursor and webcam alignment
+  control_bar.rs         the bar shown while recording
+  timeline.rs            timeline UI and pointer gestures
+  editing/ cutting.rs    trim, split and cut (pure, tested), and the undo around it
+  camera.rs zoom.rs      cursor-following camera and zoom regions
+  layout.rs              output layout: where the screen and the webcam go
+  redact.rs              blur boxes on a recording
+  composite.rs           the ffmpeg graph for the styled canvas
+  export.rs formats.rs   MP4, GIF and WebP export, size estimates
+  frames.rs              full-rate frame cache around the playhead
+  captions/              transcription, line breaking, caption rendering
+  teleprompter/          scripts and the scroll engine
+  island/                the teleprompter's window at the top of the screen
+  backgrounds/           gradients, animated backgrounds, image library
+  screenshot/            capture, cards, library, macOS screenshot watcher
+  editor/                screenshot editor: document, renderer, arrows, merge layout, UI
+  imaging/               still images: decoding, one encoder per format, compress, convert, PDF
+  bgremove/              background removal: models, Apple Vision, mask refinement
+  models.rs              model downloads (resume, SHA-256, delete)
+  tools/                 the Image tools page
+  menubar.rs hotkeys.rs  menu bar icon, system-wide shortcuts
+helpers/                 Swift helpers: screen capture, screenshots, Apple Vision (built by build.rs)
+scripts/                 bundle.sh (app and dmg), fetch-ffmpeg.sh
+docs/                    design notes (start with state-machines.md) and the pictures in this README
 ```
 
 Start with [`CLAUDE.md`](CLAUDE.md) for orientation (it's useful for people, not just AI assistants): where state lives, and debug-only `CLIPPER_*` switches that open the app in any state without clicking.
@@ -331,7 +377,8 @@ Clipper builds on open-source work:
 
 - [FFmpeg](https://ffmpeg.org), bundled as separate `ffmpeg` and `ffprobe` programs (static builds by Martin Riedl, GPLv3). Source links and the license are in the app's Credits and inside `Clipper.app/Contents/Resources`.
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) via whisper-rs, for local captions (MIT).
-- [uiGradients](https://github.com/ghosh/uiGradients) and [WebGradients](https://github.com/itmeo/webgradients), for gradient presets (MIT).
+- [U²-Net](https://github.com/xuebinqin/U-2-Net) (Apache-2.0) and [BiRefNet](https://github.com/ZhengPeng7/BiRefNet) (MIT) models for background removal, run by [ONNX Runtime](https://onnxruntime.ai) (MIT).
+- [uiGradients](https://github.com/ghosh/uiGradients) and [WebGradients](https://github.com/itmeo/webgradients), so gradients saved in older versions still open (MIT).
 - [Noto Color Emoji](https://github.com/googlefonts/noto-emoji), [Poppins](https://fonts.google.com/specimen/Poppins) and [Inter](https://rsms.me/inter/) (SIL Open Font License), and [Lucide](https://lucide.dev) icons (ISC).
 
 The full list, with license texts, is under **Credits** in the app.

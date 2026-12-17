@@ -257,8 +257,11 @@ pub struct Tools {
     convert_due: Option<Instant>,
     pub reveal: f32,
     pub pan: (f32, f32),
-    /// The preview fills the hero: full size for comparing, room to paint with the brushes.
+    /// The larger preview: full size for comparing, room to paint with the brushes. The page is
+    /// then the preview beside the settings, with the batch as a strip under it.
     pub big: bool,
+    /// Keeps the selected picture in view in that strip.
+    pub strip: gpui_kit::ScrollHandle,
     /// Keeps the current tool's tile in view.
     pub tiles: gpui_kit::ScrollHandle,
     pub compare: Option<Compare>,
@@ -466,6 +469,7 @@ impl Tools {
             reveal: 0.5,
             pan: (0.0, 0.0),
             big: false,
+            strip: gpui_kit::ScrollHandle::new(),
             tiles: gpui_kit::ScrollHandle::new(),
             compare: None,
             compare_loading: None,
@@ -664,13 +668,19 @@ impl Tools {
             }
         }
         self.items.retain(|i| i.id != id);
+        if self.items.is_empty() {
+            self.enlarge(false, cx);
+        }
         if self.sel == Some(id) {
             self.sel = self.items.first().map(|i| i.id);
             self.compare = None;
             self.preview = None;
         }
         self.pdf_done = None;
+        // The picture that's selected now needs its own before and after.
+        self.schedule(cx);
         self.request_preview(cx);
+        self.show_in_strip();
         cx.notify();
     }
 
@@ -681,8 +691,67 @@ impl Tools {
             self.stroke = None;
             self.schedule(cx);
             self.request_preview(cx);
+            self.show_in_strip();
         }
         cx.notify();
+    }
+
+    /// Opens or closes the larger preview. Closing it puts the brush down: there's no room to
+    /// paint on the small one.
+    pub fn enlarge(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.big = on;
+        if on {
+            self.show_in_strip();
+        } else {
+            self.brush = None;
+        }
+        cx.notify();
+    }
+
+    fn show_in_strip(&self) {
+        if let Some(k) = self.items.iter().position(|i| Some(i.id) == self.sel) {
+            self.strip.scroll_to_item(k);
+        }
+    }
+
+    /// The header's back arrow: from the larger preview to all the pictures, else to where the
+    /// pictures came from (the editor, while it's open) or the Library.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.big {
+            return self.enlarge(false, cx);
+        }
+        if let Some(editor) = self.open_editor(cx) {
+            return crate::editor::view::open(editor, cx);
+        }
+        let embedded = self.embedded;
+        crate::nav::with_main(
+            cx,
+            move |c, _, cx| {
+                // A window of its own means the main one has a recording open: leave that be.
+                if embedded {
+                    c.back_to_library(cx);
+                }
+                c.show_main(cx);
+                true
+            },
+            |_| {},
+        );
+    }
+
+    /// The editor these pictures came from, while its window is open.
+    fn open_editor(&self, cx: &App) -> Option<PathBuf> {
+        self.return_to.clone().filter(|p| crate::editor::view::is_open(p, cx))
+    }
+
+    /// Where `back` leads, for its tooltip.
+    fn back_tip(&self, cx: &App) -> &'static str {
+        match self.mode {
+            Mode::Pdf if self.big => "Back to all pages  esc",
+            _ if self.big => "Back to all pictures  esc",
+            _ if self.open_editor(cx).is_some() => "Back to the editor",
+            _ if self.embedded => "Back to the Library",
+            _ => "Back to the main window",
+        }
     }
 
     // ---------- background work ----------

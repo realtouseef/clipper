@@ -91,7 +91,10 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   Models download through `models::Download::start_one` (resume, SHA256, delete).
 - `src/tools/`: the Image tools page (Compress, Convert, Remove background, Merge to PDF), opened from
   the sidebar, the Library (Tools, Create, picked cards) and the editor (More → Remove
-  background). While a recording is open it gets a window of its own.
+  background). While a recording is open it gets a window of its own. The larger preview
+  (`Tools::big`, through `enlarge`) is the preview beside the settings, both as tall as the page,
+  with the batch as a strip under it. `Tools::back` is the header's arrow: out of the larger
+  preview, else to the editor the pictures came from, else to the Library.
   `redaction_tests.rs` proves redactions survive every tool; `perf.rs` holds the opt-in timings.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
   the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`

@@ -48,12 +48,20 @@ pub fn contact_shadow() -> Vec<gpui_kit::BoxShadow> {
     tk::contact_shadow()
 }
 
-/// Keyboard focus ring: 2 px orange with a 2 px gap.
+fn ring(color: u32, spread: f32, inset: bool) -> gpui_kit::BoxShadow {
+    gpui_kit::BoxShadow { color: rgb(color).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(spread), inset }
+}
+
+/// Keyboard focus ring: 2 px orange with a 2 px gap. A shadow fills its whole shape, and the
+/// later one is on top: the gap has to come second, or a control without a fill turns orange
+/// all over, as if it were selected.
 pub fn focus_ring() -> Vec<gpui_kit::BoxShadow> {
-    vec![
-        gpui_kit::BoxShadow { color: rgb(tk::void()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
-        gpui_kit::BoxShadow { color: rgb(tk::accent()).into(), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false },
-    ]
+    vec![ring(tk::accent(), 4.0, false), ring(tk::void(), 2.0, false)]
+}
+
+/// The focus ring along the inside of the edge, for a control with no room around it.
+fn focus_ring_inside() -> Vec<gpui_kit::BoxShadow> {
+    vec![ring(tk::accent(), 2.0, true)]
 }
 
 /// Makes a custom control reachable by Tab and activatable by Return/Space, with the focus ring.
@@ -550,7 +558,8 @@ pub fn tag(label: impl Into<SharedString>, dot: Option<u32>) -> Div {
         .child(label.into())
 }
 
-/// A segmented control: equal segments in a dark track; the selected one is the light pill.
+/// A segmented control: segments in a dark track, equal unless a label needs more; the
+/// selected one is the light pill.
 pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
     segmented_opt(id, items.into_iter().map(|(l, s, on)| (l, s, Some(on))).collect())
 }
@@ -565,7 +574,7 @@ pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, O
         let seg = div()
             .id(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("seg{i}").into()))
             .when(many, |d| d.flex_auto().px(px(S1)))
-            .when(!many, |d| d.flex_1().min_w_0().px(px(S2)))
+            .when(!many, |d| d.flex_1().px(px(S1 + 2.0)))
             .h(px(28.))
             .flex()
             .items_center()
@@ -575,8 +584,9 @@ pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, O
             .when(selected, |d| d.bg(rgb(tk::PAPER)).text_color(rgb(tk::INK)).font_weight(FontWeight::SEMIBOLD))
             .when(!selected && enabled, |d| d.cursor_pointer().text_color(rgb(tk::text_soft())).hover(|d| d.text_color(rgb(tk::text()))))
             .when(!enabled, |d| d.text_color(rgb(tk::text_faint())).opacity(0.6));
-        let seg = if enabled { focusable(seg) } else { seg };
-        let seg = seg.child(div().truncate().child(label));
+        let seg = if enabled { seg.tab_index(0).focus_visible(|s| s.shadow(focus_ring_inside())) } else { seg };
+        // Cut short, a label would count as needing no room, and the segments would stay equal.
+        let seg = seg.child(div().map(|d| if many { d.truncate() } else { d.whitespace_nowrap() }).child(label));
         track = track.child(match on {
             Some(on) => seg.on_click(move |e, w, cx| on(e, w, cx)),
             None => seg,
