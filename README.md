@@ -317,7 +317,7 @@ scripts/bundle.sh
 This creates `dist/Clipper.app` and `dist/Clipper-<version>.dmg`. It bundles a static, checksum-verified FFmpeg (downloaded by `scripts/fetch-ffmpeg.sh`), so users don't need anything installed.
 
 - `scripts/bundle.sh --gpu` runs speech to text on the GPU (Metal).
-- **Without** a Developer ID, the app is signed ad hoc and users allow it once (see [Install](#install)).
+- **Without** a certificate, the app is signed ad hoc. People allow it once (see [Install](#install)), and macOS asks for the permissions again after each new build. A free certificate stops the second: [RELEASING.md](RELEASING.md#signing).
 - **With** a Developer ID, set these to sign with the hardened runtime, notarize and staple, so the `.dmg` opens with no warning:
 
   ```bash

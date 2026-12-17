@@ -79,8 +79,9 @@ jobs:
           dotnet tool install --global vpk --version "$VERSION"
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
-      # Placeholders: add these secrets to sign and notarize (RELEASING.md says how to get them).
-      # Without them the app is signed ad hoc and people allow it once by hand.
+      # The certificate is a free one (scripts/make-certificate.sh) or Apple's, which can also be
+      # notarized: RELEASING.md compares them. Without one the app is signed ad hoc, and people are
+      # asked for their permissions again after every update.
       - name: Set up signing
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -91,8 +92,12 @@ jobs:
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
         run: |
           if [[ -z "$CERTIFICATE" ]]; then
-            echo "::warning::No signing certificate: this release is signed ad hoc"
+            echo "::warning::No signing certificate: people are asked for their permissions again after this update"
             exit 0
+          fi
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::There's a certificate but no MACOS_SIGN_IDENTITY, its name"
+            exit 1
           fi
           KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
           KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
@@ -109,7 +114,7 @@ jobs:
             xcrun notarytool store-credentials clipper --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD"
             echo "CLIPPER_NOTARY_PROFILE=clipper" >> "$GITHUB_ENV"
           else
-            echo "::warning::No notarization password: macOS will warn people who download this release"
+            echo "::notice::Not notarized: people allow the first download by hand"
           fi
 
       - name: Build and pack

@@ -139,7 +139,8 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   address. Nothing installs outside `Updater::apply`. New long work has to show up in
   `Clipper::busy` (`src/updates_panel.rs`: also the Settings card, the toast and the dot), and a
   detached save takes `updater::Saving::start()`. `main` starts with `updater::startup()`: keep it
-  first. Releases: `RELEASING.md`, `CHANGELOG.md`, `scripts/release.sh`, `scripts/publish.sh`.
+  first. Releases: `RELEASING.md`, `CHANGELOG.md`, `scripts/release.sh`, `scripts/publish.sh`,
+  `scripts/make-certificate.sh` (run once, by the owner: with another certificate people lose their permissions).
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/editor/`: the screenshot/image editor
   (`doc` model, `render` shared by canvas and export, `spline` arrow geometry, `merge` board layout;
   pure and unit tested; `view`/`panel` are the window).

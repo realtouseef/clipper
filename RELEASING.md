@@ -81,25 +81,48 @@ You can't take an update back from people who installed it. You can stop it from
 1. Download the channel's list from the `updates` release, remove the bad version's entries from `Assets`, and upload the list again under the same name. Do it for both channels.
 2. Fix the problem, bump PATCH, and release as usual.
 
-## Signing and notarization
+## Signing
 
-Without a certificate the app is signed ad hoc. That works, with two costs:
+macOS ties someone's permissions to whoever signed the app. That decides what people go through:
 
-- People have to allow the first download in System Settings → Privacy & Security → Open Anyway.
-- macOS sees every update as a different app, so **it asks for Screen Recording, Microphone and Camera again after each update**.
+| Signed with | First download | After every update |
+|---|---|---|
+| Nothing | Allow it in System Settings → Privacy & Security → Open Anyway | **Allow Screen Recording, Microphone and Camera again** |
+| A free certificate you make | The same | Nothing |
+| An Apple Developer ID ($99 a year) | Opens like any app | Nothing |
 
-A Developer ID certificate (an Apple Developer membership) removes both. Add these secrets under the repository's Settings → Secrets and variables → Actions:
+### The free certificate
+
+Make it once, before the first release:
+
+```bash
+scripts/make-certificate.sh
+```
+
+It asks for a password, puts the certificate in `~/Clipper signing`, and can add it to the repository's secrets for you. From then on the Release workflow signs with it.
+
+- **Back up the file and its password**, for example in a password manager. If you lose either, you need a new certificate, and everyone is asked for the permissions once more.
+- **Never put it in git or share it.** Whoever has both can make an app that macOS takes for Clipper.
+- It's valid for 20 years.
+
+To sign on your own Mac too, double-click the file to add it to Keychain Access, and set `CLIPPER_SIGN_IDENTITY="Clipper Signing"` before `scripts/bundle.sh` or `scripts/release.sh`. Your own builds then keep their permissions as well.
+
+### An Apple Developer ID
+
+It also removes the warning on the first download. Switching to it later is fine: people are asked for the permissions one last time. Replace the three `MACOS_…` secrets and add the three `NOTARY_…` ones.
+
+### The secrets
+
+Under the repository's Settings → Secrets and variables → Actions:
 
 | Secret | What it is |
 |---|---|
-| `MACOS_CERTIFICATE_P12` | The "Developer ID Application" certificate with its private key, exported from Keychain Access as `.p12`, in base64: `base64 -i certificate.p12 \| pbcopy` |
-| `MACOS_CERTIFICATE_PASSWORD` | The password you gave that `.p12` |
-| `MACOS_SIGN_IDENTITY` | Its name: `Developer ID Application: Your Name (TEAMID)` |
-| `NOTARY_APPLE_ID` | The Apple Account of the developer membership |
-| `NOTARY_TEAM_ID` | The 10-character team ID |
-| `NOTARY_PASSWORD` | An app-specific password from [account.apple.com](https://account.apple.com) |
-
-The first release with a certificate asks people for the permissions once more. After that they stick.
+| `MACOS_CERTIFICATE_P12` | The certificate with its private key, as a `.p12` in base64: `base64 -i certificate.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password of that `.p12` |
+| `MACOS_SIGN_IDENTITY` | Its name: `Clipper Signing`, or `Developer ID Application: Your Name (TEAMID)` |
+| `NOTARY_APPLE_ID` | Apple only: the Apple Account of the developer membership |
+| `NOTARY_TEAM_ID` | Apple only: the 10-character team ID |
+| `NOTARY_PASSWORD` | Apple only: an app-specific password from [account.apple.com](https://account.apple.com) |
 
 ## Release from your own Mac
 
@@ -109,7 +132,7 @@ The workflow only runs these scripts, so you can too. You need the [.NET SDK](ht
 dotnet tool install --global vpk --version 1.2.161
 ```
 
-For signing, set `CLIPPER_SIGN_IDENTITY` and `CLIPPER_NOTARY_PROFILE` (see `scripts/bundle.sh`). Then, for a finished version:
+Set `CLIPPER_SIGN_IDENTITY` to the same certificate GitHub uses (see [Signing](#signing)), and with Apple's also `CLIPPER_NOTARY_PROFILE` (see `scripts/bundle.sh`). Then, for a finished version:
 
 ```bash
 scripts/release.sh stable

@@ -6,8 +6,8 @@
 #
 # The version is Cargo.toml's and the release notes are its section of CHANGELOG.md.
 # --skip-build packs the dist/Clipper.app that's already there.
-# Signing: CLIPPER_SIGN_IDENTITY and CLIPPER_NOTARY_PROFILE, as in bundle.sh. Without them the
-# app is signed ad hoc. RELEASING.md has the whole routine.
+# Signing: CLIPPER_SIGN_IDENTITY and CLIPPER_NOTARY_PROFILE, as in bundle.sh. The first can be the
+# free certificate from make-certificate.sh. Without it the app is signed ad hoc. RELEASING.md has the whole routine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -93,6 +93,11 @@ while read -r f; do cp "$WORK/pack/$f" "$OUT/"; done < <(jq -r '.[].FileName' <<
 ditto -x -k "$WORK/pack/Clipper-$NAME-Portable.zip" "$WORK/app"
 codesign --verify --deep --strict "$WORK/app/Clipper.app"
 [[ -e "$WORK/app/Clipper.app/Contents/MacOS/UpdateMac" ]] || fail "the packed app has no updater in it"
+# With a certificate, macOS has to know the app by it and not by this one build ("cdhash"), or
+# everyone is asked for their permissions again.
+if [[ -n "$IDENTITY" ]] && codesign -d -r- "$WORK/app/Clipper.app" 2>/dev/null | grep -q cdhash; then
+  fail "the packed app isn't signed with $IDENTITY"
+fi
 DMG="dist/Clipper-$VERSION.dmg"
 rm -f "$DMG"
 scripts/dmg.sh "$WORK/app/Clipper.app" "$DMG"

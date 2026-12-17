@@ -8,11 +8,14 @@
 # A build from here doesn't update itself: releases go through scripts/release.sh, which adds
 # the updater to the app (see RELEASING.md).
 #
-# Signing (optional, for a .dmg that opens without warnings on other Macs):
+# Signing (optional; RELEASING.md compares the choices):
+#   CLIPPER_SIGN_IDENTITY="Clipper Signing"   # free, from scripts/make-certificate.sh: new builds
+#                                             # keep the permissions people gave the last one
+# or, for a .dmg that opens without warnings on other Macs:
 #   CLIPPER_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 #   CLIPPER_NOTARY_PROFILE=clipper   # from: xcrun notarytool store-credentials clipper
 # Without them the app is signed ad hoc: it works, but people have to allow it once in
-# System Settings → Privacy & Security ("Open Anyway").
+# System Settings → Privacy & Security ("Open Anyway"), and its permissions with every new build.
 #
 # The app runs on Apple Silicon Macs with macOS 15 or later.
 set -euo pipefail
@@ -76,7 +79,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign the helpers first, then the app. A Developer ID signature uses the hardened runtime
+# Sign the helpers first, then the app. A signature with a certificate uses the hardened runtime
 # (required for notarization) with the camera and microphone entitlements.
 NESTED=("$APP/Contents/MacOS/clipper-capture" "$APP/Contents/MacOS/clipper-shot" "$APP/Contents/MacOS/clipper-vision" "$APP/Contents/MacOS/ffmpeg" "$APP/Contents/MacOS/ffprobe")
 if [[ -n "$IDENTITY" ]]; then
