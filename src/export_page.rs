@@ -9,7 +9,7 @@ use crate::formats::{self, COLOR_CHOICES, Dither, Estimate, ExportJob, FPS_CHOIC
 use crate::layout::{Ratio, Res};
 use crate::theme as tk;
 use crate::ui::{self, OnClick, Switch};
-use crate::{Clipper, Stage};
+use crate::{Clipper, Stage, motion};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::*;
@@ -178,7 +178,7 @@ impl Clipper {
         }
     }
 
-    fn start_export(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_export(&mut self, cx: &mut Context<Self>) {
         let mut opts = self.export_opts.clone();
         opts.name = self.export_name.read(cx).value().to_string();
         if !(opts.mp4 || opts.gif || opts.webp) {
@@ -462,6 +462,15 @@ impl Clipper {
         let mut body = div().flex().flex_col().gap(px(tk::S3));
         let label = |t: &'static str| ui::eyebrow(t).pt(px(tk::S2));
 
+        // What replaces what: the run, then how it ended, each comes in where the last one was.
+        let state = match (&d.run, &d.error, d.saved.is_empty()) {
+            (Some(_), ..) => 1,
+            (None, Some(_), _) => 2,
+            (None, None, false) => 3,
+            _ => 0,
+        };
+        let status = |over: &'static str, card: Div| motion::swap("export-state", state, motion::ARRIVE, div().flex().flex_col().gap(px(tk::S3)).child(ui::eyebrow(over)).child(card));
+        let mut last = None;
         if let Some(run) = &d.run {
             let (f, what) = run.done();
             let left = time_left(run.started.elapsed(), f).unwrap_or_else(|| "Working out how long this takes".into());
@@ -473,9 +482,9 @@ impl Clipper {
                     }
                     cx.notify();
                 }))));
-            body = body.child(ui::eyebrow("While it renders")).child(card);
+            last = Some(status("While it renders", card));
         } else if let Some(e) = &d.error {
-            body = body.child(ui::eyebrow("The last export")).child(ui::info_card("It didn't finish", Some(ui::tag("Failed", Some(tk::error()))), e.clone(), false));
+            last = Some(status("The last export", ui::info_card("It didn't finish", Some(ui::tag("Failed", Some(tk::error()))), e.clone(), false)));
         } else if !d.saved.is_empty() {
             let first = d.saved[0].0.clone();
             let files = d.saved.iter().map(|(p, size)| {
@@ -490,8 +499,11 @@ impl Clipper {
                 .child(div().flex().items_center().justify_between().child(div().text_size(px(tk::T14)).font_weight(FontWeight::MEDIUM).child("Saved")).child(ui::tag("Done", Some(tk::text_soft()))))
                 .children(files)
                 .child(div().pt(px(tk::S2)).flex().child(ui::paper_button("export-reveal", cx).label("Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&first))));
-            body = body.child(ui::eyebrow("When it's done")).child(card);
+            last = Some(status("When it's done", card));
         }
+        // Before the first export there's nothing here, and it takes no room; it has to be on the
+        // page for the first one to come in.
+        body = body.child(last.unwrap_or_else(|| motion::swap("export-state", state, motion::ARRIVE, div().mb(px(-tk::S3)))));
 
         let est = d.estimate.as_ref().map(|(_, e)| *e).unwrap_or_default();
         let limit = (o.limit_mb * 1e6) as u64;

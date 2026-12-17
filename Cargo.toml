@@ -1,6 +1,6 @@
 [package]
 name = "clipper"
-version = "0.8.4"
+version = "0.12.1"
 edition = "2024"
 license = "MIT"
 
@@ -12,6 +12,9 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.11", optional = true, default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 smallvec = "1"
+# The type of the decoded video frames GPUI draws (src/video.rs): the versions GPUI uses.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 raw-window-handle = "0.6"
 rodio = { version = "0.20", default-features = false }
 whisper-rs = "0.16"
@@ -41,6 +44,10 @@ png = "0.18"
 rayon = "1"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-24"] }
 
+# Automatic updates (src/updater). Pinned: scripts/release.sh packs with the same version of vpk.
+velopack = { version = "=1.2.161", features = ["public-utils"] }
+semver = "1"
+
 [features]
 # Dev: CLIPPER_SNAPSHOT=<png> renders the main window offscreen to a PNG and quits (no
 # Screen Recording permission needed). `cargo run --features snapshot`.
@@ -53,6 +60,10 @@ coreml = ["ort/coreml"]
 
 # Debug builds run the image work (backgrounds, shadow blur, cursor) optimized; unoptimized
 # it is ~20× slower and makes the preview lag behind the sliders.
+[patch.crates-io]
+# Closing a window could end the app: see the end of its README.
+accesskit_macos = { path = "patches/accesskit_macos" }
+
 [profile.dev]
 opt-level = 1
 

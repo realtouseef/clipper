@@ -8,8 +8,7 @@ use crate::editor::icons;
 use crate::theme as tk;
 use crate::timeline::{clock, clock_s};
 use crate::ui::Switch;
-use crate::{Clipper, HeaderMenu, Panel, Stage, canvas_preview, nav, tip, ui};
-use gpui_kit::AnimationExt;
+use crate::{Clipper, HeaderMenu, Panel, Stage, canvas_preview, motion, nav, tip, ui};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
@@ -413,7 +412,7 @@ impl Clipper {
         let card = |title: String, detail: String| ui::info_card(title, None, detail, false);
         if let Some(job) = &self.stt {
             let f = job.fraction();
-            return card(format!("Transcribing {:.0}%", f * 100.0), "On this Mac. You can keep editing.".into()).child(ui::bar(f).mt(px(tk::S1))).child(
+            return card(format!("Transcribing {:.0}%", f * 100.0), "On this Mac. You can keep editing.".into()).child(div().mt(px(tk::S1)).child(ui::step_bar("stt-bar", f))).child(
                 div().pt(px(tk::S1)).flex().child(ui::card_button("stt-cancel", cx).label("Cancel").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     if let Some(j) = &this.stt {
                         j.cancel();
@@ -424,7 +423,7 @@ impl Clipper {
         }
         if let Some(d) = self.download.as_ref().filter(|d| d.model.id == model.id) {
             let f = d.fraction();
-            return card(format!("Downloading {:.0}%", f * 100.0), format!("The {} model. Captions start when it's here.", model.name)).child(ui::bar(f).mt(px(tk::S1)));
+            return card(format!("Downloading {:.0}%", f * 100.0), format!("The {} model. Captions start when it's here.", model.name)).child(div().mt(px(tk::S1)).child(ui::step_bar("model-bar", f)));
         }
         let action = |b: Button| div().pt(px(tk::S1)).flex().child(b);
         if !model.installed() {
@@ -457,6 +456,7 @@ impl Clipper {
             (a, b) if a == b => a,
             (a, b) => format!("{a} – {b}"),
         };
+        let open = editing.is_some();
         let card = match editing {
             Some(state) => ui::card()
                 .p(px(tk::S4 - 2.0))
@@ -472,6 +472,8 @@ impl Clipper {
             None => ui::info_card(text, None, range, false).when(cut, |d| d.opacity(0.5)),
         };
         ui::focusable(div().id(("caption", i)).rounded(px(tk::R_TILE)).cursor_pointer().hover(|d| d.opacity(0.9)))
+            // Open, it's a text field with buttons: a press in there isn't one on the card.
+            .when(open, |d| d.active(|s| s))
             .child(card)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_caption(i, window, cx)))
     }
@@ -507,7 +509,7 @@ impl Clipper {
             ));
         }
         let pop = match self.header_menu {
-            HeaderMenu::None => return None,
+            HeaderMenu::None | HeaderMenu::Settings => return None,
             HeaderMenu::More => {
                 let dir = self.recording.as_ref().map(|r| r.dir.clone());
                 let (hidden, collapsed) = (self.panel_hidden, self.tl_collapsed);
@@ -583,7 +585,7 @@ impl Clipper {
                     this.header_menu = HeaderMenu::None;
                     cx.notify();
                 })))
-                .child(div().absolute().top(px(tk::HEADER_H - tk::S3)).right(px(tk::PAGE_X)).occlude().child(pop.with_animation("hm-pop", ui::enter(), |el, t| el.opacity(t)))),
+                .child(div().absolute().top(px(tk::HEADER_H - tk::S3)).right(px(tk::PAGE_X)).occlude().child(motion::enter(("hm-pop", self.header_menu as usize), motion::DROP, pop))),
         )
     }
 }

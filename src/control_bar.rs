@@ -49,6 +49,7 @@ fn window_size(webcam: bool, paused: bool, alert: bool) -> (f32, f32) {
 }
 
 /// What the bar shows; read from `Clipper` on every render.
+#[derive(PartialEq)]
 pub struct BarState {
     pub starting: bool,
     pub paused: bool,

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Where the island rests on each display (by display id).
-fn positions_path() -> PathBuf {
+pub(crate) fn positions_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join("Library/Application Support/Clipper/island.json")
 }

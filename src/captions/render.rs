@@ -270,6 +270,32 @@ struct ShapedWord {
     highlight: bool,
 }
 
+/// Where the ink of something ends, around its origin on the baseline (y down).
+#[derive(Clone, Copy)]
+struct Ink {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Ink {
+    const NONE: Ink = Ink { left: f32::INFINITY, top: f32::INFINITY, right: f32::NEG_INFINITY, bottom: f32::NEG_INFINITY };
+
+    fn around(self, o: Ink) -> Ink {
+        Ink { left: self.left.min(o.left), top: self.top.min(o.top), right: self.right.max(o.right), bottom: self.bottom.max(o.bottom) }
+    }
+}
+
+/// The ink of `word` starting at `x` on its line. `k` is pixels per font unit.
+fn ink(ab: &FontRef, word: &ShapedWord, x: f32, k: f32) -> Ink {
+    word.glyphs.iter().filter_map(|g| Some((g, ab.outline(g.id)?.bounds))).fold(Ink::NONE, |all, (g, b)| {
+        // (Font units go up: the top is the larger one.)
+        let (y0, y1) = (b.min.y.max(b.max.y), b.min.y.min(b.max.y));
+        all.around(Ink { left: x + g.x + b.min.x * k, top: g.y - y0 * k, right: x + g.x + b.max.x * k, bottom: g.y - y1 * k })
+    })
+}
+
 fn is_rtl(text: &str) -> bool {
     text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| {
         let u = c as u32;
@@ -324,10 +350,21 @@ pub fn render(caption: &Caption, word: Option<usize>, style: &CaptionStyle, fram
     let outline = style.outline * short * scale;
 
     // Fit: shrink until the wrapped text fits the area (never below `min`).
+    //
+    // Letters reach past their line and their own width (tails, accents, slanted ones), so the
+    // block grows by whatever sticks out, its outline included: `over` on the left and right, above
+    // the first line and below the last.
+    let upem = ab.units_per_em().unwrap_or(1000.0);
+    // Capitals sit in the middle of the line. (The font's own ascent can't say where: Poppins'
+    // default is so tall that its tails hung out of the line.)
+    let capital = ab.outline(ab.glyph_id('H')).map_or(0.7, |o| o.bounds.min.y.max(o.bounds.max.y) / upem);
+    let room = if outline > 0.0 { outline.round() + 1.0 } else { 0.0 };
     let mut px = want;
-    let (rows, line_h, pad) = loop {
+    // Kept free on both sides when wrapping, for what sticks out there.
+    let mut side = 0.0f32;
+    let (rows, line_h, pad, base, over) = loop {
         let pad = if style.pill { px * 0.45 } else { outline };
-        let max_w = (aw - 2.0 * pad).max(px);
+        let max_w = (aw - 2.0 * (pad + side)).max(px);
         let (space, _) = {
             let (_, w) = shape(font, " ", px, false);
             (w, ())
@@ -351,33 +388,56 @@ pub fn render(caption: &Caption, word: Option<usize>, style: &CaptionStyle, fram
             rows.push(row);
         }
         let line_h = px * 1.22;
-        let total = rows.len() as f32 * line_h + 2.0 * pad;
-        if total <= ah || px <= min {
+        let base = (line_h + capital * px) / 2.0;
+        let over = |rows: &[Vec<ShapedWord>]| {
+            let of = |row: &Vec<ShapedWord>| {
+                let order: Vec<&ShapedWord> = if rtl { row.iter().rev().collect() } else { row.iter().collect() };
+                let (mut x, mut all) = (0.0, Ink::NONE);
+                for w in order {
+                    all = all.around(ink(&ab, w, x, px / upem));
+                    x += w.width + space;
+                }
+                Ink { right: all.right - (x - space), ..all }
+            };
+            let side = rows.iter().map(of).fold(f32::NEG_INFINITY, |s, i| s.max(-i.left).max(i.right));
+            let (first, last) = (of(&rows[0]), of(&rows[rows.len() - 1]));
+            let past = |v: f32| (v + room - pad).max(0.0);
+            Ink { left: past(side), top: past(-first.top - base), right: past(side), bottom: past(last.bottom + base - line_h) }
+        };
+        let o = over(&rows);
+        let wide = rows.iter().map(|r| r.iter().map(|w| w.width).sum::<f32>() + space * (r.len() - 1) as f32).fold(0.0, f32::max) + 2.0 * pad + o.left + o.right;
+        if wide > aw + 0.5 && o.left > side {
+            side = o.left;
+            continue;
+        }
+        let total = rows.len() as f32 * line_h + 2.0 * pad + o.top + o.bottom;
+        if (total <= ah && wide <= aw + 0.5) || px <= min {
             // Lines that still don't fit are dropped (never overflow the safe area).
-            let fit = (((ah - 2.0 * pad) / line_h).floor() as usize).max(1);
+            let fit = (((ah - 2.0 * pad - o.top - o.bottom) / line_h).floor() as usize).max(1);
             rows.truncate(fit);
-            break (rows, line_h, pad);
+            let o = over(&rows);
+            break (rows, line_h, pad, base, o);
         }
         px = (px * 0.9).max(min);
+        side = 0.0;
     };
     let (space, _) = {
         let (_, w) = shape(font, " ", px, false);
         (w, ())
     };
     let row_w = |row: &Vec<ShapedWord>| row.iter().map(|w| w.width).sum::<f32>() + space * row.len().saturating_sub(1) as f32;
-    let block_w = rows.iter().map(row_w).fold(0.0, f32::max).min(aw - 2.0 * pad) + 2.0 * pad;
-    let block_h = rows.len() as f32 * line_h + 2.0 * pad;
+    let block_w = (rows.iter().map(row_w).fold(0.0, f32::max) + over.left + over.right + 2.0 * pad).min(aw);
+    let block_h = rows.len() as f32 * line_h + 2.0 * pad + over.top + over.bottom;
     let (bw, bh) = (block_w.ceil().max(1.0) as u32, block_h.ceil().max(1.0) as u32);
 
     // Coverage of the text (and which pixels belong to the highlighted word).
     let mut cov = vec![0f32; (bw * bh) as usize];
     let mut hil = vec![false; (bw * bh) as usize];
-    let scaled = PxScale::from(px * ab.height_unscaled() / ab.units_per_em().unwrap_or(1000.0));
-    let ascent = ab.ascent_unscaled() * px / ab.units_per_em().unwrap_or(1000.0);
+    let scaled = PxScale::from(px * ab.height_unscaled() / upem);
     for (i, row) in rows.iter().enumerate() {
         let w = row_w(row);
         let mut x = (block_w - w) / 2.0;
-        let baseline = pad + i as f32 * line_h + (line_h - px * 1.0) / 2.0 + ascent * 0.92;
+        let baseline = pad + over.top + i as f32 * line_h + base;
         let order: Vec<&ShapedWord> = if rtl { row.iter().rev().collect() } else { row.iter().collect() };
         for word in order {
             for g in &word.glyphs {
@@ -463,9 +523,44 @@ pub fn render(caption: &Caption, word: Option<usize>, style: &CaptionStyle, fram
     Some(Placed { image: img, x: x.round() as i32, y: y.round() as i32 })
 }
 
+/// A caption as it looks for a while: with one word highlighted, or none.
+pub struct Look<'a> {
+    pub from: f64,
+    pub until: f64,
+    pub caption: &'a Caption,
+    pub word: Option<usize>,
+}
+
+/// Everything the captions show during a render, in order, never two at a time.
+pub fn looks<'a>(caps: &'a super::Captions, style: &CaptionStyle, duration: f64) -> Vec<Look<'a>> {
+    let mut sorted: Vec<&Caption> = caps.lines.iter().collect();
+    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let (mut out, mut t) = (Vec::new(), 0.0f64);
+    for c in sorted {
+        let (start, end) = (c.start.max(t), c.end.min(duration));
+        if end <= start {
+            continue;
+        }
+        // One look per highlighted word, or a single one.
+        let mut cuts: Vec<(f64, Option<usize>)> = vec![(start, if style.highlight { c.word_at(start) } else { None })];
+        if style.highlight {
+            for (k, w) in c.words.iter().enumerate().skip(1) {
+                if w.start > start && w.start < end {
+                    cuts.push((w.start, Some(k)));
+                }
+            }
+        }
+        for (i, &(from, word)) in cuts.iter().enumerate() {
+            out.push(Look { from, until: cuts.get(i + 1).map_or(end, |c| c.0), caption: c, word });
+        }
+        t = end;
+    }
+    out
+}
+
 /// Writes the captions as a timed image sequence for ffmpeg's concat demuxer: one RGBA PNG
-/// (the size of the caption area) per caption state (each highlighted word gets its own),
-/// transparent between captions. Returns the list file and the area it's overlaid at.
+/// (the size of the caption area) per look, transparent between captions. Returns the list file
+/// and the area it's overlaid at.
 pub fn export_frames(
     caps: &super::Captions,
     style: &CaptionStyle,
@@ -490,36 +585,16 @@ pub fn export_frames(
         }
     };
     let mut t = 0.0;
-    let mut n = 0;
-    let mut sorted: Vec<&Caption> = caps.lines.iter().collect();
-    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
-    for c in sorted {
-        let (start, end) = (c.start.max(t), c.end.min(duration));
-        if end <= start {
-            continue;
+    for (n, l) in looks(caps, style, duration).into_iter().enumerate() {
+        push(&blank, l.from - t);
+        let file = out.join(format!("c{n:05}.png"));
+        let mut img = RgbaImage::new(r.w, r.h);
+        if let Some(p) = render(l.caption, l.word, style, frame, 1.0) {
+            image::imageops::overlay(&mut img, &p.image, p.x as i64 - r.x as i64, p.y as i64 - r.y as i64);
         }
-        push(&blank, start - t);
-        // One state per highlighted word, or a single state.
-        let mut cuts: Vec<(f64, Option<usize>)> = vec![(start, if style.highlight { c.word_at(start) } else { None })];
-        if style.highlight {
-            for (k, w) in c.words.iter().enumerate().skip(1) {
-                if w.start > start && w.start < end {
-                    cuts.push((w.start, Some(k)));
-                }
-            }
-        }
-        for (i, &(at, word)) in cuts.iter().enumerate() {
-            let until = cuts.get(i + 1).map_or(end, |c| c.0);
-            let file = out.join(format!("c{n:05}.png"));
-            n += 1;
-            let mut img = RgbaImage::new(r.w, r.h);
-            if let Some(p) = render(c, word, style, frame, 1.0) {
-                image::imageops::overlay(&mut img, &p.image, p.x as i64 - r.x as i64, p.y as i64 - r.y as i64);
-            }
-            img.save(&file)?;
-            push(&file, until - at);
-        }
-        t = end;
+        img.save(&file)?;
+        push(&file, l.until - l.from);
+        t = l.until;
     }
     push(&blank, (duration - t).max(0.04));
     // The concat demuxer needs the last file listed again to honour its duration.
@@ -644,6 +719,80 @@ mod tests {
         let _ = (Corner::TopLeft, Shape::Circle, Side::Top);
     }
 
+    /// What's wrong with how `text` is drawn in `font`, if some of it is cut off. Letters: there's
+    /// as much ink as in the same caption with room to spare around it (an outline no one sees).
+    /// Outline: it ends before the picture does.
+    fn cut(text: &str, font: usize) -> Option<String> {
+        let frame = Layout { ratio: Ratio::Landscape, ..Layout::default() }.frame(&Style::default(), false);
+        let draw = |outline, outline_color, pill| {
+            let style = CaptionStyle { font, outline, outline_color, pill, pill_opacity: 0.0, highlight: false, ..CaptionStyle::default() };
+            render(&caption(text), None, &style, &frame, 1.0).unwrap().image
+        };
+        let white = |i: &RgbaImage| i.pixels().map(|q| q[0] as f64 * q[3] as f64 / 65025.0).sum::<f64>();
+        let (tight, roomy) = (white(&draw(0.0, [0; 3], false)), white(&draw(60.0, [0; 3], false)));
+        let lost = (roomy - tight) / roomy.max(1.0) * 100.0;
+        if lost > 0.5 {
+            return Some(format!("{lost:.1}% of the letters"));
+        }
+        for (outline, pill) in [(5.0, false), (12.0, false), (12.0, true)] {
+            let img = draw(outline, [0; 3], pill);
+            let (w, h) = img.dimensions();
+            let edge = (0..w).flat_map(|x| [(x, 0), (x, h - 1)]).chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]));
+            let most = edge.map(|(x, y)| img.get_pixel(x, y)[3]).max().unwrap();
+            if most > 60 {
+                return Some(format!("an outline of {outline} (pill: {pill}, {most} at the edge)"));
+            }
+        }
+        None
+    }
+
+    /// Tails, accents and slanted letters are drawn whole, with and without an outline.
+    #[test]
+    fn letters_are_never_cut() {
+        for name in ["Poppins Bold", "Arial", "Georgia Italic", "Zapfino", "GeezaPro", "Impact"] {
+            let Some(font) = fonts().iter().position(|f| f.name == name) else { continue };
+            for text in ["jumpy gypsy (quay)", "ÅÉÑ Ůž", "یہ ایک ٹیسٹ ہے"] {
+                assert_eq!(cut(text, font), None, "\"{text}\" in {name} is cut off");
+            }
+        }
+    }
+
+    /// A word too wide for the caption's area gets smaller, and slanted letters at the ends of a
+    /// full line stay in the picture.
+    #[test]
+    fn wide_captions_are_never_cut() {
+        let frame = Layout { ratio: Ratio::Portrait, ..Layout::default() }.frame(&Style::default(), false);
+        let italic = fonts().iter().position(|f| f.name == "Georgia Italic").unwrap_or(0);
+        let mut texts = vec!["Internationalization matters".to_string()];
+        texts.extend((4..30).map(|n| format!("f{} jf {}f", "i".repeat(n), "l".repeat(n / 2))));
+        for font in [0, italic] {
+            for text in &texts {
+                let style = CaptionStyle { font, size: SIZES.1, highlight: false, ..CaptionStyle::default() };
+                let img = render(&caption(text), None, &style, &frame, 1.0).unwrap().image;
+                let (w, h) = img.dimensions();
+                assert!(w <= super::area(&frame, &style).w + 1, "{text}: {w} px wide");
+                let most = (0..h).flat_map(|y| [img.get_pixel(0, y)[3], img.get_pixel(w - 1, y)[3]]).max().unwrap();
+                assert!(most <= 60, "\"{text}\" in {}: cut at the side", fonts()[font].name);
+            }
+        }
+    }
+
+    /// Opt-in: the same for every font on this Mac.
+    #[test]
+    #[ignore]
+    fn letters_are_never_cut_in_any_font() {
+        let mut bad = 0;
+        for (font, f) in fonts().iter().enumerate() {
+            for text in ["jumpy gypsy (quay)", "ÅÉÑ Ůž"] {
+                if let Some(what) = cut(text, font) {
+                    bad += 1;
+                    println!("{}, \"{text}\": {what}", f.name);
+                }
+            }
+        }
+        assert_eq!(bad, 0, "of {} fonts", fonts().len());
+    }
+
     /// `CLIPPER_KEEP=<dir> cargo test caption_samples` writes sample renders for a look.
     #[test]
     fn caption_samples() {
@@ -652,6 +801,8 @@ mod tests {
         let samples = [
             ("plain", caption("So today I want to\nshow you how this works"), CaptionStyle::default(), Some(2)),
             ("pill", caption("First we open the settings"), CaptionStyle { pill: true, outline: 0.0, uppercase: true, ..CaptionStyle::default() }, Some(1)),
+            ("tails", caption("Every layer\nshows jumpy quays"), CaptionStyle::default(), Some(1)),
+            ("tails-pill", caption("Every layer shows"), CaptionStyle { pill: true, outline: 0.0, ..CaptionStyle::default() }, Some(1)),
             ("urdu", caption("یہ ایک ٹیسٹ ہے"), CaptionStyle::default(), None),
         ];
         for (name, c, style, w) in samples {

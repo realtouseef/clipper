@@ -3,6 +3,10 @@
 #
 #   scripts/bundle.sh            # build, bundle ffmpeg, sign, make the .dmg
 #   scripts/bundle.sh --gpu      # speech to text on the GPU (Metal)
+#   scripts/bundle.sh --app-only # stop at the signed Clipper.app (scripts/release.sh does this)
+#
+# A build from here doesn't update itself: releases go through scripts/release.sh, which adds
+# the updater to the app (see RELEASING.md).
 #
 # Signing (optional, for a .dmg that opens without warnings on other Macs):
 #   CLIPPER_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
@@ -15,7 +19,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 FEATURES=()
-[[ "${1:-}" == "--gpu" ]] && FEATURES=(--features gpu)
+APP_ONLY=
+for arg in "$@"; do
+  case "$arg" in
+    --gpu) FEATURES=(--features gpu) ;;
+    --app-only) APP_ONLY=1 ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 IDENTITY="${CLIPPER_SIGN_IDENTITY:-}"
 NOTARY="${CLIPPER_NOTARY_PROFILE:-}"
 
@@ -79,23 +90,12 @@ else
 fi
 codesign --verify --deep --strict "$APP"
 
-# The disk image: the app and an Applications shortcut, for drag-to-install.
-mkdir -p dist/dmg
-cp -R "$APP" dist/dmg/
-ln -s /Applications dist/dmg/Applications
-hdiutil create -quiet -volname "Clipper $VERSION" -srcfolder dist/dmg -ov -format UDZO "$DMG"
-rm -rf dist/dmg
-if [[ -n "$IDENTITY" ]]; then
-  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+if [[ -n "$APP_ONLY" ]]; then
+  echo "Built $APP"
+  exit 0
 fi
 
-# Notarize and staple, so Gatekeeper accepts the download without a warning.
-if [[ -n "$IDENTITY" && -n "$NOTARY" ]]; then
-  echo "Notarizing (a few minutes)..."
-  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY" --wait
-  xcrun stapler staple "$DMG"
-  spctl -a -t open --context context:primary-signature -v "$DMG"
-fi
+scripts/dmg.sh "$APP" "$DMG"
 
 echo
 echo "Built $DMG ($(du -h "$DMG" | cut -f1))"

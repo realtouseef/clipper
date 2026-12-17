@@ -117,7 +117,10 @@ Work on one picture or a whole batch, with a before and after slider. Originals 
 
 Clipper works entirely on your Mac. There's no account, no analytics and no cloud.
 
-The only network requests it ever makes are model downloads, and only when you click **Download**: a speech model from Hugging Face (Captions) or a background-removal model from GitHub (Image tools). Each one is checked with SHA-256 and kept on your Mac. After that, captions and background removal run offline.
+It makes two kinds of network requests:
+
+- **Model downloads**, only when you click **Download**: a speech model from Hugging Face (Captions) or a background-removal model from GitHub (Image tools). Each one is checked with SHA-256 and kept on your Mac. After that, captions and background removal run offline.
+- **Update checks**, at launch and twice a day: Clipper reads a list of versions from GitHub and downloads a newer one. It sends nothing about you, your Mac or your recordings. To decide about each download yourself, turn off **Download updates automatically** in Settings.
 
 ## Install
 
@@ -143,7 +146,11 @@ xattr -dr com.apple.quarantine /Applications/Clipper.app
 
 ### Updating
 
-Download the new `.dmg` and drag Clipper into Applications again, choosing **Replace**. Your settings, screenshots and recordings stay where they are.
+Clipper updates itself. It downloads new versions in the background, then installs them when you click **Restart to update** or the next time you quit, never in the middle of a recording or an export. Your settings, screenshots and recordings stay where they are.
+
+The gear in the sidebar opens the Settings: check for updates, read what's new, turn automatic downloads off, or switch to Beta.
+
+**Coming from 0.8.4 or earlier?** Those versions can't update themselves. Download the new `.dmg` once and drag Clipper into Applications, choosing **Replace**.
 
 ### Uninstalling
 
@@ -319,11 +326,11 @@ This creates `dist/Clipper.app` and `dist/Clipper-<version>.dmg`. It bundles a s
   scripts/bundle.sh
   ```
 
-**Publish a release:** create a GitHub release and attach `dist/Clipper-<version>.dmg`. Bump `version` in `Cargo.toml` first; the `.dmg` name and the app version come from it.
+**Publish a release:** bump `version` in `Cargo.toml`, write what's new in `CHANGELOG.md`, and push a `v<version>` tag. [RELEASING.md](RELEASING.md) has every step. An app from `bundle.sh` doesn't update itself; releases do.
 
 ## Project layout
 
-Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses ScreenCaptureKit through two small Swift helpers (a third runs Apple Vision for background removal); rendering uses tiny-skia, resvg and cosmic-text; video goes through ffmpeg; background removal runs ONNX models through ONNX Runtime.
+Built in Rust with [GPUI](https://www.gpui.rs) (via gpui-kit). Capture uses ScreenCaptureKit through two small Swift helpers (a third runs Apple Vision for background removal); the editor reads recordings with the Mac's video hardware (AVFoundation); rendering uses tiny-skia, resvg and cosmic-text; videos are drawn with Metal and encoded by the Mac's video hardware; ffmpeg makes the GIFs, joins recordings and steps in when the hardware can't; background removal runs ONNX models through ONNX Runtime.
 
 ```
 src/
@@ -341,9 +348,15 @@ src/
   camera.rs zoom.rs      cursor-following camera and zoom regions
   layout.rs              output layout: where the screen and the webcam go
   redact.rs              blur boxes on a recording
-  composite.rs           the ffmpeg graph for the styled canvas
+  gpu.rs                 the export: Metal and the video hardware (helpers/export.m, export.metal)
+  composite.rs           the same picture as an ffmpeg graph, for when gpu.rs can't
   export.rs formats.rs   MP4, GIF and WebP export, size estimates
-  frames.rs              full-rate frame cache around the playhead
+  children.rs            background ffmpeg runs, stopped when the app quits
+  memory.rs              memory given back while the window is closed, the allocator
+  video.rs               frames and sound of a recording, decoded by the Mac (helpers/video.m)
+  reel.rs                what the editor reads of an open recording: preview, webcam, timeline
+  frames.rs              the frames wanted right now, decoded in the background
+  pulse.rs               the main loop's pace, and the bell that wakes it
   captions/              transcription, line breaking, caption rendering
   teleprompter/          scripts and the scroll engine
   island/                the teleprompter's window at the top of the screen
@@ -354,9 +367,12 @@ src/
   bgremove/              background removal: models, Apple Vision, mask refinement
   models.rs              model downloads (resume, SHA-256, delete)
   tools/                 the Image tools page
+  updater/               automatic updates: schedule, states, when one may install (no UI)
+  updates_panel.rs       the Settings card and the "Update ready" toast
   menubar.rs hotkeys.rs  menu bar icon, system-wide shortcuts
-helpers/                 Swift helpers: screen capture, screenshots, Apple Vision (built by build.rs)
-scripts/                 bundle.sh (app and dmg), fetch-ffmpeg.sh
+helpers/                 Swift helpers: screen capture, screenshots, Apple Vision; video.m, the decoder (built by build.rs)
+patches/                 copies of dependencies with a fix of ours (see Cargo.toml)
+scripts/                 bundle.sh (app and dmg), release.sh and publish.sh (updates), fetch-ffmpeg.sh
 docs/                    design notes (start with state-machines.md) and the pictures in this README
 ```
 

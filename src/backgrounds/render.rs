@@ -247,7 +247,7 @@ fn cache() -> &'static ImageCache {
 pub fn load_image(src: &ImageSource, full: bool) -> Option<Arc<RgbImage>> {
     let path = match src {
         ImageSource::Builtin(i) => {
-            return Some(Arc::new(crate::style::wallpaper_image(*i).pixels(full).clone()));
+            return Some(crate::style::wallpaper_image(*i).pixels(full).clone());
         }
         ImageSource::Library(id) => {
             let lib = super::library::global().lock().unwrap();
@@ -262,10 +262,16 @@ pub fn load_image(src: &ImageSource, full: bool) -> Option<Arc<RgbImage>> {
     c.entry((path.clone(), full)).or_insert_with(|| image::open(&path).ok().map(|i| Arc::new(i.to_rgb8()))).clone()
 }
 
+/// Drops every decoded image; the next use reads it again.
+pub fn forget_images() {
+    cache().lock().unwrap().clear();
+    crate::style::forget_wallpapers();
+}
+
 /// Pixel size of the original image (for the low-resolution check).
 pub fn original_size(src: &ImageSource) -> Option<(u32, u32)> {
     match src {
-        ImageSource::Builtin(i) => Some(crate::style::wallpaper_image(*i).pixels(true).dimensions()),
+        ImageSource::Builtin(i) => Some(crate::style::wallpaper_size(*i)),
         ImageSource::Library(id) => super::library::global().lock().unwrap().get(id).map(|e| (e.width, e.height)),
         ImageSource::File(p) => image::image_dimensions(p).ok(),
     }

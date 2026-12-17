@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Luma, Rgb, RgbImage, Rgba, RgbaImage};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use crate::layout::{CamFrame, Frame, Rect};
 #[cfg(test)]
 use crate::layout::Layout;
@@ -116,15 +116,30 @@ pub const WALLPAPERS: [Wallpaper; 50] = [
     Wallpaper { name: "Purple doodle", bytes: include_bytes!("../assets/backgrounds/50-purple-doodle.jpg") },
 ];
 
-/// The decoded built-in image `i` (decoded once, on first use).
-pub fn wallpaper_image(i: usize) -> &'static BgImage {
-    static DECODED: OnceLock<Vec<OnceLock<BgImage>>> = OnceLock::new();
+/// The built-in images decoded last (a few MB each, and the picker shows all of them once).
+static DECODED: Mutex<Vec<(usize, Arc<BgImage>)>> = Mutex::new(Vec::new());
+const KEEP_DECODED: usize = 4;
+
+/// The decoded built-in image `i`.
+pub fn wallpaper_image(i: usize) -> Arc<BgImage> {
     let i = i.min(WALLPAPERS.len() - 1);
-    let slots = DECODED.get_or_init(|| WALLPAPERS.iter().map(|_| OnceLock::new()).collect());
-    slots[i].get_or_init(|| {
-        let wp = &WALLPAPERS[i];
-        BgImage::from_bytes(wp.name, wp.bytes).expect("bundled background decodes")
-    })
+    let mut kept = DECODED.lock().unwrap();
+    let found = match kept.iter().position(|(k, _)| *k == i) {
+        Some(at) => kept.remove(at),
+        None => {
+            let wp = &WALLPAPERS[i];
+            (i, Arc::new(BgImage::from_bytes(wp.name, wp.bytes).expect("bundled background decodes")))
+        }
+    };
+    let img = found.1.clone();
+    kept.insert(0, found);
+    kept.truncate(KEEP_DECODED);
+    img
+}
+
+/// Drops the decoded built-in images; the next use decodes again.
+pub fn forget_wallpapers() {
+    DECODED.lock().unwrap().clear();
 }
 
 /// Pixel size of built-in image `i`, read from its header (no full decode).
@@ -139,14 +154,14 @@ pub fn wallpaper_size(i: usize) -> (u32, u32) {
 
 /// Built-in image `i` cover-fitted to `w`×`h`.
 pub fn render_wallpaper(i: usize, w: u32, h: u32) -> RgbImage {
-    cover(wallpaper_image(i), w, h, false)
+    cover(&wallpaper_image(i), w, h, false)
 }
 
 /// A user-chosen background photo. `small` is a downscaled copy for fast preview rendering.
 pub struct BgImage {
     pub path: PathBuf,
-    full: RgbImage,
-    small: RgbImage,
+    full: Arc<RgbImage>,
+    small: Arc<RgbImage>,
 }
 
 impl BgImage {
@@ -160,17 +175,19 @@ impl BgImage {
     fn new(path: PathBuf, full: RgbImage) -> Self {
         let (w, h) = full.dimensions();
         let k = (1400.0 / w.max(h) as f32).min(1.0);
-        let small = imageops::resize(
-            &full,
-            ((w as f32 * k).round() as u32).max(1),
-            ((h as f32 * k).round() as u32).max(1),
-            FilterType::Triangle,
-        );
+        let full = Arc::new(full);
+        // One that's small already is its own small copy.
+        let small = if k >= 1.0 {
+            full.clone()
+        } else {
+            let px = |v: u32| ((v as f32 * k).round() as u32).max(1);
+            Arc::new(imageops::resize(&*full, px(w), px(h), FilterType::Triangle))
+        };
         Self { path, full, small }
     }
 
     /// The full image, or its ≤1400 px copy for previews.
-    pub fn pixels(&self, full: bool) -> &RgbImage {
+    pub fn pixels(&self, full: bool) -> &Arc<RgbImage> {
         if full { &self.full } else { &self.small }
     }
 
@@ -354,7 +371,7 @@ pub(crate) fn fill_background(style: &Style, w: u32, h: u32, full_quality: bool)
 /// Scales the image to cover `w`×`h` and crops the center.
 fn cover(img: &BgImage, w: u32, h: u32, full_quality: bool) -> RgbImage {
     let need = |src: &RgbImage| (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);
-    let src = if !full_quality && need(&img.small) <= 1.0 { &img.small } else { &img.full };
+    let src: &RgbImage = if !full_quality && need(&img.small) <= 1.0 { &img.small } else { &img.full };
     let k = need(src);
     let sw = ((src.width() as f32 * k).ceil() as u32).max(w);
     let sh = ((src.height() as f32 * k).ceil() as u32).max(h);

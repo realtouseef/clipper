@@ -10,9 +10,9 @@ use crate::art::Drawing;
 use crate::editor::icons;
 use crate::screenshot::library as shots;
 use crate::theme as tk;
-use crate::ui;
+use crate::{motion, ui};
+use gpui_kit::Focusable;
 use gpui_kit::component::Sizable;
-use gpui_kit::{AnimationExt, Focusable};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -22,7 +22,7 @@ use gpui_kit::{
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // ---------- items ----------
 
@@ -232,7 +232,7 @@ const THUMB_W: u32 = 480;
 const KEEP: usize = 240;
 const IN_FLIGHT: usize = 4;
 
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     PathBuf::from(home).join("Library/Caches/Clipper/thumbs")
 }
@@ -268,7 +268,10 @@ fn make_thumb(item: &Item) -> Option<Thumb> {
         Ok(i) => i.to_rgba8(),
         Err(_) => {
             let src = item.source();
-            let (pic, duration) = if item.is_movie() {
+            let (pic, duration) = if let Some((pic, d)) = item.is_movie().then(|| crate::video::peek(&src, THUMB_W)).flatten() {
+                (pic, Some(d))
+            } else if item.is_movie() {
+                // A GIF or WebP, or a file macOS can't read.
                 let d = crate::recorder::probe(&src).ok().map(|(_, _, d)| d);
                 let at = d.map_or(0.0, |d| (d * 0.1).min(1.0));
                 let out = std::process::Command::new("ffmpeg")
@@ -297,11 +300,16 @@ fn make_thumb(item: &Item) -> Option<Thumb> {
 
 enum Slot {
     Loading,
-    Ready(Thumb),
+    /// The picture, and when it was ready (it fades in).
+    Ready(Thumb, Instant),
     Failed,
 }
 
 // ---------- the view ----------
+
+/// How long a note stays, and the toast that undoes a delete.
+const NOTE_FOR: Duration = Duration::from_secs(3);
+const UNDO_FOR: Duration = Duration::from_secs(5);
 
 /// A delete waiting out its undo window.
 struct Deleted {
@@ -375,6 +383,8 @@ pub struct Library {
     query: Entity<InputState>,
     rename: Entity<InputState>,
     thumbs: HashMap<PathBuf, Slot>,
+    /// The cards in view when last drawn.
+    in_view: Vec<PathBuf>,
     in_flight: usize,
     /// GPU images to free on the next render.
     stale: Vec<Arc<RenderImage>>,
@@ -425,6 +435,7 @@ impl Library {
             query,
             rename,
             thumbs: HashMap::new(),
+            in_view: Vec::new(),
             in_flight: 0,
             stale: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -478,14 +489,14 @@ impl Library {
                 let keep: HashSet<&PathBuf> = items.iter().map(|i| &i.path).collect();
                 let gone: Vec<PathBuf> = l.thumbs.keys().filter(|k| !keep.contains(k)).cloned().collect();
                 for k in gone {
-                    if let Some(Slot::Ready(t)) = l.thumbs.remove(&k) {
+                    if let Some(Slot::Ready(t, _)) = l.thumbs.remove(&k) {
                         l.stale.push(t.image);
                     }
                 }
                 for it in &items {
                     if let Some(old) = l.items.iter().find(|o| o.path == it.path)
                         && (old.modified != it.modified || old.bytes != it.bytes)
-                        && let Some(Slot::Ready(t)) = l.thumbs.remove(&it.path)
+                        && let Some(Slot::Ready(t, _)) = l.thumbs.remove(&it.path)
                     {
                         l.stale.push(t.image);
                     }
@@ -510,7 +521,7 @@ impl Library {
 
     fn aspect(&self, it: &Item) -> f32 {
         match self.thumbs.get(&it.path) {
-            Some(Slot::Ready(t)) => t.aspect,
+            Some(Slot::Ready(t, _)) => t.aspect,
             _ => it.aspect.unwrap_or(16.0 / 10.0),
         }
     }
@@ -528,7 +539,7 @@ impl Library {
             let t = job.await;
             let _ = this.update(cx, |l, cx| {
                 l.in_flight -= 1;
-                l.thumbs.insert(path, t.map_or(Slot::Failed, Slot::Ready));
+                l.thumbs.insert(path, t.map_or(Slot::Failed, |t| Slot::Ready(t, Instant::now())));
                 cx.notify();
             });
         })
@@ -537,7 +548,7 @@ impl Library {
 
     /// Keeps at most `KEEP` decoded thumbnails, releasing those farthest from the view.
     fn evict(&mut self, order: &[PathBuf], first_visible: usize) {
-        let ready: Vec<(usize, PathBuf)> = order.iter().enumerate().filter(|(_, p)| matches!(self.thumbs.get(*p), Some(Slot::Ready(_)))).map(|(i, p)| (i, p.clone())).collect();
+        let ready: Vec<(usize, PathBuf)> = order.iter().enumerate().filter(|(_, p)| matches!(self.thumbs.get(*p), Some(Slot::Ready(..)))).map(|(i, p)| (i, p.clone())).collect();
         if ready.len() <= KEEP {
             return;
         }
@@ -545,9 +556,23 @@ impl Library {
         by_far.sort_by_key(|(i, _)| std::cmp::Reverse(i.abs_diff(first_visible)));
         let n = by_far.len() - KEEP;
         for (_, p) in by_far.into_iter().take(n) {
-            if let Some(Slot::Ready(t)) = self.thumbs.remove(&p) {
+            if let Some(Slot::Ready(t, _)) = self.thumbs.remove(&p) {
                 self.stale.push(t.image);
             }
+        }
+    }
+
+    /// The window closed: keeps only the thumbnails that were in view, so it comes back looking
+    /// the same. The others are read from the cache on disk again when they're scrolled to.
+    pub fn release(&mut self, window: &mut Window) {
+        let gone: Vec<PathBuf> = self.thumbs.iter().filter(|(p, s)| matches!(s, Slot::Ready(..)) && !self.in_view.contains(p)).map(|(p, _)| p.clone()).collect();
+        for p in gone {
+            if let Some(Slot::Ready(t, _)) = self.thumbs.remove(&p) {
+                self.stale.push(t.image);
+            }
+        }
+        for img in self.stale.drain(..) {
+            let _ = window.drop_image(img);
         }
     }
 
@@ -653,7 +678,7 @@ impl Library {
         let seq = self.toast_seq;
         self.toast = Some((Toast::Note(text.to_string()), seq));
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
+            cx.background_executor().timer(NOTE_FOR).await;
             let _ = this.update(cx, |l, cx| {
                 if l.toast.as_ref().is_some_and(|t| t.1 == seq) {
                     l.toast = None;
@@ -686,7 +711,7 @@ impl Library {
         let seq = self.toast_seq;
         self.toast = Some((Toast::Deleted, seq));
         let timer = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |l, cx| {
                 if let Some(d) = l.deleted.take() {
                     finish(&d.undo);
@@ -927,7 +952,7 @@ impl Library {
         ui::hero().h(px(HERO_H)).pl(px(36.)).child(text).child(ui::tiles("start-tiles", ui::tiles_w(3, ui::tiles_bleed(page)), tiles).restrict_scroll_to_axis())
     }
 
-    fn filters(&self, cx: &mut Context<Self>) -> Div {
+    fn filters(&self, cx: &mut Context<Self>) -> ui::Choices {
         let items = Filter::ALL
             .into_iter()
             .map(|f| {
@@ -1013,8 +1038,10 @@ impl Library {
             let made = crate::editor::view::new_merge(&paths, &folder);
             (paths, made)
         });
+        let saving = crate::updater::Saving::start();
         cx.spawn(async move |this, cx| {
             let (paths, made) = work.await;
+            drop(saving);
             let _ = this.update(cx, |l, cx| {
                 match made {
                     // After this update: the editor's window reads the Library.
@@ -1064,7 +1091,9 @@ impl Library {
                 .tooltip(crate::tip("On one canvas, in the editor"))
                 .on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.merge_picked(cx)))
         });
-        div().absolute().bottom(px(tk::S6)).left(px(tk::PAGE_X)).right(px(tk::PAGE_X)).flex().child(
+        div().absolute().bottom(px(tk::S6)).left(px(tk::PAGE_X)).right(px(tk::PAGE_X)).flex().child(motion::enter(
+            "pick-bar",
+            motion::LIFT,
             div()
                 .occlude()
                 .flex()
@@ -1093,8 +1122,7 @@ impl Library {
                             cx.notify();
                         })),
                 )
-                .with_animation("pick-bar", ui::enter(), |el, t| el.opacity(t)),
-        )
+        ))
     }
 
     fn empty(&self, searching: bool) -> impl IntoElement {
@@ -1119,12 +1147,12 @@ impl Library {
             .child(ui::hint(hint).text_size(px(tk::T13)).text_center())
     }
 
-    fn card(&self, i: usize, it: &Item, (x, y, w, h): (f32, f32, f32, f32), cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn card(&self, i: usize, it: &Item, (x, y, w, h): (f32, f32, f32, f32), window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let thumb = match self.thumbs.get(&it.path) {
-            Some(Slot::Ready(t)) => Some(t),
+            Some(Slot::Ready(t, at)) => Some((t, motion::loaded(*at, window))),
             _ => None,
         };
-        let duration = thumb.and_then(|t| t.duration).map(|d| {
+        let duration = thumb.and_then(|(t, _)| t.duration).map(|d| {
             let s = d.round() as u64;
             format!("{}:{:02}", s / 60, s % 60)
         });
@@ -1132,8 +1160,9 @@ impl Library {
         let selected = self.cursor == Some(i);
         let picked = self.picked.contains(&it.path);
         let menu_open = self.overlay == Overlay::Menu(it.path.clone());
-        let group: SharedString = format!("card-{i}").into();
         let id = gpui_kit::ElementId::Name(format!("card:{}", it.path.display()).into());
+        // How much of the hover look shows.
+        let (over, on_hover) = motion::hover((id.clone(), "hover"), selected || menu_open, window, cx);
         let action = |key: &'static str, icon: gpui_kit::component::Icon, tip: &'static str| {
             ui::disc_button(gpui_kit::ElementId::Name(format!("{key}:{i}").into()), icon, tip, cx).size(px(tk::CONTROL_H)).bg(rgb(tk::DARK.void))
         };
@@ -1149,8 +1178,7 @@ impl Library {
             .inset_0()
             .rounded(px(tk::R_TILE))
             .bg(tk::scrim(0.4))
-            .opacity(if selected || menu_open { 1.0 } else { 0.0 })
-            .group_hover(group.clone(), |s| s.opacity(1.0))
+            .opacity(over)
             .child(
                 div().absolute().top(px(tk::S2 + 2.0)).right(px(tk::S2 + 2.0)).child(
                     ui::paper_button(gpui_kit::ElementId::Name(format!("edit:{i}").into()), cx)
@@ -1188,10 +1216,9 @@ impl Library {
         let open_item = it.clone();
         let pick_item = it.clone();
         let picture = Self::is_picture(it);
-        let dur_group = group.clone();
         div()
             .id(id)
-            .group(group)
+            .on_hover(on_hover)
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -1208,7 +1235,7 @@ impl Library {
                     .overflow_hidden()
                     .bg(rgb(tk::card()))
                     .when(selected, |d| d.shadow(ui::focus_ring()))
-                    .children(thumb.map(|t| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_TILE)).object_fit(ObjectFit::Cover)))
+                    .children(thumb.map(|(t, shown)| img(t.image.clone()).absolute().inset_0().size_full().rounded(px(tk::R_TILE)).object_fit(ObjectFit::Cover).opacity(shown)))
                     .when(thumb.is_none() && matches!(self.thumbs.get(&it.path), Some(Slot::Failed)), |d| {
                         d.flex().items_center().justify_center().child(if it.is_movie() { icons::film() } else { icons::image() }.size(px(28.)).text_color(rgb(tk::text_soft())))
                     })
@@ -1227,8 +1254,7 @@ impl Library {
                             .font_weight(FontWeight::MEDIUM)
                             .font_features(ui::tnum())
                             .text_color(rgb(tk::DARK.text))
-                            .group_hover(dur_group, |s| s.opacity(0.0))
-                            .when(selected || menu_open, |d| d.opacity(0.0))
+                            .opacity(1.0 - over)
                             .child(d)
                     }))
                     .child(overlay)
@@ -1287,60 +1313,46 @@ impl Library {
 
     fn card_menu(&self, it: &Item, (x, y, w, h): (f32, f32, f32, f32), cx: &mut Context<Self>) -> impl IntoElement {
         let (a, b, c) = (it.clone(), it.clone(), it.clone());
+        let menu = ui::menu(220.)
+            .child(ui::menu_item("m-rename", Some(icons::edit()), "Rename").on_click(cx.listener(move |l, _: &ClickEvent, window, cx| l.start_rename(&a, window, cx))))
+            .child(ui::menu_item("m-reveal", Some(icons::folder()), "Show in folder").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
+                l.overlay = Overlay::None;
+                cx.reveal_path(&b.source());
+                cx.notify();
+            })))
+            .child(ui::danger_menu_item("m-delete", icons::trash(), "Delete").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.delete(&c, cx))));
         div()
             .absolute()
             .left(px(x + w - 220.0 - tk::S3).max(px(x)))
             .top(px(y + h - tk::S1))
             .occlude()
-            .child(
-                ui::menu(220.)
-                    .child(ui::menu_item("m-rename", Some(icons::edit()), "Rename").on_click(cx.listener(move |l, _: &ClickEvent, window, cx| l.start_rename(&a, window, cx))))
-                    .child(ui::menu_item("m-reveal", Some(icons::folder()), "Show in folder").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| {
-                        l.overlay = Overlay::None;
-                        cx.reveal_path(&b.source());
-                        cx.notify();
-                    })))
-                    .child(ui::danger_menu_item("m-delete", icons::trash(), "Delete").on_click(cx.listener(move |l, _: &ClickEvent, _, cx| l.delete(&c, cx))))
-                    .with_animation("card-menu", ui::enter(), |el, t| el.opacity(t)),
-            )
+            .child(motion::enter(gpui_kit::ElementId::Name(format!("menu:{}", it.path.display()).into()), motion::DROP, menu))
     }
 
     fn rename_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .absolute()
-            .inset_0()
+        let close = |l: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            l.overlay = Overlay::None;
+            window.focus(&l.focus, cx);
+            cx.notify();
+        };
+        let card = ui::popover()
+            .w(px(400.))
+            .p(px(tk::S6))
             .flex()
-            .items_center()
-            .justify_center()
-            .child(div().id("rename-scrim").absolute().inset_0().bg(tk::scrim(0.32)).on_click(cx.listener(|l, _: &ClickEvent, window, cx| {
-                l.overlay = Overlay::None;
-                window.focus(&l.focus, cx);
-                cx.notify();
-            })))
+            .flex_col()
+            .gap(px(tk::S3))
+            .child(ui::heading("Rename"))
+            .child(Input::new(&self.rename).large())
             .child(
-                ui::popover()
-                    .occlude()
-                    .w(px(400.))
-                    .p(px(tk::S6))
+                div()
+                    .pt(px(tk::S2))
                     .flex()
-                    .flex_col()
-                    .gap(px(tk::S3))
-                    .child(ui::heading("Rename"))
-                    .child(Input::new(&self.rename).large())
-                    .child(
-                        div()
-                            .pt(px(tk::S2))
-                            .flex()
-                            .justify_end()
-                            .gap(px(tk::S2))
-                            .child(ui::ghost_button("rename-cancel").label("Cancel").on_click(cx.listener(|l, _: &ClickEvent, window, cx| {
-                                l.overlay = Overlay::None;
-                                window.focus(&l.focus, cx);
-                                cx.notify();
-                            })))
-                            .child(ui::primary_button("rename-ok").label("Rename").on_click(cx.listener(|l, _: &ClickEvent, window, cx| l.commit_rename(window, cx)))),
-                    ),
-            )
+                    .justify_end()
+                    .gap(px(tk::S2))
+                    .child(ui::ghost_button("rename-cancel").label("Cancel").on_click(cx.listener(close)))
+                    .child(ui::primary_button("rename-ok").label("Rename").on_click(cx.listener(|l, _: &ClickEvent, window, cx| l.commit_rename(window, cx)))),
+            );
+        ui::modal("rename", 0.32, card, Box::new(cx.listener(close)))
     }
 }
 
@@ -1469,13 +1481,14 @@ impl Render for Library {
             let it = list[i].clone();
             self.request_thumb(&it, cx);
         }
+        self.in_view = on_screen.iter().map(|&i| list[i].path.clone()).collect();
         let order: Vec<PathBuf> = list.iter().map(|i| i.path.clone()).collect();
         self.evict(&order, shown.first().copied().unwrap_or(0));
 
         let searching = !self.query.read(cx).value().is_empty() || self.filter != Filter::All;
         let mut grid = div().relative().w(px(width)).h(px(total + GRID_END));
         for &i in &shown {
-            grid = grid.child(self.card(i, &list[i], rects[i], cx));
+            grid = grid.child(self.card(i, &list[i], rects[i], window, cx));
         }
         let menu = match &self.overlay {
             Overlay::Menu(p) => list.iter().position(|i| &i.path == p).map(|i| self.card_menu(&list[i], rects[i], cx).into_any_element()),
@@ -1507,11 +1520,11 @@ impl Render for Library {
             .child(self.hero(window, cx))
             .child(div().flex_1().flex_shrink_0().mt(px(tk::S7)).border_t_1().border_color(ui::hairline()).flex().child(section).child(self.aside(cx)));
         let toast = self.toast.as_ref().map(|(t, seq)| {
-            let pill = match t {
-                Toast::Deleted => ui::toast_pill().child("Deleted").child(ui::paper_button("undo-delete", cx).label("Undo").on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.undo_delete(cx)))),
-                Toast::Note(s) => ui::toast_pill().pr(px(tk::S4)).child(s.clone()),
+            let (pill, lasts) = match t {
+                Toast::Deleted => (ui::toast_pill().child("Deleted").child(ui::paper_button("undo-delete", cx).label("Undo").on_click(cx.listener(|l, _: &ClickEvent, _, cx| l.undo_delete(cx)))), UNDO_FOR),
+                Toast::Note(s) => (ui::toast_pill().pr(px(tk::S4)).child(s.clone()), NOTE_FOR),
             };
-            ui::toast_layer(gpui_kit::ElementId::Name(format!("lib-toast-{seq}").into()), pill)
+            ui::toast_layer(gpui_kit::ElementId::Name(format!("lib-toast-{seq}").into()), pill, Some(lasts))
         });
         div()
             .id("library")

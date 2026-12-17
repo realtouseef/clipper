@@ -2,6 +2,7 @@
 //! the preview shows is what gets rendered: backdrop+shadow, cropped screen, rounded corners,
 //! cursor sprite on top, then the webcam (split region, or a floating bubble above it all).
 
+use crate::frames::Shot;
 use crate::layout::{CamFrame, Frame, Rect};
 use crate::recorder::Recording;
 use crate::style::{self, Color, Style};
@@ -276,14 +277,15 @@ pub enum RedactFill {
 }
 
 /// The composited canvas for one moment.
-/// `frame` is a full-screen preview frame (any resolution, scaled to `rec` size); `crop` is the
+/// `frame` is a full-screen preview frame (any resolution, scaled to `rec` size; none while the
+/// first one is being read); `crop` is the
 /// camera window (x, y, w, h) in video pixels; `cursor` is the cursor position in video pixels;
 /// `webcam` is what to show in the layout's webcam spot at this moment; `redactions` cover
 /// parts of the screen (under the corners, cursor and webcam, like the export).
 #[allow(clippy::too_many_arguments)]
 pub fn canvas_preview(
     art: &CanvasArt,
-    frame: Arc<RenderImage>,
+    frame: Option<Shot>,
     rec: &Recording,
     crop: (u32, u32, u32, u32),
     cursor: Option<(f64, f64)>,
@@ -360,13 +362,13 @@ pub fn canvas_preview(
                 .w(px(iw))
                 .h(px(ih))
                 .overflow_hidden()
-                .child(layer(
-                    frame,
-                    -(x as f32) * kx,
-                    -(y as f32) * ky,
-                    rec.width as f32 * kx,
-                    rec.height as f32 * ky,
-                ))
+                .children(frame.map(|f| {
+                    let (l, t, w, h) = (-(x as f32) * kx, -(y as f32) * ky, rec.width as f32 * kx, rec.height as f32 * ky);
+                    match f {
+                        Shot::Video(p) => gpui::surface(p.buffer()).absolute().left(px(l)).top(px(t)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill).into_any_element(),
+                        Shot::Image(i) => layer(i, l, t, w, h).into_any_element(),
+                    }
+                }))
                 .children(redactions.into_iter().map(|r| {
                     let (rx, ry, rw, rh) = r.rect;
                     let (l, t, w, h) = ((rx - x as f32) * kx, (ry - y as f32) * ky, rw * kx, rh * ky);

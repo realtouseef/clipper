@@ -101,13 +101,33 @@ impl Clipper {
     pub(crate) fn show_main(&mut self, cx: &mut Context<Self>) {
         crate::menubar::set_dock_icon_visible(true);
         let main = self.main_window;
-        cx.defer(move |cx| {
+        // Dev: CLIPPER_NO_ACTIVATE leaves the focus where it is.
+        let quiet = cfg!(debug_assertions) && std::env::var_os("CLIPPER_NO_ACTIVATE").is_some();
+        let show = move |cx: &mut gpui_kit::App| {
             let _ = main.update(cx, |_, window, _| {
                 crate::menubar::show_window(window);
-                window.activate_window();
+                if !quiet {
+                    window.activate_window();
+                }
             });
-            cx.activate(true);
-        });
+            if !quiet {
+                cx.activate(true);
+            }
+        };
+        // With a recording open, its picture is read first (a moment), so the window comes back
+        // looking the way it was left.
+        self.restore_memory();
+        if self.picture_ready() {
+            return cx.defer(show);
+        }
+        cx.spawn(async move |this, cx| {
+            let begin = std::time::Instant::now();
+            while begin.elapsed() < crate::memory::PATIENCE && this.update(cx, |c, _| !c.picture_ready()).unwrap_or(false) {
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+            }
+            let _ = cx.update(show);
+        })
+        .detach();
     }
 
     /// Opens images of the user's in the editor: each is copied into the screenshots folder
@@ -117,7 +137,9 @@ impl Clipper {
             return;
         }
         let folder = self.shot.folder.clone();
+        let saving = crate::updater::Saving::start();
         let job = cx.background_executor().spawn(async move {
+            let _saving = saving;
             paths
                 .iter()
                 .enumerate()

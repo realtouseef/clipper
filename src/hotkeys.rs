@@ -342,6 +342,7 @@ extern "C" fn on_hotkey(_next: *mut c_void, event: *mut c_void, _user: *mut c_vo
     };
     if status == 0 && hk.signature == SIGNATURE {
         PRESSED.fetch_or(1 << hk.id, Ordering::SeqCst);
+        crate::pulse::ring();
     }
     0
 }

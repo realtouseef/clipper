@@ -1,4 +1,6 @@
-//! Builds the ffmpeg video graph for the styled canvas, matching `canvas_preview` exactly.
+//! Builds the ffmpeg video graph for the styled canvas, matching `canvas_preview` exactly. Exports
+//! are drawn by the graphics chip (`gpu`); this is for when that can't be, and what it's held
+//! against in the tests.
 //! Bottom to top: backdrop+shadow → cropped screen (with the cursor) at the screen rect →
 //! split webcam region → rounded-corner overlay → floating webcam (frame sprite + masked video).
 
@@ -27,17 +29,21 @@ pub struct Composite {
 }
 
 /// `values[a]` plus a step at each later change in `a..b` (half a frame before it), as an
-/// ffmpeg expression of `t` for frames at `rate` per second.
+/// ffmpeg expression of `t` for frames at `rate` per second. Long sums go in groups: ffmpeg
+/// nests every term in the one before and gives up at 100, which a cursor that keeps moving
+/// reaches at 60 fps.
 fn steps(values: &[i64], a: usize, b: usize, rate: f64) -> String {
-    let mut e = values[a].to_string();
+    const GROUP: usize = 40;
+    let mut terms = Vec::new();
     let mut prev = values[a];
     for (i, &v) in values.iter().enumerate().take(b).skip(a + 1) {
         if v != prev {
-            let _ = write!(e, "{:+}*gte(t,{:.5})", v - prev, (i as f64 - 0.5) / rate);
+            terms.push(format!("{:+}*gte(t,{:.5})", v - prev, (i as f64 - 0.5) / rate));
             prev = v;
         }
     }
-    e
+    let sum = if terms.len() <= GROUP { terms.concat() } else { terms.chunks(GROUP).map(|g| format!("+({})", g.concat())).collect() };
+    format!("{}{sum}", values[a])
 }
 
 /// Per-frame values (one per frame at `rate`) as sendcmd commands that can't land on the
@@ -86,16 +92,39 @@ fn write_windows(path: &std::path::Path, targets: &[(&str, &[i64], &str)], rate:
     Ok(initial)
 }
 
+/// A picture's RGB as the recording's own colors: BT.709, which is also what the export says it is.
+/// (Left to itself ffmpeg uses BT.601, and the background came out a little off.)
+const COLORS: &str = "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p";
+
+/// Labels a recorded video's frames BT.709, or turns them into it. One without a label is BT.709
+/// already: that's how players show a video this size.
+fn recorded(path: &std::path::Path) -> &'static str {
+    let bt601 = crate::video::Movie::read(path).and_then(|m| crate::video::Frames::open(path, m.start)).is_some_and(|f| f.bt601());
+    if bt601 { "scale=out_color_matrix=bt709:out_range=tv," } else { "setparams=colorspace=bt709:range=tv," }
+}
+
 /// Frames a repeated still lasts: the clip's, exactly as many as `-t duration` gave (the
 /// floating webcam's mask sets that layer's length, so a longer still lengthened the video).
 fn still_frames(duration: f64, fps: u32) -> usize {
     ((duration * fps as f64 - 1e-6).ceil() as usize).max(1)
 }
 
-/// Writes the click ripples as a timed image sequence (ffconcat list) plus a sendcmd file
-/// that moves the overlay to each click. Returns the list path, the sprite size and the
-/// overlay's initial x and y.
-fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate::editing::Cut>) -> Result<Option<(PathBuf, u32, (String, String))>> {
+/// The click ripples of a render: the ring's pictures, one per output frame of its life, and
+/// where and when each one shows (one at a time: the next click ends the one before).
+pub struct Ripples {
+    pub frames: Vec<image::RgbaImage>,
+    pub shows: Vec<Ripple>,
+}
+
+pub struct Ripple {
+    pub from: f64,
+    pub until: f64,
+    /// Top left corner, video px.
+    pub at: (i64, i64),
+}
+
+/// `None` when there's nothing to draw.
+pub fn ripples(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate::editing::Cut>) -> Option<Ripples> {
     let cs = style.click;
     // Each click with the time its ripple must be gone by (the next cut, when edited).
     let all: Vec<(crate::clicks::Click, f64)> = match cut {
@@ -107,52 +136,72 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
         .filter(|(c, _)| c.x >= 0.0 && c.y >= 0.0 && c.x < rec.width as f64 && c.y < rec.height as f64)
         .unzip();
     if !cs.enabled || clicks.is_empty() {
-        return Ok(None);
+        return None;
     }
+    let diameter = cs.size * rec.px_per_pt as f32;
+    let n = ((cs.duration * fps as f64).ceil() as usize).max(1);
+    let frames: Vec<_> = (0..n).map(|k| crate::clicks::sprite(cs.color, diameter, k as f32 / n as f32)).collect();
+    let half = frames[0].width() as f64 / 2.0;
+    let (mut shows, mut t) = (Vec::new(), 0.0f64);
+    for (i, c) in clicks.iter().enumerate() {
+        let from = c.t.max(t);
+        let until = (c.t + cs.duration).min(ends[i]).min(clicks.get(i + 1).map_or(f64::INFINITY, |n| n.t)).min(rec.duration);
+        if until > from {
+            shows.push(Ripple { from, until, at: ((c.x - half).round() as i64, (c.y - half).round() as i64) });
+            t = until;
+        }
+    }
+    Some(Ripples { frames, shows })
+}
+
+/// Where the cursor's picture goes on the screen on each output frame (video px), from the 120 Hz
+/// cursor track (smoother than the video). `None` while the cursor is outside the recorded area
+/// (e.g. outside a region). `hot` is the arrow's tip in its picture.
+pub fn cursor_track(rec: &Recording, hot: f64, fps: u32) -> Vec<Option<(i64, i64)>> {
+    let n = ((rec.duration * fps as f64).ceil() as usize).max(1);
+    (0..n)
+        .map(|i| {
+            crate::camera::cursor_at(&rec.samples, i as f64 / fps as f64)
+                .filter(|&(x, y)| x >= 0.0 && y >= 0.0 && x < rec.width as f64 && y < rec.height as f64)
+                .map(|(x, y)| ((x - hot).round() as i64, (y - hot).round() as i64))
+        })
+        .collect()
+}
+
+/// Writes the click ripples as a timed image sequence (ffconcat list) plus a sendcmd file
+/// that moves the overlay to each click. Returns the list path and the overlay's initial x and y.
+fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate::editing::Cut>) -> Result<Option<(PathBuf, (String, String))>> {
+    let Some(Ripples { frames, shows }) = ripples(rec, style, fps, cut) else { return Ok(None) };
     let dir = rec.dir.join("ripples");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
-    let diameter = cs.size * rec.px_per_pt as f32;
-    let frames = ((cs.duration * fps as f64).ceil() as usize).max(1);
-    let mut files = Vec::with_capacity(frames);
-    let mut size = 0;
-    for k in 0..frames {
-        let img = crate::clicks::sprite(cs.color, diameter, k as f32 / frames as f32);
-        size = img.width();
+    let mut files = Vec::with_capacity(frames.len());
+    for (k, img) in frames.iter().enumerate() {
         let p = dir.join(format!("r{k:03}.png"));
         img.save(&p)?;
         files.push(p);
     }
     let blank = dir.join("blank.png");
-    image::RgbaImage::new(size, size).save(&blank)?;
+    image::RgbaImage::new(frames[0].width(), frames[0].height()).save(&blank)?;
     let mut list = String::from("ffconcat version 1.0\n");
-    // Where each shown ripple goes, from its start.
-    let mut moves: Vec<(f64, i64, i64)> = Vec::new();
     let mut push = |f: &PathBuf, d: f64| {
         if d > 0.0005 {
             let _ = write!(list, "file '{}'\nduration {d:.4}\n", f.display());
         }
     };
     let mut t = 0.0;
-    let half = size as f64 / 2.0;
-    for (i, c) in clicks.iter().enumerate() {
-        let start = c.t.max(t);
-        let end = (c.t + cs.duration).min(ends[i]).min(clicks.get(i + 1).map_or(f64::INFINITY, |n| n.t)).min(rec.duration);
-        if end <= start {
-            continue;
-        }
-        push(&blank, start - t);
-        moves.push((start, (c.x - half).round() as i64, (c.y - half).round() as i64));
-        let mut at = start;
+    for r in &shows {
+        push(&blank, r.from - t);
+        let mut at = r.from;
         for f in &files {
-            if at >= end {
+            if at >= r.until {
                 break;
             }
-            let d = (1.0 / fps as f64).min(end - at);
+            let d = (1.0 / fps as f64).min(r.until - at);
             push(f, d);
             at += d;
         }
-        t = end;
+        t = r.until;
     }
     push(&blank, (rec.duration - t).max(0.04));
     let _ = writeln!(list, "file '{}'", blank.display());
@@ -164,14 +213,14 @@ fn ripple_sequence(rec: &Recording, style: &Style, fps: u32, cut: Option<&crate:
     let mut m = 0;
     let mut at = (-10_000, -10_000);
     for i in 0..n {
-        while m < moves.len() && moves[m].0 <= i as f64 / fps as f64 + 1e-9 {
-            at = (moves[m].1, moves[m].2);
+        while m < shows.len() && shows[m].from <= i as f64 / fps as f64 + 1e-9 {
+            at = shows[m].at;
             m += 1;
         }
         (xs[i], ys[i]) = at;
     }
     let init = write_windows(&rec.dir.join("ripple.cmd"), &[("overlay@rip x", &xs, "{}"), ("overlay@rip y", &ys, "{}")], fps as f64, "")?;
-    Ok(Some((path, size, (init[0].clone(), init[1].clone()))))
+    Ok(Some((path, (init[0].clone(), init[1].clone()))))
 }
 
 /// Renders an animated background for every output frame (timeline time `i / fps`) at low
@@ -180,15 +229,14 @@ fn write_background_video(a: &crate::backgrounds::Animated, canvas: (u32, u32), 
     use std::io::Write as _;
     let (w, h) = crate::backgrounds::render::low_size(canvas.0, canvas.1);
     let n = ((duration * fps as f64).ceil() as usize).max(1) + 1;
-    let mut child = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
         .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
         .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "6", "-pix_fmt", "yuv444p"])
         .arg(out)
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .context("Could not start ffmpeg for the background")?;
-    let mut stdin = child.stdin.take().unwrap();
+        .stdin(std::process::Stdio::piped());
+    let child = crate::children::spawn(&mut cmd, Some(out)).context("Could not start ffmpeg for the background")?;
+    let mut stdin = child.stdin().unwrap();
     for i in 0..n {
         let frame = crate::backgrounds::render::animated_frame(a, w, h, i as f64 / fps as f64);
         stdin.write_all(frame.as_raw())?;
@@ -279,20 +327,7 @@ pub fn build(
     let cy2: Vec<i64> = path.frames.iter().map(|&(_, y, _, h)| 2 * y as i64 + h as i64).collect();
     let crop_xy = write_windows(&rec.dir.join("camera.cmd"), &[("crop@c x", &cx2, "({}-ow)/2"), ("crop@c y", &cy2, "({}-oh)/2")], FPS as f64, &sizes)?;
 
-    // Cursor per output frame, from the 120 Hz cursor track (smoother than the video).
-    let hot = cursor.hotspot as f64;
-    let n = ((rec.duration * fps as f64).ceil() as usize).max(1);
-    let (mut cur_x, mut cur_y) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    for i in 0..n {
-        let t = i as f64 / fps as f64;
-        // Hidden while the cursor is outside the recorded area (e.g. outside a region).
-        let pos = crate::camera::cursor_at(&rec.samples, t)
-            .filter(|&(x, y)| x >= 0.0 && y >= 0.0 && x < rec.width as f64 && y < rec.height as f64)
-            .map(|(x, y)| ((x - hot).round() as i64, (y - hot).round() as i64))
-            .unwrap_or((-10_000, -10_000));
-        cur_x.push(pos.0);
-        cur_y.push(pos.1);
-    }
+    let (cur_x, cur_y): (Vec<i64>, Vec<i64>) = cursor_track(rec, cursor.hotspot as f64, fps).into_iter().map(|p| p.unwrap_or((-10_000, -10_000))).unzip();
     let cur = write_windows(&rec.dir.join("cursor.cmd"), &[("overlay@cur x", &cur_x, "{}"), ("overlay@cur y", &cur_y, "{}")], fps as f64, "")?;
     let (fx, fy) = (&cur[0], &cur[1]);
 
@@ -301,8 +336,8 @@ pub fn build(
     // Click ripples go on the screen video right after the cursor (above it), before the crop.
     let ripples = ripple_sequence(rec, style, fps, cut)?;
     let ripple_chain = match &ripples {
-        Some((_, _, (rx, ry))) => format!(
-            ",sendcmd=f=ripple.cmd[curd];[@RIP@:v]fps={fps},format=rgba[ripv];\
+        Some((_, (rx, ry))) => format!(
+            ",sendcmd=f=ripple.cmd[curd];[@RIP@:v]fps={fps},{COLORS}[ripv];\
              [curd][ripv]overlay@rip=x='{rx}':y='{ry}':eof_action=pass:format=auto"
         ),
         None => String::new(),
@@ -312,8 +347,9 @@ pub fn build(
     // Blur boxes go on the screen itself, before the cursor and the camera crop, so they
     // zoom with the content they cover.
     let redact = crate::redact::filter_chain(redactions);
+    let screen_colors = recorded(&rec.raw);
     let mut filter = format!(
-        "{screen_in}fps={fps}{redact},sendcmd=f=cursor.cmd[src];\
+        "{screen_in}{screen_colors}fps={fps}{redact},sendcmd=f=cursor.cmd[src];\
          [src][3:v]overlay@cur=x='{fx}':y='{fy}':shortest=1{ripple_chain},\
          sendcmd=f=camera.cmd,crop@c=w={w0}:h={h0}:x='{cx0}':y='{cy0}',\
          scale={iw}:{ih}:flags=lanczos,setsar=1[cam];\
@@ -325,7 +361,7 @@ pub fn build(
         // Upscale the low-res frames bilinearly, grain after, then the shadow; the corners
         // are the same background through the corner mask.
         format!(
-            "[1:v]setpts=PTS-STARTPTS,fps={fps},scale={canvas_w}:{canvas_h}:flags=bilinear,format=rgba[bga];\
+            "[1:v]setpts=PTS-STARTPTS,fps={fps},scale={canvas_w}:{canvas_h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuva444p[bga];\
              [bga][4:v]overlay=format=auto:shortest=1[bgg];[bgg]split[bgc][bgs];\
              [bgs][5:v]overlay=format=auto:shortest=1,format=yuv444p[bg];\
              [2:v]format=gray[cmask];[bgc][cmask]alphamerge[corn];"
@@ -333,7 +369,7 @@ pub fn build(
     } else {
         // Converted once, then repeated (re-decoding the picture every frame held many
         // full-size frames in flight).
-        format!("[1:v]format=yuv444p,loop=loop={}:size=1,setpts=N/({fps}*TB)[bg];", still_frames(rec.duration, fps) - 1)
+        format!("[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,loop=loop={}:size=1,setpts=N/({fps}*TB)[bg];", still_frames(rec.duration, fps) - 1)
     };
     filter = filter.replace("@BG@", &bg_chain);
 
@@ -348,7 +384,7 @@ pub fn build(
         let enable = track.enable_expr(rec.duration).map(|e| format!(":enable='{e}'")).unwrap_or_default();
         let idx = 1 + stills.len() + if cf.floating { 2 } else { 0 };
         let cam_src = crate::editing::filter::trimmed(&format!("{idx}:v"), edit, "w");
-        let _ = write!(filter, ";{cam_src}fps={fps}{flip}");
+        let _ = write!(filter, ";{cam_src}{}fps={fps}{flip}", recorded(&track.path));
         let (cw, ch, cx, cy) = cf.crop((track.width, track.height));
         let _ = write!(filter, ",crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=lanczos,setsar=1", r.w, r.h);
         if cf.floating {
@@ -371,7 +407,7 @@ pub fn build(
     if let Some((_, area)) = &caption_seq {
         let _ = write!(
             filter,
-            ";[@CAP@:v]fps={fps},format=rgba[capv];[b][capv]overlay=x={}:y={}:eof_action=pass:format=auto[bk]",
+            ";[@CAP@:v]fps={fps},{COLORS}[capv];[b][capv]overlay=x={}:y={}:eof_action=pass:format=auto[bk]",
             area.x, area.y
         );
         top = "bk".into();
@@ -396,7 +432,7 @@ pub fn build(
         }
         videos.push(video);
     }
-    let _ = write!(filter, ";[{top}]format=yuv420p[v]");
+    let _ = write!(filter, ";[{top}]format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1:range=tv[v]");
     // Every other still (cursor, corners, grain, webcam frame and mask) is decoded once and
     // repeated for the clip's length, instead of being an input re-decoded every frame.
     let reps = still_frames(rec.duration, fps) - 1;
@@ -405,7 +441,9 @@ pub fn build(
         let label = format!("[{k}:v]");
         if filter.contains(&label) {
             filter = filter.replace(&label, &format!("[still{k}]"));
-            let _ = write!(looped, "{label}loop=loop={reps}:size=1,setpts=N/({fps}*TB)[still{k}];");
+            // (The masks stay as they are.)
+            let colors = if filter.contains(&format!("[still{k}]format=gray")) { String::new() } else { format!("{COLORS},") };
+            let _ = write!(looped, "{label}{colors}loop=loop={reps}:size=1,setpts=N/({fps}*TB)[still{k}];");
         }
     }
     let filter = looped + &filter;
@@ -483,6 +521,10 @@ mod tests {
         assert_eq!(later, vec![(1.0, "5+2*gte(t,0.75000)-5*gte(t,2.25000)".to_string()), (2.0, "7-5*gte(t,2.25000)".to_string())]);
         assert_eq!(windows(&[], 30.0), ("0".to_string(), Vec::new()));
         assert_eq!(windows(&[-10_000; 3], 30.0).0, "-10000");
+        // At 60 fps: no more than ffmpeg can nest.
+        let moving: Vec<i64> = (0..240).collect();
+        let (first, _) = windows(&moving, 60.0);
+        assert!(first.starts_with("0+(+1*gte(t,0.00833)+1*gte") && first.split("+(").all(|g| g.matches("gte").count() <= 40), "{first}");
     }
 
     /// The cursor and the camera land on every output frame at that frame's own position.
@@ -522,57 +564,65 @@ mod tests {
             })
             .collect();
         let path = CameraPath { crop_w: 1600, crop_h: tall(1600), frames: frames.clone() };
-        let out = dir.join("motion.mp4");
-        let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &[] };
-        crate::export::render(job, &out, crate::export::Encode::Sample(crate::export::Quality::High), None, &AtomicU32::new(0), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        // Drawn by the graphics chip, and by ffmpeg, which can only crop at even pixels.
+        for (way, grid) in [("gpu", !0u32), ("ffmpeg", !1)] {
+            let out = dir.join(format!("{way}.mp4"));
+            let job = crate::export::Job { rec: &rec, path: &path, style: &style, layout: &layout, mirror: false, fps: 30, captions: None, cut: None, redactions: &[] };
+            let encode = crate::export::Encode::Sample(crate::export::Quality::High);
+            let (progress, cancel) = (AtomicU32::new(0), std::sync::atomic::AtomicBool::new(false));
+            match way {
+                "gpu" => crate::gpu::render(&job, &out, encode.hardware(), None, &progress, &cancel).unwrap(),
+                _ => crate::export::with_ffmpeg(job, &out, encode, None, &progress, &cancel).unwrap(),
+            }
 
-        let (cw, ch) = layout.canvas();
-        let bytes = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i"]).arg(&out).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
-        let size = (cw * ch * 3) as usize;
-        assert_eq!(bytes.len() / size, n, "frame count");
-        let px = |f: usize, x: u32, y: u32| {
-            let i = f * size + ((y * cw + x) * 3) as usize;
-            [bytes[i], bytes[i + 1], bytes[i + 2]]
-        };
-        // Output point of a source point on frame `f` (crop x/y snap to even, like yuv420p).
-        let map = |f: usize, sx: f64, sy: f64| {
-            let (x, y, w, _) = frames[f];
-            let k = screen.w as f64 / w as f64;
-            (screen.x as f64 + (sx - (x & !1) as f64) * k, screen.y as f64 + (sy - (y & !1) as f64) * k)
-        };
-        // Centers of the red lines on a row inside the screen rect.
-        let reds = |f: usize, y: u32| {
-            let mut runs: Vec<(u32, u32)> = Vec::new();
-            for x in screen.x..screen.x + screen.w {
-                let p = px(f, x, y);
-                if p[0] > 140 && p[1] < 110 && p[2] < 110 {
-                    match runs.last_mut() {
-                        Some(r) if r.1 + 1 >= x => r.1 = x,
-                        _ => runs.push((x, x)),
+            let (cw, ch) = layout.canvas();
+            let bytes = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i"]).arg(&out).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+            let size = (cw * ch * 3) as usize;
+            assert_eq!(bytes.len() / size, n, "{way}: frame count");
+            let px = |f: usize, x: u32, y: u32| {
+                let i = f * size + ((y * cw + x) * 3) as usize;
+                [bytes[i], bytes[i + 1], bytes[i + 2]]
+            };
+            // Output point of a source point on frame `f`.
+            let map = |f: usize, sx: f64, sy: f64| {
+                let (x, y, w, _) = frames[f];
+                let k = screen.w as f64 / w as f64;
+                (screen.x as f64 + (sx - (x & grid) as f64) * k, screen.y as f64 + (sy - (y & grid) as f64) * k)
+            };
+            // Centers of the red lines on a row inside the screen rect.
+            let reds = |f: usize, y: u32| {
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                for x in screen.x..screen.x + screen.w {
+                    let p = px(f, x, y);
+                    if p[0] > 140 && p[1] < 110 && p[2] < 110 {
+                        match runs.last_mut() {
+                            Some(r) if r.1 + 1 >= x => r.1 = x,
+                            _ => runs.push((x, x)),
+                        }
                     }
                 }
+                runs.into_iter().map(|(a, b)| (a + b) as f64 / 2.0).collect::<Vec<f64>>()
+            };
+            // Leftmost dark (cursor) pixel on the cursor's rows.
+            let cursor_left = |f: usize| {
+                let (_, y0) = map(f, 0.0, 150.0);
+                (y0 as u32 + 2..y0 as u32 + 12).flat_map(|y| (screen.x..screen.x + screen.w).filter(move |&x| px(f, x, y).iter().all(|&c| c < 60))).min()
+            };
+            let hot = style::render_cursor(style.cursor_scale).hotspot as f64;
+            let origin = |f: usize| map(f, ((200.0 + 7.0 * f as f64 - hot).round() as u32 & grid) as f64, 0.0).0;
+            let offset = cursor_left(0).unwrap() as f64 - origin(0);
+            for f in 0..n {
+                if f < 40 {
+                    let got = cursor_left(f).unwrap_or_else(|| panic!("frame {f}: no cursor")) as f64;
+                    let want = origin(f) + offset;
+                    assert!((got - want).abs() <= 2.0, "{way} frame {f}: cursor at {got}, expected {want:.1}");
+                }
+                let row = map(f, 0.0, 400.0).1 as u32;
+                let lines = reds(f, row);
+                assert_eq!(lines.len(), 2, "frame {f}: red lines {lines:?}");
+                let (want_a, want_b) = (map(f, 400.0, 0.0).0, map(f, 1200.0, 0.0).0);
+                assert!((lines[0] - want_a).abs() <= 1.5 && (lines[1] - want_b).abs() <= 1.5, "{way} frame {f}: lines at {lines:?}, expected {want_a:.1}, {want_b:.1}");
             }
-            runs.into_iter().map(|(a, b)| (a + b) as f64 / 2.0).collect::<Vec<f64>>()
-        };
-        // Leftmost dark (cursor) pixel on the cursor's rows.
-        let cursor_left = |f: usize| {
-            let (_, y0) = map(f, 0.0, 150.0);
-            (y0 as u32 + 2..y0 as u32 + 12).flat_map(|y| (screen.x..screen.x + screen.w).filter(move |&x| px(f, x, y).iter().all(|&c| c < 60))).min()
-        };
-        let hot = style::render_cursor(style.cursor_scale).hotspot as f64;
-        let origin = |f: usize| map(f, ((200.0 + 7.0 * f as f64 - hot).round() as u32 & !1) as f64, 0.0).0;
-        let offset = cursor_left(0).unwrap() as f64 - origin(0);
-        for f in 0..n {
-            if f < 40 {
-                let got = cursor_left(f).unwrap_or_else(|| panic!("frame {f}: no cursor")) as f64;
-                let want = origin(f) + offset;
-                assert!((got - want).abs() <= 2.0, "frame {f}: cursor at {got}, expected {want:.1}");
-            }
-            let row = map(f, 0.0, 400.0).1 as u32;
-            let lines = reds(f, row);
-            assert_eq!(lines.len(), 2, "frame {f}: red lines {lines:?}");
-            let (want_a, want_b) = (map(f, 400.0, 0.0).0, map(f, 1200.0, 0.0).0);
-            assert!((lines[0] - want_a).abs() <= 1.5 && (lines[1] - want_b).abs() <= 1.5, "frame {f}: lines at {lines:?}, expected {want_a:.1}, {want_b:.1}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

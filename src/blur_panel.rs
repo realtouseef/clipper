@@ -3,6 +3,7 @@
 //! lanes, the ffmpeg pass) is `redact`.
 
 use crate::canvas_preview::{RedactFill, RedactLayer};
+use crate::frames::Shot;
 use crate::redact::{self, Area, BoxDrag, Effect, Grip, Redaction, Side, SpanDrag, Strength};
 use crate::recorder::Recording;
 use crate::theme as tk;
@@ -25,7 +26,7 @@ const EDGE: f32 = 10.0;
 /// Length and thickness of the grip drawn at the middle of each edge.
 const GRIP: (f32, f32) = (22.0, 6.0);
 
-/// What a preview patch was made from: the frame (by address), the box in frame pixels and
+/// What a preview patch was made from: the frame (its id), the box in frame pixels and
 /// the look. A new frame or any change makes a new patch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlurKey {
@@ -46,18 +47,17 @@ fn rgba(c: [u8; 3]) -> gpui_kit::Rgba {
 }
 
 /// The preview layers for the boxes showing at raw time `t` over `frame` (a full-screen
-/// frame of `rec`, any resolution, BGRA). Blur and pixelate patches are reused from `cache`
+/// frame of `rec`, any resolution). Blur and pixelate patches are reused from `cache`
 /// while nothing changed; patches no longer needed go to `stale` to be freed.
 pub fn preview_layers(
     blurs: &[Redaction],
     cache: &mut Vec<(BlurKey, Arc<RenderImage>)>,
     stale: &mut Vec<Arc<RenderImage>>,
-    frame: &Arc<RenderImage>,
+    frame: &Shot,
     rec: &Recording,
     t: f64,
 ) -> Vec<RedactLayer> {
-    let size = frame.size(0);
-    let (fw, fh) = (i32::from(size.width).max(1) as u32, i32::from(size.height).max(1) as u32);
+    let (fw, fh) = frame.size();
     let fk = fw as f64 / rec.width.max(1) as f64;
     let mut old = std::mem::take(cache);
     let mut layers = Vec::new();
@@ -73,12 +73,10 @@ pub fn preview_layers(
         let ry = px_(y, fh.saturating_sub(1));
         let region = (rx, ry, px_(w, fw - rx).max(1), px_(h, fh - ry).max(1));
         let cell = r.strength.video_px(r.effect, rec.px_per_pt) * fk;
-        let key = BlurKey { frame: Arc::as_ptr(frame) as *const u8 as usize, region, effect: r.effect, cell: (cell * 16.0).round() as u32 };
+        let key = BlurKey { frame: frame.id(), region, effect: r.effect, cell: (cell * 16.0).round() as u32 };
         let img = match old.iter().position(|(k, _)| *k == key) {
             Some(i) => Some(old.swap_remove(i).1),
-            None => frame
-                .as_bytes(0)
-                .and_then(|bytes| redact::patch(bytes, fw, fh, region, r.effect, cell, PATCH_MAX))
+            None => redact::patch(&frame.part(region), region.2, region.3, (0, 0, region.2, region.3), r.effect, cell, PATCH_MAX)
                 // The patch keeps the frame's BGRA order, which is what GPUI wants.
                 .map(|p| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(p)]))),
         };

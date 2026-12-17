@@ -283,43 +283,6 @@ pub fn frame_image(img: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]))
 }
 
-/// Width of the editor preview's webcam frames (the same as its screen frames): the webcam
-/// fills its frame, so a tall one shows a third of this width or less.
-const PREVIEW_WIDTH: u32 = crate::export::PREVIEW_WIDTH;
-
-/// Webcam frames for the editor preview, one per preview frame (`fps`), mirrored if asked.
-pub fn decode_preview(track: &Track, fps: f64, count: usize, mirror: bool) -> Result<Vec<Arc<RenderImage>>> {
-    let (w, h) = (PREVIEW_WIDTH, (PREVIEW_WIDTH * track.height / track.width.max(1)) / 2 * 2);
-    let mut vf = format!("fps={fps:.4},scale={w}:{h}");
-    if mirror {
-        vf.push_str(",hflip");
-    }
-    let out = Command::new("ffmpeg")
-        .args(["-hide_banner", "-v", "error", "-nostdin", "-i"])
-        .arg(&track.path)
-        .args(["-vf", &vf, "-f", "rawvideo", "-pix_fmt", "bgra", "-"])
-        .output()
-        .context("Failed to launch ffmpeg")?;
-    if !out.status.success() {
-        return Err(anyhow!("Could not decode webcam: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    let frame = (w * h * 4) as usize;
-    let mut frames: Vec<Arc<RenderImage>> = out
-        .stdout
-        .chunks_exact(frame)
-        .map(|c| frame_image(RgbaImage::from_raw(w, h, c.to_vec()).unwrap()))
-        .collect();
-    if frames.is_empty() {
-        return Err(anyhow!("Webcam track has no frames"));
-    }
-    // Match the screen preview's frame count.
-    while frames.len() < count {
-        frames.push(frames.last().unwrap().clone());
-    }
-    frames.truncate(count.max(1));
-    Ok(frames)
-}
-
 // ---------- live preview ----------
 
 /// A running reduced-size feed of the camera; the newest frame is in `latest`.
@@ -649,8 +612,21 @@ mod tests {
         let expr = track.enable_expr(4.0).unwrap();
         assert!(expr.starts_with("between(t"), "{expr}");
 
-        let frames = decode_preview(&track, 5.0, 20, true).unwrap();
-        assert_eq!(frames.len(), 20);
+        // What the editor shows of it: the same moments, mirrored.
+        let rec = crate::recorder::Recording { dir: dir.clone(), raw: track.path.clone(), width: tw, height: th, duration: 4.0, samples: Vec::new(), webcam: Some(track), px_per_pt: 1.0 };
+        let reel = crate::reel::Reel::open(&rec, true).unwrap();
+        for (t, channel) in [(1.2, 0), (2.0, 2), (3.5, 1)] {
+            reel.want(t, crate::reel::Around::Still);
+            let start = std::time::Instant::now();
+            while !reel.settled(t) && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let shot = reel.cam_picture(t).unwrap();
+            let (w, h) = shot.size();
+            let px = shot.part((w / 2, h / 2, 1, 1));
+            let rgb = [px[2], px[1], px[0]];
+            assert!((0..3).all(|c| c == channel || rgb[c] < 90) && rgb[channel] > 90, "at {t} s: {rgb:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

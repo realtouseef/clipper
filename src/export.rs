@@ -1,62 +1,19 @@
-//! Preview frame extraction and the final ffmpeg crop/export pass.
+//! One render of a recording into an MP4: by the graphics chip (`gpu`), or by ffmpeg where that
+//! doesn't work.
 
 use crate::camera::CameraPath;
+use crate::children;
 use crate::composite::{self, Composite};
 use crate::layout::Layout;
 use crate::style::Style;
 use crate::recorder::{self, Recording, sessions_root, stamp};
 use anyhow::{Context as _, Result, anyhow};
-use gpui::RenderImage;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-
-pub const PREVIEW_WIDTH: u32 = 640;
-const MAX_PREVIEW_FRAMES: f64 = 200.0;
-
-pub struct Preview {
-    pub frames: Vec<Arc<RenderImage>>,
-    pub fps: f64,
-}
-
-/// Extracts small full-frame JPEGs and decodes them into GPU-ready images.
-pub fn build_preview(rec: &Recording) -> Result<Preview> {
-    let fps = (MAX_PREVIEW_FRAMES / rec.duration.max(0.1)).clamp(1.0, 12.0);
-    let dir = rec.dir.join("preview");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-v", "error", "-y", "-i"])
-        .arg(&rec.raw)
-        .args(["-vf", &format!("fps={fps:.4},scale={PREVIEW_WIDTH}:-2"), "-q:v", "4"])
-        .arg(dir.join("%05d.jpg"))
-        .status()?;
-    if !status.success() {
-        return Err(anyhow!("Could not build preview"));
-    }
-
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "jpg"))
-        .collect();
-    files.sort();
-
-    let mut frames = Vec::with_capacity(files.len());
-    for f in files {
-        let mut rgba = image::open(&f)?.to_rgba8();
-        for px in rgba.chunks_exact_mut(4) {
-            px.swap(0, 2); // GPUI expects BGRA
-        }
-        frames.push(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)])));
-    }
-    if frames.is_empty() {
-        return Err(anyhow!("Recording has no frames"));
-    }
-    Ok(Preview { frames, fps })
-}
 
 /// Where the export goes. Remembered between launches.
 pub fn load_export_dir() -> PathBuf {
@@ -156,11 +113,35 @@ impl Quality {
     }
 }
 
+impl Encode {
+    /// For the Mac's video encoder (0..1): as good as x264 at `Quality::crf`, in a file about as
+    /// large (measured on screen recordings).
+    pub(crate) fn hardware(self) -> f32 {
+        match self {
+            Encode::Final(Quality::High) | Encode::Sample(Quality::High) => 0.70,
+            Encode::Final(Quality::Small) | Encode::Sample(Quality::Small) => 0.56,
+            Encode::Master => 0.85,
+        }
+    }
+}
+
 pub const CANCELLED: &str = "Export cancelled";
 
-/// Renders `job` through the compositor into `out` (MP4). `limit` renders only the first
-/// that many seconds. Blocking; `progress` receives 0..=1000; `cancel` stops it.
+/// Renders `job` into `out` (MP4). `limit` renders only the first that many seconds. Blocking;
+/// `progress` receives 0..=1000; `cancel` stops it.
 pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
+    // Dev: CLIPPER_EXPORT_CPU exports with ffmpeg.
+    if !(cfg!(debug_assertions) && std::env::var_os("CLIPPER_EXPORT_CPU").is_some()) {
+        match crate::gpu::render(&job, out, encode.hardware(), limit, progress, cancel) {
+            Err(e) if !cancel.load(Ordering::Relaxed) => eprintln!("Clipper: exporting with ffmpeg instead: {e:#}"),
+            done => return done,
+        }
+    }
+    with_ffmpeg(job, out, encode, limit, progress, cancel)
+}
+
+/// `render` through the compositor's ffmpeg graph and x264.
+pub(crate) fn with_ffmpeg(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
     let Job { rec, path, style, layout, mirror, fps, captions, cut, redactions } = job;
     let Composite { stills, bg_video, videos, captions: caption_list, ripples, filter } =
         composite::build(rec, path, style, layout, mirror, fps, captions, cut, redactions, limit)?;
@@ -229,21 +210,25 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
     if let Some(t) = limit {
         cmd.args(["-t", &format!("{t:.3}")]);
     }
-    let mut child = cmd
-        .args(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", "-threads", &enc_threads.to_string()])
-        .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])
-        .arg(out)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Failed to launch ffmpeg")?;
+    cmd.args(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", "-threads", &enc_threads.to_string()])
+        .args(["-movflags", "+faststart"]);
+    let total = limit.unwrap_or(rec.duration).min(rec.duration);
+    run(cmd, out, total, progress, cancel).inspect_err(|_| {
+        let _ = std::fs::remove_file(out);
+    })?;
+    progress.store(1000, Ordering::Relaxed);
+    Ok(())
+}
 
-    let total_us = (limit.unwrap_or(rec.duration).min(rec.duration) * 1_000_000.0).max(1.0);
-    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+/// Runs ffmpeg with `out` as what it makes (added to `cmd` here, last). Polls `cancel`, and
+/// reports its progress against `total` seconds (up to 999).
+pub fn run(mut cmd: Command, out: &Path, total: f64, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
+    cmd.args(["-progress", "pipe:1", "-nostats"]).arg(out).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = children::spawn(&mut cmd, Some(out)).context("Failed to launch ffmpeg")?;
+    let total_us = (total * 1e6).max(1.0);
+    for line in BufReader::new(child.stdout().unwrap()).lines().map_while(Result::ok) {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(out);
+            // (Dropping the child stops it.)
             return Err(anyhow!(CANCELLED));
         }
         if let Some(v) = line.strip_prefix("out_time_us=") {
@@ -252,12 +237,11 @@ pub fn render(job: Job, out: &Path, encode: Encode, limit: Option<f64>, progress
             }
         }
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let _ = std::fs::remove_file(out);
-        return Err(anyhow!("Export failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    let mut problem = Vec::new();
+    let _ = child.stderr().unwrap().read_to_end(&mut problem);
+    if !child.wait()?.success() {
+        return Err(anyhow!("Export failed: {}", String::from_utf8_lossy(&problem).trim()));
     }
-    progress.store(1000, Ordering::Relaxed);
     Ok(())
 }
 
@@ -281,9 +265,15 @@ fn edited_audio(rec: &Recording, cut: &crate::editing::Cut) -> Result<Option<Pat
         webcam: None,
         px_per_pt: rec.px_per_pt,
     };
-    let Some(pcm) = crate::audio::decode_at(&source, crate::audio::RATE)? else { return Ok(None) };
+    use crate::editing::audio::{Cutter, Tape, write_wav};
+    let rate = crate::audio::RATE;
+    let Some(mut decoder) = crate::audio::decoder(&source, rate)? else { return Ok(None) };
     let out = rec.dir.join("edit-audio.wav");
-    crate::editing::audio::write_wav(&out, &crate::editing::audio::cut(&pcm, crate::audio::RATE, &cut.edit), crate::audio::RATE)?;
+    let cutter = Cutter::new(&cut.edit, rate);
+    let mut tape = Tape::new(decoder.output());
+    write_wav(&out, cutter.len(), rate, |write| cutter.pieces(rate as usize, |at, piece| tape.read(at, piece), write))?;
+    drop(tape);
+    decoder.finish()?;
     Ok(Some(out))
 }
 

@@ -8,15 +8,14 @@
 //! light pill, a selected card gets a 2 px orange edge; surfaces are flat, only popovers and
 //! the tool pill get the soft shadow.
 
-use gpui_kit::base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_kit::base::{Interpolate, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::AnimationExt;
-use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, ObjectFit, SharedString, Stateful, Window, div, img, px, rgb};
+use gpui_kit::{App, ClickEvent, Div, ElementId, FontWeight, Hsla, ObjectFit, Refineable, SharedString, Stateful, StyleRefinement, Window, div, img, px, rgb};
 use std::rc::Rc;
 
-use crate::theme as tk;
+use crate::{motion, theme as tk};
 
 pub use crate::theme::{R_CONTROL, R_PANEL, R_TILE, S1, S2, S3, S4, S5, S6, S7, S8};
 
@@ -64,9 +63,11 @@ fn focus_ring_inside() -> Vec<gpui_kit::BoxShadow> {
     vec![ring(tk::accent(), 2.0, true)]
 }
 
-/// Makes a custom control reachable by Tab and activatable by Return/Space, with the focus ring.
+/// Makes a custom control reachable by Tab and activatable by Return/Space, with the focus ring,
+/// and dims it while it's pressed. (One with controls inside it takes the press back with
+/// `.active(|s| s)`: they'd dim it too.)
 pub fn focusable(el: Stateful<Div>) -> Stateful<Div> {
-    el.tab_index(0).focus_visible(|s| s.shadow(focus_ring()))
+    el.tab_index(0).focus_visible(|s| s.shadow(focus_ring())).active(|s| s.opacity(tk::PRESSED))
 }
 
 /// A text field has the keyboard, so plain keys are typing and must not fire shortcuts.
@@ -74,16 +75,6 @@ pub fn focusable(el: Stateful<Div>) -> Stateful<Div> {
 /// space), so they ask this first.
 pub fn typing(window: &Window) -> bool {
     window.context_stack().iter().any(|c| c.contains("Input"))
-}
-
-/// Fast out, long settle.
-pub fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
-}
-
-/// Panel/popover entrance, shortened to nothing under Reduce motion.
-pub fn enter() -> gpui_kit::Animation {
-    gpui_kit::Animation::new(tk::motion(tk::PANEL_MS)).with_easing(ease_out)
 }
 
 // ---------- text ----------
@@ -482,44 +473,168 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
     .child(label.into())
 }
 
-/// The track a row of tabs sits in.
-pub fn tab_track() -> Div {
-    div().flex().flex_none().items_center().gap(px(S1)).p(px(S1)).rounded_full().bg(rgb(tk::card()))
+/// How a row of choices is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    /// Pills in a track, as wide as their labels.
+    Tabs,
+    /// `Tabs` with the orange pill.
+    Accent,
+    /// Smaller pills, in a track that wraps onto a second line.
+    Wrap,
+    /// Segments that share the track's width.
+    Segments,
+}
+
+/// A row of choices with one picked: `pill_tabs`, `wrap_tabs`, `accent_tabs` and `segmented`.
+/// The pill slides to the one you pick (`motion::glide`). Styles set on it go to the track.
+#[derive(IntoElement)]
+pub struct Choices {
+    id: ElementId,
+    row: Row,
+    items: Vec<(SharedString, bool, Option<OnClick>)>,
+    style: StyleRefinement,
+}
+
+impl Styled for Choices {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+fn choices(id: impl Into<ElementId>, row: Row, items: Vec<(SharedString, bool, Option<OnClick>)>) -> Choices {
+    Choices { id: id.into(), row, items, style: StyleRefinement::default() }
+}
+
+fn all_on(items: Vec<(SharedString, bool, OnClick)>) -> Vec<(SharedString, bool, Option<OnClick>)> {
+    items.into_iter().map(|(l, s, on)| (l, s, Some(on))).collect()
 }
 
 /// A row of pill tabs (library filters, resolution).
-pub fn pill_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
-    let id: ElementId = id.into();
-    let mut row = tab_track();
-    for (i, (label, selected, on)) in items.into_iter().enumerate() {
-        row = row.child(pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected).on_click(move |e, w, cx| on(e, w, cx)));
-    }
-    row
+pub fn pill_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Choices {
+    choices(id, Row::Tabs, all_on(items))
 }
 
 /// `pill_tabs` for a narrow column: smaller pills in a track that wraps onto a second line.
-pub fn wrap_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
-    let id: ElementId = id.into();
-    div().flex().flex_wrap().gap(px(2.)).p(px(S1)).rounded(px(R_PANEL)).bg(rgb(tk::card())).children(items.into_iter().enumerate().map(|(i, (label, selected, on))| {
-        pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected).px(px(S3)).text_size(px(tk::T12)).on_click(move |e, w, cx| on(e, w, cx))
-    }))
+pub fn wrap_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Choices {
+    choices(id, Row::Wrap, all_on(items))
 }
 
 /// `pill_tabs` with the orange selected pill: the choice the whole screen turns on (the
 /// recording's format).
-pub fn accent_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
-    let id: ElementId = id.into();
-    let mut row = tab_track();
-    for (i, (label, selected, on)) in items.into_iter().enumerate() {
-        row = row.child(
-            pill(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("tab{i}").into()), label, selected)
-                .px(px(S4))
-                .h(px(36.))
-                .when(selected, |d| d.bg(rgb(tk::accent())).text_color(rgb(tk::on_accent())))
-                .on_click(move |e, w, cx| on(e, w, cx)),
-        );
+pub fn accent_tabs(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Choices {
+    choices(id, Row::Accent, all_on(items))
+}
+
+/// A segmented control: segments in a dark track, equal unless a label needs more; the
+/// selected one is the light pill.
+pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Choices {
+    choices(id, Row::Segments, all_on(items))
+}
+
+/// `segmented` where a segment without a handler is shown disabled (dimmed, not clickable).
+pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, Option<OnClick>)>) -> Choices {
+    choices(id, Row::Segments, items)
+}
+
+impl RenderOnce for Choices {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (row, n) = (self.row, self.items.len());
+        let many = n > 3;
+        let picked = self.items.iter().position(|i| i.1);
+        let (places, sliding) = motion::glide((self.id.clone(), "pill"), picked, n, window, cx);
+        // Each part writes down where it's drawn, for the pill to slide to.
+        let measure = |i: usize| {
+            let places = places.clone();
+            gpui_kit::canvas(
+                move |b, _, _| {
+                    if let Some(p) = places.borrow_mut().get_mut(i) {
+                        *p = b;
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        let (fill, ink) = if row == Row::Accent { (tk::accent(), tk::on_accent()) } else { (tk::PAPER, tk::INK) };
+        let size = match row {
+            Row::Tabs | Row::Accent => tk::T13,
+            Row::Wrap => tk::T12,
+            Row::Segments if many => tk::T12,
+            Row::Segments => tk::T13,
+        };
+        let labels: Vec<SharedString> = self.items.iter().map(|i| i.0.clone()).collect();
+        let parts = self.items.into_iter().enumerate().map(|(i, (label, selected, on))| {
+            let enabled = on.is_some();
+            // While the pill is on its way, the label it's going to waits in its resting color.
+            let lit = selected && sliding.is_none();
+            let part = div()
+                .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), format!("tab{i}").into()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_size(px(size))
+                .map(|d| match row {
+                    Row::Tabs => d.flex_none().h(px(tk::CONTROL_H)).px(px(S3 + 2.0)),
+                    Row::Accent => d.flex_none().h(px(36.)).px(px(S4)),
+                    Row::Wrap => d.flex_none().h(px(tk::CONTROL_H)).px(px(S3)),
+                    Row::Segments if many => d.flex_auto().h(px(28.)).px(px(S1)),
+                    Row::Segments => d.flex_1().h(px(28.)).px(px(S1 + 2.0)),
+                })
+                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(lit, |d| d.bg(rgb(fill)).text_color(rgb(ink)))
+                .when(!lit && enabled, |d| d.text_color(rgb(tk::text_soft())))
+                .when(enabled, |d| focusable(d.cursor_pointer()))
+                .when(!selected && enabled, |d| d.hover(|d| d.text_color(rgb(tk::text()))))
+                .when(!enabled, |d| d.text_color(rgb(tk::text_faint())).opacity(0.6))
+                // A segment has no room around it for the ring.
+                .when(enabled && row == Row::Segments, |d| d.focus_visible(|s| s.shadow(focus_ring_inside())))
+                // Cut short, a label would count as needing no room, and the segments would stay equal.
+                .child(div().when(row == Row::Segments, |d| if many { d.truncate() } else { d.whitespace_nowrap() }).child(label))
+                .child(measure(i + 1));
+            match on {
+                Some(on) => part.on_click(move |e, w, cx| on(e, w, cx)),
+                None => part,
+            }
+        });
+        // The pill on its way. It carries every label in its own color and shows the ones it's
+        // over, so the color changes exactly at its edge.
+        let pill = sliding.map(|at| {
+            let places = places.borrow();
+            let origin = places.first().map_or(at.origin, |row| row.origin) + at.origin;
+            div()
+                .absolute()
+                .left(at.origin.x)
+                .top(at.origin.y)
+                .w(at.size.width)
+                .h(at.size.height)
+                .overflow_hidden()
+                .rounded_full()
+                .bg(rgb(fill))
+                .text_color(rgb(ink))
+                .text_size(px(size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .children(labels.into_iter().zip(places.iter().skip(1)).map(|(label, b)| {
+                    let p = b.origin - origin;
+                    div().absolute().left(p.x).top(p.y).w(b.size.width).h(b.size.height).flex().items_center().justify_center().whitespace_nowrap().child(label)
+                }))
+        });
+        let mut track = div()
+            .relative()
+            .flex()
+            .map(|d| match row {
+                Row::Tabs | Row::Accent => d.flex_none().items_center().gap(px(S1)).p(px(S1)).rounded_full().bg(rgb(tk::card())),
+                Row::Wrap => d.flex_wrap().gap(px(2.)).p(px(S1)).rounded(px(R_PANEL)).bg(rgb(tk::card())),
+                Row::Segments => d.w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::void())),
+            })
+            .children(parts)
+            .child(measure(0))
+            .children(pill);
+        track.style().refine(&self.style);
+        track
     }
-    row
 }
 
 /// A choice pill: the card's gray when off, the light pill when on.
@@ -556,43 +671,6 @@ pub fn tag(label: impl Into<SharedString>, dot: Option<u32>) -> Div {
         .text_color(rgb(tk::text()))
         .children(dot.map(|c| div().size(px(6.)).rounded_full().bg(rgb(c))))
         .child(label.into())
-}
-
-/// A segmented control: segments in a dark track, equal unless a label needs more; the
-/// selected one is the light pill.
-pub fn segmented(id: impl Into<ElementId>, items: Vec<(SharedString, bool, OnClick)>) -> Div {
-    segmented_opt(id, items.into_iter().map(|(l, s, on)| (l, s, Some(on))).collect())
-}
-
-/// `segmented` where a segment without a handler is shown disabled (dimmed, not clickable).
-pub fn segmented_opt(id: impl Into<ElementId>, items: Vec<(SharedString, bool, Option<OnClick>)>) -> Div {
-    let id: ElementId = id.into();
-    let many = items.len() > 3;
-    let mut track = div().flex().w_full().overflow_hidden().p(px(3.)).gap(px(2.)).rounded_full().bg(rgb(tk::void()));
-    for (i, (label, selected, on)) in items.into_iter().enumerate() {
-        let enabled = on.is_some();
-        let seg = div()
-            .id(ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("seg{i}").into()))
-            .when(many, |d| d.flex_auto().px(px(S1)))
-            .when(!many, |d| d.flex_1().px(px(S1 + 2.0)))
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .text_size(px(if many { tk::T12 } else { tk::T13 }))
-            .when(selected, |d| d.bg(rgb(tk::PAPER)).text_color(rgb(tk::INK)).font_weight(FontWeight::SEMIBOLD))
-            .when(!selected && enabled, |d| d.cursor_pointer().text_color(rgb(tk::text_soft())).hover(|d| d.text_color(rgb(tk::text()))))
-            .when(!enabled, |d| d.text_color(rgb(tk::text_faint())).opacity(0.6));
-        let seg = if enabled { seg.tab_index(0).focus_visible(|s| s.shadow(focus_ring_inside())) } else { seg };
-        // Cut short, a label would count as needing no room, and the segments would stay equal.
-        let seg = seg.child(div().map(|d| if many { d.truncate() } else { d.whitespace_nowrap() }).child(label));
-        track = track.child(match on {
-            Some(on) => seg.on_click(move |e, w, cx| on(e, w, cx)),
-            None => seg,
-        });
-    }
-    track
 }
 
 // ---------- switch ----------
@@ -658,7 +736,10 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
-        let (track, thumb) = if on { (tk::accent(), tk::on_accent()) } else { (tk::line_strong(), tk::text_soft()) };
+        // The colors follow the thumb: one movement, whichever way it's going.
+        let far = (f32::from(x) / (W - THUMB - IN * 2.0)).clamp(0.0, 1.0);
+        let between = |off: u32, on: u32| Hsla::from(rgb(off)).interpolate(&rgb(on).into(), far);
+        let (track, thumb) = (between(tk::line_strong(), tk::accent()), between(tk::text_soft(), tk::on_accent()));
         let name = self.name.or_else(|| self.label.clone());
         let labelled = self.label.is_some();
         BaseSwitch::new(self.id.clone())
@@ -686,8 +767,8 @@ impl RenderOnce for Switch {
                     .items_center()
                     .rounded_full()
                     .p(px(IN))
-                    .bg(rgb(track))
-                    .child(SwitchThumb::new(on).rounded_full().size(px(THUMB)).left(x).bg(rgb(thumb))),
+                    .bg(track)
+                    .child(SwitchThumb::new(on).rounded_full().size(px(THUMB)).left(x).bg(thumb)),
             )
     }
 }
@@ -799,6 +880,20 @@ pub fn bar(f: f32) -> Div {
         .child(div().h_full().w(gpui_kit::relative(f.clamp(0.0, 1.0))).rounded_full().bg(rgb(tk::accent())))
 }
 
+/// `bar` for work that comes in steps (files of a batch, pages): it moves from one to the next.
+#[derive(IntoElement)]
+pub struct StepBar(ElementId, f32);
+
+pub fn step_bar(id: impl Into<ElementId>, f: f32) -> StepBar {
+    StepBar(id.into(), f)
+}
+
+impl RenderOnce for StepBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        bar(motion::stepped(self.0, self.1, window, cx))
+    }
+}
+
 // ---------- page furniture ----------
 
 /// A page's header: where you are (small, over the title) on the left, actions on the right.
@@ -876,7 +971,7 @@ pub fn tile(id: impl Into<ElementId>, n: usize, title: impl Into<SharedString>, 
 /// The row of tiles at the right of the hero, `w` wide (`tiles_w`). It runs to the hero's edge and
 /// scrolls sideways when there are more tiles than that. On a page that scrolls under the hero,
 /// add `restrict_scroll_to_axis`, so an up-and-down scroll over the tiles still moves the page.
-pub fn tiles(id: &'static str, w: f32, items: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
+pub fn tiles(id: &'static str, w: f32, items: impl IntoIterator<Item = impl IntoElement>) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(w))
@@ -1145,7 +1240,7 @@ pub fn toast_pill() -> Div {
         .gap(px(S3))
         .pl(px(S4))
         .pr(px(S2))
-        .h(px(44.))
+        .h(px(tk::TOAST_H))
         .rounded_full()
         .bg(rgb(tk::surface()))
         .border_1()
@@ -1156,37 +1251,38 @@ pub fn toast_pill() -> Div {
         .text_color(rgb(tk::text()))
 }
 
-/// A toast anchored to the bottom centre of its parent, sliding in.
-pub fn toast_layer(id: impl Into<ElementId>, pill: Div) -> Div {
-    div().absolute().bottom(px(S6)).left_0().right_0().flex().justify_center().child(
-        pill.with_animation(id, gpui_kit::Animation::new(tk::motion(tk::TOAST_MS)).with_easing(ease_out), |el, t| el.opacity(t).mb(px((1.0 - t) * -8.0))),
-    )
+/// A toast anchored to the bottom centre of its parent. `lasts` is how long its owner keeps it
+/// (see `motion::toast`).
+pub fn toast_layer(id: impl Into<ElementId>, pill: Div, lasts: Option<std::time::Duration>) -> Div {
+    div().absolute().bottom(px(S6)).left_0().right_0().flex().justify_center().child(motion::toast(id, pill, lasts))
 }
 
 /// A modal dialog over a scrim: title, a sentence, and its actions (confirm last).
 pub fn dialog(title: impl Into<SharedString>, body: impl Into<SharedString>, actions: Vec<Button>, on_dismiss: OnClick) -> Div {
+    let card = popover()
+        .w(px(400.))
+        .p(px(S6))
+        .flex()
+        .flex_col()
+        .gap(px(S3))
+        .child(heading(title))
+        .child(div().text_size(px(tk::T13)).line_height(px(20.)).text_color(rgb(tk::text_soft())).child(body.into()))
+        .child(div().pt(px(S3)).flex().justify_end().gap(px(S2)).children(actions));
+    modal("dialog", 0.6, card, on_dismiss)
+}
+
+/// `card` in the middle of the page, over a dim that comes in with it.
+pub fn modal(id: &'static str, dim: f32, card: Div, on_dismiss: OnClick) -> Div {
+    // Modal: the dim takes every click, hover and scroll, so nothing behind it reacts.
+    let dim = div().id((id, 0usize)).size_full().occlude().bg(tk::scrim(dim)).on_click(move |e, w, cx| on_dismiss(e, w, cx));
     div()
         .absolute()
         .inset_0()
         .flex()
         .items_center()
         .justify_center()
-        // Modal: the dim takes every click, hover and scroll, so nothing behind it reacts.
-        .child(div().id("dialog-scrim").absolute().inset_0().occlude().bg(tk::scrim(0.6)).on_click(move |e, w, cx| on_dismiss(e, w, cx)))
-        .child(
-            popover()
-                .bg(rgb(tk::surface()))
-                .occlude()
-                .w(px(400.))
-                .p(px(S6))
-                .flex()
-                .flex_col()
-                .gap(px(S3))
-                .child(heading(title))
-                .child(div().text_size(px(tk::T13)).line_height(px(20.)).text_color(rgb(tk::text_soft())).child(body.into()))
-                .child(div().pt(px(S3)).flex().justify_end().gap(px(S2)).children(actions))
-                .with_animation("dialog-in", enter(), |el, t| el.opacity(t)),
-        )
+        .child(div().absolute().inset_0().child(motion::enter((id, 1usize), motion::DIM, dim)))
+        .child(motion::enter((id, 2usize), motion::LIFT, card.occlude()))
 }
 
 // ---------- swatch ----------
@@ -1246,19 +1342,6 @@ pub fn skeleton() -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn easing_is_monotonic_and_settles() {
-        assert_eq!(ease_out(0.0), 0.0);
-        assert_eq!(ease_out(1.0), 1.0);
-        let mut last = 0.0;
-        for i in 1..=20 {
-            let v = ease_out(i as f32 / 20.0);
-            assert!(v >= last);
-            last = v;
-        }
-        assert!(ease_out(0.5) > 0.9);
-    }
 
     #[test]
     fn a_hero_fits_its_picture_text_and_tiles() {

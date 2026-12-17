@@ -9,9 +9,10 @@
 //! - WebP: this ffmpeg has no libwebp encoder, so frames are decoded by ffmpeg (lanczos
 //!   scaling) and encoded with libwebp through the `webp-animation` crate.
 
+use crate::children;
 use crate::export::{self, CANCELLED, Encode, Job};
 use anyhow::{Context as _, Result, anyhow};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -110,42 +111,14 @@ fn scale(width: u32) -> String {
     format!("scale={}:-2:flags=lanczos", width / 2 * 2)
 }
 
-/// Runs ffmpeg, polling `cancel`, reporting `-progress` against `total` seconds.
-fn run(mut cmd: Command, total: f64, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
-    let mut child = cmd
-        .args(["-progress", "pipe:1", "-nostats"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Failed to launch ffmpeg")?;
-    let total_us = (total * 1e6).max(1.0);
-    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow!(CANCELLED));
-        }
-        if let Some(v) = line.strip_prefix("out_time_us=") {
-            if let Ok(us) = v.parse::<f64>() {
-                progress.store(((us / total_us) * 1000.0).clamp(0.0, 999.0) as u32, Ordering::Relaxed);
-            }
-        }
-    }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        return Err(anyhow!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(())
-}
-
 /// GIF from a rendered video: pass 1 builds the palette, pass 2 maps the frames onto it.
 pub fn gif(src: &Path, out: &Path, o: &GifOptions, duration: f64, progress: &AtomicU32, cancel: &AtomicBool) -> Result<()> {
-    let palette = out.with_extension("palette.png");
+    let palette = children::scratch(out.with_extension("palette.png"))?;
     let vf = format!("fps={},{}", o.fps, scale(o.width));
-    let pass = |args: Vec<String>, p: &AtomicU32| -> Result<()> {
+    let pass = |args: Vec<String>, made: &Path, p: &AtomicU32| -> Result<()> {
         let mut cmd = Command::new("ffmpeg");
         cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-y"]).args(args);
-        run(cmd, duration, p, cancel)
+        export::run(cmd, made, duration, p, cancel)
     };
     let half = AtomicU32::new(0);
     pass(
@@ -156,13 +129,13 @@ pub fn gif(src: &Path, out: &Path, o: &GifOptions, duration: f64, progress: &Ato
             format!("{vf},palettegen=max_colors={}:stats_mode=diff", o.colors.clamp(2, 256)),
             "-update".into(),
             "1".into(),
-            palette.display().to_string(),
         ],
+        &palette,
         &half,
     )?;
     progress.store(300, Ordering::Relaxed);
     let second = AtomicU32::new(0);
-    let r = pass(
+    pass(
         vec![
             "-i".into(),
             src.display().to_string(),
@@ -172,12 +145,10 @@ pub fn gif(src: &Path, out: &Path, o: &GifOptions, duration: f64, progress: &Ato
             format!("{vf}[x];[x][1:v]paletteuse={}:diff_mode=rectangle", o.dither.filter()),
             "-loop".into(),
             if o.looped { "0" } else { "-1" }.into(),
-            out.display().to_string(),
         ],
+        out,
         &second,
-    );
-    let _ = std::fs::remove_file(&palette);
-    r?;
+    )?;
     progress.store(1000, Ordering::Relaxed);
     Ok(())
 }
@@ -187,15 +158,14 @@ pub fn webp(src: &Path, out: &Path, o: &WebpOptions, duration: f64, progress: &A
     let (w, h) = probe_size(src)?;
     let ow = (o.width / 2 * 2).max(2);
     let oh = (((h as f64 * ow as f64 / w.max(1) as f64) / 2.0).round() as u32 * 2).max(2);
-    let mut child = Command::new("ffmpeg")
-        .args(["-hide_banner", "-v", "error", "-nostdin", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-i"])
         .arg(src)
         .args(["-vf", &format!("fps={},scale={ow}:{oh}:flags=lanczos", o.fps)])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Failed to launch ffmpeg")?;
+        .stderr(Stdio::null());
+    let child = children::spawn(&mut cmd, None).context("Failed to launch ffmpeg")?;
     use webp_animation::{AnimParams, Encoder, EncoderOptions, EncodingConfig};
     let options = EncoderOptions {
         anim_params: AnimParams { loop_count: if o.looped { 0 } else { 1 } },
@@ -203,27 +173,27 @@ pub fn webp(src: &Path, out: &Path, o: &WebpOptions, duration: f64, progress: &A
         ..Default::default()
     };
     let mut enc = Encoder::new_with_options((ow, oh), options).map_err(|e| anyhow!("WebP: {e:?}"))?;
-    let mut stdout = child.stdout.take().unwrap();
+    let mut stdout = child.stdout().unwrap();
     let mut buf = vec![0u8; (ow * oh * 4) as usize];
     let frame_ms = 1000.0 / o.fps as f64;
     let total = (duration * o.fps as f64).ceil().max(1.0);
     let mut n = 0u32;
     while stdout.read_exact(&mut buf).is_ok() {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err(anyhow!(CANCELLED));
         }
         enc.add_frame(&buf, (n as f64 * frame_ms).round() as i32).map_err(|e| anyhow!("WebP: {e:?}"))?;
         n += 1;
         progress.store(((n as f64 / total) * 990.0).min(990.0) as u32, Ordering::Relaxed);
     }
-    let _ = child.wait();
-    if n == 0 {
-        return Err(anyhow!("WebP: no frames"));
+    // Frames that stop early (ffmpeg failed, or was stopped) aren't the whole picture.
+    if !child.wait()?.success() || n == 0 {
+        return Err(anyhow!("WebP: could not read the frames"));
     }
     let data = enc.finalize((n as f64 * frame_ms).round() as i32).map_err(|e| anyhow!("WebP: {e:?}"))?;
-    std::fs::write(out, &*data).with_context(|| format!("Could not write {}", out.display()))?;
+    // Written aside and then moved, so `out` is whole or isn't there.
+    let part = children::scratch(out.with_extension("webp.part"))?;
+    std::fs::write(&*part, &*data).and_then(|()| std::fs::rename(&*part, out)).with_context(|| format!("Could not write {}", out.display()))?;
     progress.store(1000, Ordering::Relaxed);
     Ok(())
 }
@@ -303,10 +273,10 @@ impl ExportJob {
             let mut saved = Vec::new();
             let duration = input.rec.duration;
             // One compositor render: the MP4 itself, or a master for GIF/WebP.
-            let master = if opts.mp4 {
-                export::output_path(&out_dir, &name, &stamp, "mp4")
-            } else {
-                input.rec.dir.join("master.mp4")
+            let scratch = if opts.mp4 { None } else { Some(children::scratch(input.rec.dir.join("master.mp4"))?) };
+            let master = match &scratch {
+                Some(s) => s.to_path_buf(),
+                None => export::output_path(&out_dir, &name, &stamp, "mp4"),
             };
             let encode = if opts.mp4 { Encode::Final(opts.mp4_quality) } else { Encode::Master };
             export::render(input.job(), &master, encode, None, &p.render, &c)?;
@@ -316,27 +286,18 @@ impl ExportJob {
                 }
                 saved.push(master.clone());
             }
-            let result = (|| -> Result<()> {
-                if opts.gif {
-                    let out = export::output_path(&out_dir, &name, &stamp, "gif");
-                    gif(&master, &out, &opts.gif_opts, duration, &p.gif, &c).inspect_err(|_| {
-                        let _ = std::fs::remove_file(&out);
-                    })?;
-                    saved.push(out);
-                }
-                if opts.webp {
-                    let out = export::output_path(&out_dir, &name, &stamp, "webp");
-                    webp(&master, &out, &opts.webp_opts, duration, &p.webp, &c).inspect_err(|_| {
-                        let _ = std::fs::remove_file(&out);
-                    })?;
-                    saved.push(out);
-                }
-                Ok(())
-            })();
-            if !opts.mp4 {
-                let _ = std::fs::remove_file(&master);
+            if opts.gif {
+                let out = export::output_path(&out_dir, &name, &stamp, "gif");
+                gif(&master, &out, &opts.gif_opts, duration, &p.gif, &c).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&out);
+                })?;
+                saved.push(out);
             }
-            result?;
+            if opts.webp {
+                let out = export::output_path(&out_dir, &name, &stamp, "webp");
+                webp(&master, &out, &opts.webp_opts, duration, &p.webp, &c)?;
+                saved.push(out);
+            }
             Ok(saved)
         });
         Self { progress, cancel, handle: Some(handle) }
@@ -389,16 +350,14 @@ pub fn estimate(input: &Owned, opts: &Options, sample: &Path, cancel: &AtomicBoo
         est.mp4 = Some((size(sample) as f64 * k) as u64);
     }
     if opts.gif {
-        let out = sample.with_extension("est.gif");
+        let out = children::scratch(sample.with_extension("est.gif"))?;
         gif(sample, &out, &opts.gif_opts, len, &none, cancel)?;
         est.gif = Some((size(&out) as f64 * k) as u64);
-        let _ = std::fs::remove_file(out);
     }
     if opts.webp {
-        let out = sample.with_extension("est.webp");
+        let out = children::scratch(sample.with_extension("est.webp"))?;
         webp(sample, &out, &opts.webp_opts, len, &none, cancel)?;
         est.webp = Some((size(&out) as f64 * k) as u64);
-        let _ = std::fs::remove_file(out);
     }
     Ok(est)
 }

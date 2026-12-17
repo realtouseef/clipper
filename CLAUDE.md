@@ -37,6 +37,15 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   ring), `slider`/`slider_sized` (drag anywhere; the track is page color on a card, card color on
   the page). Kit buttons go through `ui::sized`. GPUI clips to rectangles: round the children of a
   rounded box yourself.
+- `src/motion.rs`: every animation outside the island. Read its header before adding one: nothing on
+  page switches, tools or anything opened with a shortcut. `enter` (menus `DROP`, `ASIDE`, dialogs and
+  bars `LIFT`, cards that come by themselves `ARRIVE`), `swap` (a card whose content is replaced),
+  `leave`, `toast` (comes and goes the same way; pass how long its owner keeps it), `glide` (the
+  selected pill; built into `ui::Choices`), `hover`, `loaded`, `stepped` (`ui::step_bar`). Ids must
+  stay the same while the thing is on screen, or it starts over every frame. Never put `enter` on an
+  `absolute` element: put it inside one. Durations and distances are tokens in `theme.rs`; with
+  Reduce motion the fades stay and the movement goes. `ui::focusable` dims while pressed: one with
+  buttons inside takes `.active(|s| s)`. Dialogs go through `ui::modal`.
 - `src/nav.rs`: the sidebar every window shares (a rail of icons below 1240 px) and the way other
   windows reach the main one (`nav::go`, `nav::with_main`). Library, Record, Image tools and
   Teleprompter are pages of the main window (`Screen` in `main.rs`); "Screenshots" is the Library
@@ -96,10 +105,52 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   with the batch as a strip under it. `Tools::back` is the header's arrow: out of the larger
   preview, else to the editor the pictures came from, else to the Library.
   `redaction_tests.rs` proves redactions survive every tool; `perf.rs` holds the opt-in timings.
-- `src/timeline.rs`: timeline UI and pointer gestures. `src/export.rs` + `src/composite.rs`:
-  the ffmpeg render. `src/editor/`: the screenshot/image editor (`doc` model, `render`
-  shared by canvas and export, `spline` arrow geometry, `merge` board layout; pure and
-  unit tested; `view`/`panel` are the window).
+- `src/reel.rs`: everything the editor reads from an open recording, as it's needed (nothing is
+  unpacked ahead, so a recording's length costs no memory): one `frames::FrameCache` each for the
+  preview, the webcam, the timeline's pictures and the zoom picker, plus `audio::Sound`. The views
+  ask with `want…` while they render and draw what's there (`picture` falls back to the closest
+  frame); `pulse::ring` brings them back when a wanted frame is ready. `src/video.rs` +
+  `helpers/video.m` decode (AVFoundation, VideoToolbox), no ffmpeg process. Screen frames go to the
+  GPU as video (`frames::Shot::Video`, `gpui::surface`: full-range NV12, BT.601, no rounded
+  corners); to read pixels use `Shot::part`. Colors, sizes and times must equal ffmpeg's, which
+  makes the exports: `video::tests::agrees_with_ffmpeg`.
+- `src/audio.rs`: a recording's sound, streamed for playback and for the cut audio of an export;
+  `levels` is the waveform, kept in the session's `preview/levels`.
+- `src/pulse.rs`: the main loop's pace. `Clipper::next_beat` picks it: something that moves by itself
+  has to be in there, and whatever can't wait a quarter of a second calls `pulse::ring()`. Don't
+  `cx.notify()` on every tick: only when what's on screen changed (`bar_shown`, `take_news`).
+- `src/memory.rs`: what Clipper lets go of when its window closes (`release_memory`: an open
+  recording's frames, thumbnails out of view, background pictures; `menubar::hide_window` gives back
+  the window's spare drawing surfaces) and the picture it reads before the window opens
+  (`restore_memory`; `show_main` waits for it, so nothing flashes). Only copies of what's on disk,
+  never an edit. A new large cache belongs in there. Also the app's allocator (`Pages`): blocks from
+  256 KB get pages of their own, because macOS's malloc keeps freed ones. A `RenderImage` that was
+  drawn stays on the GPU until `window.drop_image`: push replaced ones to `stale_images`, don't just
+  drop them.
+- `patches/accesskit_macos`: a dependency with one fix (closing a window could end the app); why, and
+  when to drop it, is at the end of its README.
+- `src/children.rs`: the ffmpeg runs behind GIFs, WebPs and the fallback render, and every unfinished file. Start any new one
+  with `children::spawn` (and a work file with `children::scratch`), or it outlives the app: on quit
+  these are stopped and their unfinished files deleted. Not for saving a recording (joining its
+  parts after Stop has to finish). The quit hook in `main` runs the updater first, then this.
+- `src/updater/`: automatic updates through Velopack, no UI. `state` (the machine), `schedule`
+  (10 s after launch, then every 12 h), `gate` (what holds an install back), `version`, and `velo`
+  (the only file that knows Velopack, behind the `Engine` trait; https only). `FEED_URL` is the one
+  address. Nothing installs outside `Updater::apply`. New long work has to show up in
+  `Clipper::busy` (`src/updates_panel.rs`: also the Settings card, the toast and the dot), and a
+  detached save takes `updater::Saving::start()`. `main` starts with `updater::startup()`: keep it
+  first. Releases: `RELEASING.md`, `CHANGELOG.md`, `scripts/release.sh`, `scripts/publish.sh`.
+- `src/timeline.rs`: timeline UI and pointer gestures. `src/editor/`: the screenshot/image editor
+  (`doc` model, `render` shared by canvas and export, `spline` arrow geometry, `merge` board layout;
+  pure and unit tested; `view`/`panel` are the window).
+- `src/export.rs`: what an export is made of (`Job`), and which of the two renders below makes it.
+- `src/gpu.rs` + `helpers/export.m` + `helpers/export.metal`: the render behind every export, estimate
+  and preview: decode, draw (Metal), encode (VideoToolbox), sound, with no ffmpeg. The encoder is the
+  limit (about 200 frames a second at 1080p), so drawing has to stay under 5 ms a frame. Shaders
+  compile at run time. Output is BT.709 and says so. `Encode::hardware` holds the qualities; they were
+  measured against x264, so measure again (`gpu::tests::export_speed`) before changing one.
+  `src/composite.rs` is the same picture as an ffmpeg graph: the fallback when this one fails, and what
+  `gpu::tests::draws_what_ffmpeg_draws` compares with. A new layer or a moved one goes in both.
 
 ## Driving the app without clicking (debug builds only)
 
@@ -109,6 +160,7 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | Variable | Effect |
 |---|---|
 | `CLIPPER_OPEN=<session dir>` (+ `CLIPPER_EXPORT=1`) | Open a saved recording (raw.mp4, cursor.csv, webcam.mp4, captions.json) in the editor, optionally on the Export dialog. |
+| `CLIPPER_EXPORT_CPU=1` | Export with ffmpeg (the fallback) instead of the graphics chip. |
 | `CLIPPER_EDIT_DEMO=1` | With `CLIPPER_OPEN`: apply a few splits and a cut. |
 | `CLIPPER_BLUR_DEMO=1` | With `CLIPPER_OPEN`: add a blur, a pixelate and a solid box (not saved), the first selected. |
 | `CLIPPER_PANEL=<scene\|layout\|zoom\|captions\|output>` | Open the recording setup on a settings tab. |
@@ -137,8 +189,12 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_PROMPTER_FILE=<path>` | Use a scratch teleprompter store instead of the real one. |
 | `CLIPPER_ISLAND_TRACE=1` | Print one line per island frame (state, shape, opacity, frame time). |
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
+| `CLIPPER_UPDATE=<idle\|checking\|downloading\|ready\|offered\|uptodate\|offline\|damaged>`, `CLIPPER_SETTINGS=1` | Pretend an update is in that state (nothing is downloaded or installed); open the Settings card. |
+| `CLIPPER_FEED=<https url>` (+ `CLIPPER_FEED_CA=<pem>`) | Another update feed, and the certificate to trust for it (a local test server). Only an app packed with `vpk` updates. |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
+| `CLIPPER_SLOW_MOTION=<times>` | Stretch every animation in `motion.rs` that many times, to catch one halfway in a snapshot. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |
+| `CLIPPER_MEMORY=<steps>` (+ `CLIPPER_MEMORY_REC=<session dir>`, `CLIPPER_MEMORY_PIC=<image>`, `CLIPPER_MEMORY_SHOTS=<dir>`, `CLIPPER_MEMORY_PAUSE=<step>`) | With `--features snapshot`: walk the main window through `library`, `studio`, `open`, `scrub`, `hide`, `show`, `edit`, `unedit`, `export` (anything else waits), print the memory footprint after each, and quit. `play`, `idle` (10 s each) and `seek` print what they cost: processor time, frames drawn, how soon the right picture is there. `open` prints how long it took. Shots saves the window per step and its first frame after `show`; pause holds 20 s at a step, for `footprint` or `vmmap`. |
 | `CLIPPER_SNAPSHOT_SCROLL=x,y,dy[,dx][;...]`, `CLIPPER_SNAPSHOT_CLICK=x,y[;...]`, `CLIPPER_SNAPSHOT_DRAG=x0,y0,x1,y1[;...]`, `CLIPPER_SNAPSHOT_KEYS=s;b;space;cmd-z` | With `CLIPPER_SNAPSHOT`: scroll, click, left-drag at window points, or press keys (typed into the focused field when nothing else takes them) before the capture. They go to the main window, or to the image editor with `CLIPPER_EDIT`, or the region selector with `CLIPPER_SELECT`. |
 
 Copy a session to a scratch folder before opening it: the editor writes `edits.json` and

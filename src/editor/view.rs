@@ -11,8 +11,7 @@ use super::doc::*;
 use super::export::{self, Format};
 use super::render::{self, Cache};
 use super::{icons, spline, stickers, text};
-use crate::ui;
-use gpui_kit::AnimationExt;
+use crate::{motion, ui};
 
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -370,6 +369,9 @@ enum Drag {
     Crop { orig: R, start: P, ex: i8, ey: i8, draw: bool },
 }
 
+/// How long a toast stays.
+const TOAST_FOR: Duration = Duration::from_secs(4);
+
 struct Toast {
     text: String,
     /// A second line (the Save confirmation's note about the project file).
@@ -686,6 +688,18 @@ pub fn add_layer(editor: &std::path::Path, picture: PathBuf, cx: &mut App) -> bo
     true
 }
 
+/// Writes every open editor's latest changes now, rather than in a moment (the app restarts).
+pub fn save_all(cx: &mut App) {
+    let open: Vec<_> = cx.try_global::<Open>().map(|o| o.0.values().filter_map(|(_, v)| v.upgrade()).collect()).unwrap_or_default();
+    for v in open {
+        v.update(cx, |v, _| {
+            if v.autosave_due.is_some() {
+                v.save_project();
+            }
+        });
+    }
+}
+
 /// Whether `picture` has an editor window open.
 pub fn is_open(picture: &std::path::Path, cx: &App) -> bool {
     cx.try_global::<Open>().and_then(|o| o.0.get(picture)).is_some_and(|(_, v)| v.upgrade().is_some())
@@ -964,7 +978,7 @@ impl EditorView {
         if self.autosave_due.is_some_and(|t| Instant::now() >= t) {
             self.save_project();
         }
-        if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > Duration::from_secs(4)) {
+        if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_FOR) {
             self.toast = None;
             cx.notify();
         }
@@ -1851,7 +1865,9 @@ impl EditorView {
         let settings = self.export;
         let render = self.render_export(settings.scale.clamp(1, 2) as f32);
         let (original, board) = (self.path.clone(), self.doc.board.is_some());
+        let saving = crate::updater::Saving::start();
         let task = cx.background_executor().spawn(async move {
+            let _saving = saving;
             let img = render.await;
             let meta = export::metadata(&original, &settings, board);
             let bytes = export::encode_with(&img, &settings, &meta)?;
@@ -3112,7 +3128,7 @@ impl EditorView {
                         .max_h(px(560.))
                         .overflow_y_scroll()
                         .occlude()
-                        .child(pop.with_animation("hm-pop-in", ui::enter(), |el, t| el.opacity(t))),
+                        .child(motion::enter(("hm-pop-in", self.header_menu as usize), motion::DROP, pop)),
                 ),
         )
     }
@@ -3218,20 +3234,14 @@ impl EditorView {
             for it in items {
                 fr = fr.child(self.pill_button(it, cx));
             }
+            let pill = div().p(px(PILL_PAD)).rounded_full().bg(rgb(tk::void())).border_1().border_color(rgb(tk::hero_chip())).shadow(ui::float_shadow()).child(fr);
             Some(
                 div()
                     .absolute()
                     .top(px(tk::PILL_H + ui::S2))
                     .left(px(left))
-                    .p(px(PILL_PAD))
-                    .rounded_full()
-                    .bg(rgb(tk::void()))
-                    .border_1()
-                    .border_color(rgb(tk::hero_chip()))
-                    .shadow(ui::float_shadow())
                     .occlude()
-                    .child(fr)
-                    .with_animation(gpui_kit::ElementId::Name(format!("flyout-{f:?}").into()), ui::enter(), |el, t| el.opacity(t)),
+                    .child(motion::enter(gpui_kit::ElementId::Name(format!("flyout-{f:?}").into()), motion::DROP, pill)),
             )
         });
         div()
@@ -3604,8 +3614,7 @@ impl EditorView {
             .right(px(tk::PAGE_X))
             .w(px(360.))
             .occlude()
-            .child(ui::bezel(ui::R_LG + 4.0, 5.0, body))
-            .with_animation("export-menu", ui::enter(), |el, t| el.opacity(t))
+            .child(motion::enter("export-menu", motion::DROP, ui::bezel(ui::R_LG + 4.0, 5.0, body)))
     }
 }
 
@@ -3749,9 +3758,7 @@ impl Render for EditorView {
                 .child(div().flex().flex_col().child(t.text.clone()).children(t.detail.map(|d| div().text_size(px(tk::T12)).text_color(rgb(tk::text_soft())).child(d))))
                 .children(reveal.map(|path| ui::ghost_button("reveal").label("Show in folder").on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&path))))
                 .when(t.reveal.is_none(), |d| d.pr(px(ui::S4)));
-            div().absolute().bottom(px(tk::S6 + tk::CONTROL_H)).left_0().right_0().flex().justify_center().child(
-                pill.with_animation(id, gpui_kit::Animation::new(tk::motion(tk::TOAST_MS)).with_easing(ui::ease_out), |el, t| el.opacity(t)),
-            )
+            div().absolute().bottom(px(tk::S6 + tk::CONTROL_H)).left_0().right_0().flex().justify_center().child(motion::toast(id, pill, Some(TOAST_FOR)))
         });
         let stage_w = f32::from(b.size.width).max(1.0);
         let stage = div()

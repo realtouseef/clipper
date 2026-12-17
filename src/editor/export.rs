@@ -51,7 +51,7 @@ impl Default for Settings {
 pub const DPI_CHOICES: [u32; 3] = [72, 144, 300];
 pub const MATTES: [[u8; 3]; 3] = [[255, 255, 255], [0, 0, 0], [242, 242, 244]];
 
-fn prefs_path() -> PathBuf {
+pub(crate) fn prefs_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join("Library/Application Support/Clipper/image-export.json")
 }

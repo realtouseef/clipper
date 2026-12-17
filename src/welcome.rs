@@ -6,7 +6,7 @@ use crate::art::{self, Drawing};
 use crate::editor::icons;
 use crate::permissions::{self, Access, Permission};
 use crate::theme as tk;
-use crate::{Clipper, Screen, nav, ui};
+use crate::{Clipper, Screen, motion, nav, ui};
 use gpui_kit::prelude::*;
 use gpui_kit::{ClickEvent, Context, Div, FontWeight, Window, div, img, px, rgb};
 use std::time::Duration;
@@ -113,16 +113,31 @@ impl Clipper {
             .flex()
             .flex_col()
             .gap(px(tk::S3))
-            .child(ui::hero_eyebrow(format!("Welcome to {}", crate::APP_NAME)))
-            .child(ui::headline("Three permissions,\nthen you're recording", if vw < 1240.0 { tk::T36 } else { tk::T44 }))
-            .child(div().max_w(px(440.)).text_size(px(tk::T14)).line_height(px(20.)).text_color(rgb(tk::hero_text())).child("macOS asks once for each. Nothing leaves your Mac: no account, no analytics, no cloud."))
-            .child(div().pt(px(tk::S2)).flex().gap(px(tk::S3)).child(main).child(skip));
+            .child(motion::enter(
+                "welcome-head",
+                motion::welcome_words(0),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tk::S3))
+                    .child(ui::hero_eyebrow(format!("Welcome to {}", crate::APP_NAME)))
+                    .child(ui::headline("Three permissions,\nthen you're recording", if vw < 1240.0 { tk::T36 } else { tk::T44 })),
+            ))
+            .child(motion::enter(
+                "welcome-why",
+                motion::welcome_words(1),
+                div().max_w(px(440.)).text_size(px(tk::T14)).line_height(px(20.)).text_color(rgb(tk::hero_text())).child("macOS asks once for each. Nothing leaves your Mac: no account, no analytics, no cloud."),
+            ))
+            .child(motion::enter("welcome-do", motion::welcome_words(2), div().pt(px(tk::S2)).flex().gap(px(tk::S3)).child(main).child(skip)));
         // The tiles do what the rows below do; the next one to allow is orange.
         let next = Permission::ALL.into_iter().find(|&p| w.of(p) != Access::Allowed);
         let tiles = [(Permission::Screen, "Screen\nRecording", Drawing::Screen), (Permission::Microphone, "Microphone", Drawing::Microphone), (Permission::Camera, "Camera", Drawing::Camera)]
             .into_iter()
             .enumerate()
-            .map(|(i, (p, name, d))| ui::tile(("welcome-tile", i), i + 1, name, d, next == Some(p)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow(p, cx))));
+            .map(|(i, (p, name, d))| {
+                let tile = ui::tile(("welcome-tile", i), i + 1, name, d, next == Some(p)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow(p, cx)));
+                motion::enter(("welcome-tile-in", i), motion::welcome_tile(i), tile)
+            });
         ui::hero().h(px(if vh < 800.0 { 260.0 } else { 310.0 })).pl(px(ui::HERO_PAD)).child(text).child(ui::tiles("welcome-tiles", ui::tiles_w(3, vw < 1240.0), tiles))
     }
 

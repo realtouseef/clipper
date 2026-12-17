@@ -54,7 +54,7 @@ fn yes() -> bool {
     true
 }
 
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join("Library/Application Support/Clipper/screenshots.json")
 }

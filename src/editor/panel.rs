@@ -158,7 +158,7 @@ impl EditorView {
         current: T,
         cx: &mut Context<Self>,
         on: fn(&mut EditorView, T, &mut Window, &mut Context<EditorView>),
-    ) -> Div {
+    ) -> ui::Choices {
         let items = options
             .iter()
             .copied()

@@ -2,7 +2,7 @@
 //! catalog, where models live, and downloads with resume and SHA256 verification.
 //!
 //! Models are never bundled. They are fetched only when the user presses Download (the only
-//! network use in the app) and stored in `~/Library/Application Support/Clipper/models`.
+//! other network use is `crate::updater`) and stored in `~/Library/Application Support/Clipper/models`.
 //! A download writes `<file>.part`, resumes it with an HTTP Range request after an
 //! interruption or Cancel, and only becomes `<file>` once its SHA256 matches.
 

@@ -6,7 +6,7 @@
 
 use resvg::{tiny_skia, usvg};
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -32,6 +32,7 @@ static PICKED: AtomicU32 = AtomicU32::new(0);
 /// Queues an action as if it were picked from the menu (the Dock icon's reopen uses `Open`).
 pub fn request(action: Action) {
     PICKED.fetch_or(1 << action.tag(), Ordering::SeqCst);
+    crate::pulse::ring();
 }
 
 /// Menu picks since the last call.
@@ -42,14 +43,25 @@ pub fn take_actions() -> Vec<Action> {
 
 const ICON_SVG: &str = include_str!("../assets/brand/menubar.svg");
 
-/// The menu bar icon: black on transparent, `h` px tall (macOS tints it as a template).
-pub fn icon_png(h: u32) -> Vec<u8> {
+/// The menu bar icon: black on transparent, `h` px tall (macOS tints it as a template). With
+/// `dot`, a dot at the top right, set off from the icon by a clear ring.
+pub fn icon_png(h: u32, dot: bool) -> Vec<u8> {
     let tree = usvg::Tree::from_str(ICON_SVG, &usvg::Options::default()).expect("menu bar icon parses");
     let size = tree.size();
     let k = h as f32 / size.height();
     let w = (size.width() * k).round() as u32;
     let mut pm = tiny_skia::Pixmap::new(w.max(1), h.max(1)).expect("icon size");
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pm.as_mut());
+    if dot {
+        let r = h as f32 * 0.17;
+        let (x, y) = (pm.width() as f32 - r, r);
+        for (r, blend_mode) in [(r * 1.6, tiny_skia::BlendMode::Clear), (r, tiny_skia::BlendMode::SourceOver)] {
+            if let Some(circle) = tiny_skia::PathBuilder::from_circle(x, y, r) {
+                let paint = tiny_skia::Paint { blend_mode, anti_alias: true, ..Default::default() };
+                pm.fill_path(&circle, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            }
+        }
+    }
     pm.encode_png().unwrap_or_default()
 }
 
@@ -105,6 +117,53 @@ extern "C" fn on_act(_this: Id, _cmd: Id, sender: Id) {
     let tag = f(sender, unsafe { sel(c"tag") });
     if (0..32).contains(&tag) {
         PICKED.fetch_or(1 << tag, Ordering::SeqCst);
+        crate::pulse::ring();
+    }
+}
+
+static ITEM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static BADGE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the dot is showing (an update is ready).
+pub fn badge() -> bool {
+    BADGE.load(Ordering::SeqCst)
+}
+
+/// Shows or hides the dot on the menu bar icon. True when that changed it. Main thread only.
+pub fn set_badge(on: bool) -> bool {
+    if BADGE.swap(on, Ordering::SeqCst) == on {
+        return false;
+    }
+    let item = ITEM.load(Ordering::SeqCst);
+    if !item.is_null() {
+        unsafe { set_icon(item, on) };
+    }
+    true
+}
+
+/// The status item's icon: rendered at 2× and drawn at 18 pt tall, as a template image.
+unsafe fn set_icon(item: Id, dot: bool) {
+    unsafe {
+        let png = icon_png(36, dot);
+        let fd: extern "C" fn(Id, Id, *const u8, usize) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let data = fd(class(c"NSData"), sel(c"dataWithBytes:length:"), png.as_ptr(), png.len());
+        let image = send1(send0(class(c"NSImage"), c"alloc"), c"initWithData:", data);
+        if !image.is_null() {
+            #[repr(C)]
+            struct NSSize {
+                w: f64,
+                h: f64,
+            }
+            let tree = usvg::Tree::from_str(ICON_SVG, &usvg::Options::default()).expect("menu bar icon parses");
+            let aspect = (tree.size().width() / tree.size().height()) as f64;
+            let fs: extern "C" fn(Id, Id, NSSize) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            fs(image, sel(c"setSize:"), NSSize { w: 18.0 * aspect, h: 18.0 });
+            let fb: extern "C" fn(Id, Id, bool) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            fb(image, sel(c"setTemplate:"), true);
+            let button = send0(item, c"button");
+            send1(button, c"setImage:", image);
+            send1(button, c"setToolTip:", nsstring(&if dot { format!("{}: update ready", crate::APP_NAME) } else { crate::APP_NAME.to_string() }));
+        }
     }
 }
 
@@ -126,27 +185,8 @@ pub fn install(shortcut: &str) {
         let item = f(bar, sel(c"statusItemWithLength:"), -1.0); // NSVariableStatusItemLength
         send0(item, c"retain");
 
-        // Icon: rendered at 2× and drawn at 18 pt tall, as a template image.
-        let png = icon_png(36);
-        let fd: extern "C" fn(Id, Id, *const u8, usize) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        let data = fd(class(c"NSData"), sel(c"dataWithBytes:length:"), png.as_ptr(), png.len());
-        let image = send1(send0(class(c"NSImage"), c"alloc"), c"initWithData:", data);
-        if !image.is_null() {
-            #[repr(C)]
-            struct NSSize {
-                w: f64,
-                h: f64,
-            }
-            let tree = usvg::Tree::from_str(ICON_SVG, &usvg::Options::default()).expect("menu bar icon parses");
-            let aspect = (tree.size().width() / tree.size().height()) as f64;
-            let fs: extern "C" fn(Id, Id, NSSize) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            fs(image, sel(c"setSize:"), NSSize { w: 18.0 * aspect, h: 18.0 });
-            let fb: extern "C" fn(Id, Id, bool) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            fb(image, sel(c"setTemplate:"), true);
-            let button = send0(item, c"button");
-            send1(button, c"setImage:", image);
-            send1(button, c"setToolTip:", nsstring(crate::APP_NAME));
-        }
+        ITEM.store(item, Ordering::SeqCst);
+        set_icon(item, BADGE.load(Ordering::SeqCst));
 
         let menu = send0(send0(class(c"NSMenu"), c"alloc"), c"init");
         let add = |title: &str, action: Action, key: &str, mods: isize| {
@@ -195,7 +235,7 @@ pub fn set_dock_icon_visible(visible: bool) {
 
 /// Whether the main window is closed (Clipper only in the menu bar). While it is, nothing
 /// that touches the camera or microphone runs; only the screenshot watcher does.
-static HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 pub fn window_hidden() -> bool {
     HIDDEN.load(Ordering::SeqCst)
@@ -207,6 +247,35 @@ pub fn hide_window(window: &gpui_kit::Window) {
     if let Some(w) = ns_window(window) {
         unsafe {
             send1(w, c"orderOut:", std::ptr::null_mut());
+        }
+    }
+    drop_surfaces(window);
+}
+
+/// Gives back the surfaces a hidden window isn't drawing into: macOS keeps up to three, 20 MB each
+/// on a Retina screen. A change of size empties that store, so it's changed and changed back. What
+/// the window last showed stays, so it comes back the way it left.
+fn drop_surfaces(window: &gpui_kit::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Size {
+        w: f64,
+        h: f64,
+    }
+    unsafe {
+        let layer = send0(h.ns_view.as_ptr(), c"layer");
+        if layer.is_null() {
+            return;
+        }
+        let get: extern "C" fn(Id, Id) -> Size = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let set: extern "C" fn(Id, Id, Size) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let size = get(layer, sel(c"drawableSize"));
+        if size.w > 1.0 && size.h > 1.0 {
+            set(layer, sel(c"setDrawableSize:"), Size { w: 1.0, h: 1.0 });
+            set(layer, sel(c"setDrawableSize:"), size);
         }
     }
 }
@@ -233,9 +302,14 @@ fn ns_window(window: &gpui_kit::Window) -> Option<Id> {
 mod tests {
     #[test]
     fn menu_bar_icon_renders() {
-        let png = super::icon_png(36);
+        let png = super::icon_png(36, false);
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(img.height(), 36);
+        // The dot changes the corner, not the size (the menu bar must not shift).
+        let dotted = image::load_from_memory(&super::icon_png(36, true)).unwrap().to_rgba8();
+        assert_eq!(dotted.dimensions(), img.dimensions());
+        assert_ne!(dotted, img);
+        assert!(dotted.get_pixel(img.width() - 6, 6)[3] > 200, "the dot");
         let opaque = img.pixels().filter(|p| p[3] > 200).count();
         let total = (img.width() * img.height()) as usize;
         assert!(opaque > total / 5 && opaque < total * 4 / 5, "a silhouette with cut-outs: {opaque}/{total}");

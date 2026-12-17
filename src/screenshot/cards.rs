@@ -10,9 +10,9 @@ use crate::theme as tk;
 use super::library::{self, Pending};
 use crate::editor::{self, icons};
 use crate::region::Display;
+use crate::motion;
 use crate::ui::{self, OnImage};
 
-use gpui_kit::AnimationExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -45,6 +45,25 @@ struct Card {
     /// Time left while not hovered.
     left: Duration,
     hovered: bool,
+    /// Since when it's fading out: its time is up, and the next tick after that takes it away.
+    leaving: Option<Instant>,
+}
+
+impl Card {
+    fn new(path: PathBuf) -> Self {
+        Self { path, thumb: None, left: LIFETIME, hovered: false, leaving: None }
+    }
+
+    /// Counts `dt` down, unless the pointer is on it; false once it has left.
+    fn tick(&mut self, dt: Duration, now: Instant) -> bool {
+        if !self.hovered {
+            self.left = self.left.saturating_sub(dt);
+        }
+        if self.left.is_zero() && self.leaving.is_none() {
+            self.leaving = Some(now);
+        }
+        self.leaving.is_none_or(|since| now - since < motion::exit())
+    }
 }
 
 /// A short message under the cards (one at a time; the undo toast takes precedence).
@@ -109,8 +128,7 @@ fn load_thumb(path: PathBuf, cx: &mut App) {
 
 /// Adds a card for a new screenshot (opening the window if needed).
 pub fn show(path: PathBuf, display: Display, cx: &mut App) {
-    let card = Card { thumb: None, path: path.clone(), left: LIFETIME, hovered: false };
-    open_with(vec![card], None, display, cx);
+    open_with(vec![Card::new(path.clone())], None, display, cx);
     load_thumb(path, cx);
 }
 
@@ -223,10 +241,12 @@ impl Cards {
         self.last_tick = now;
         let before = (self.cards.len(), self.toast.is_some(), self.notice.is_some());
         let countdown = self.toast_seconds();
-        for c in self.cards.iter_mut().filter(|c| !c.hovered) {
-            c.left = c.left.saturating_sub(dt);
+        let leaving = |cards: &[Card]| cards.iter().filter(|c| c.leaving.is_some()).count();
+        let left = leaving(&self.cards);
+        self.cards.retain_mut(|c| c.tick(dt, now));
+        if leaving(&self.cards) > left {
+            cx.notify();
         }
-        self.cards.retain(|c| !c.left.is_zero());
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() >= UNDO) {
             let (p, _) = self.toast.take().unwrap();
             library::finish(&p);
@@ -279,7 +299,7 @@ impl Cards {
             match library::undo(&p) {
                 Ok(()) => {
                     let path = p.original.clone();
-                    self.cards.push(Card { thumb: None, path: path.clone(), left: LIFETIME, hovered: false });
+                    self.cards.push(Card::new(path.clone()));
                     load_thumb(path, cx);
                 }
                 Err(e) => self.notice = Some((Notice::Error(format!("Could not restore: {e}")), Instant::now())),
@@ -331,7 +351,11 @@ impl Cards {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(dest))) = picked.await else { return };
             let dest = if dest.extension().is_some() { dest } else { dest.with_extension("png") };
-            let job = cx.background_executor().spawn(async move { editor::clipboard_png(&path).and_then(|png| Ok(std::fs::write(&dest, png)?)) });
+            let saving = crate::updater::Saving::start();
+            let job = cx.background_executor().spawn(async move {
+                let _saving = saving;
+                editor::clipboard_png(&path).and_then(|png| Ok(std::fs::write(&dest, png)?))
+            });
             if let Err(e) = job.await {
                 let _ = this.update(cx, |c, cx| {
                     c.notice = Some((Notice::Error(format!("Could not save: {e}")), Instant::now()));
@@ -343,7 +367,7 @@ impl Cards {
         .detach();
     }
 
-    fn card(&self, i: usize, c: &Card, cx: &mut Context<Self>) -> impl IntoElement {
+    fn card(&self, i: usize, c: &Card, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = c.path.clone();
         let (p_save, p_open, p_edit, p_copy, p_delete, p_hover) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
         let copied = self.copied.as_ref().is_some_and(|(p, _)| *p == path);
@@ -397,7 +421,7 @@ impl Cards {
             cx,
         );
         let inset = px(ui::S3);
-        div()
+        let card = div()
             .id(("card", i))
             .relative()
             .flex_none()
@@ -419,17 +443,17 @@ impl Cards {
             .child(div().absolute().top(inset).left(inset).child(save))
             .child(div().absolute().top(inset).right(inset).child(edit))
             .child(div().absolute().bottom(inset).left(inset).child(delete))
-            .child(div().absolute().bottom(inset).right(inset).child(copy))
-            .with_animation(
-                gpui_kit::ElementId::Name(format!("card-in-{}", path.display()).into()),
-                ui::enter(),
-                |el, t| el.opacity(t),
-            )
+            .child(div().absolute().bottom(inset).right(inset).child(copy));
+        let card = match c.leaving {
+            Some(since) => motion::leave(since, card, window),
+            None => card,
+        };
+        motion::enter(gpui_kit::ElementId::Name(format!("card-in-{}", path.display()).into()), motion::ARRIVE, card)
     }
 }
 
 impl Render for Cards {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hidden = self.cards.len().saturating_sub(MAX_SHOWN);
         let shown: Vec<usize> = (hidden..self.cards.len()).collect();
         let mut col = div().size_full().flex().flex_col().justify_end().items_center().gap(px(GAP)).pb(px(GAP));
@@ -451,19 +475,23 @@ impl Render for Cards {
             );
         }
         for i in shown {
-            let el = self.card(i, &self.cards[i], cx).into_any_element();
+            let el = self.card(i, &self.cards[i], window, cx).into_any_element();
             col = col.child(el);
         }
         if let Some(left) = self.toast_seconds() {
-            col = col.child(
+            col = col.child(motion::enter(
+                "undo-in",
+                motion::ARRIVE,
                 ui::toast_pill()
                     .shadow(ui::contact_shadow())
                     .pr(px(ui::S1 + 2.0))
                     .child(div().font_features(ui::tnum()).child(format!("Deleted · {left} s")))
                     .child(ui::paper_button("undo", cx).label("Undo").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo(cx)))),
-            );
+            ));
         } else if let Some((Notice::Error(msg), _)) = &self.notice {
-            col = col.child(
+            col = col.child(motion::enter(
+                "error-in",
+                motion::ARRIVE,
                 ui::toast_pill()
                     .shadow(ui::contact_shadow())
                     .id("card-error")
@@ -478,8 +506,25 @@ impl Render for Cards {
                         let m = msg.clone();
                         move |window, cx| Tooltip::new(m.clone()).build(window, cx)
                     }),
-            );
+            ));
         }
         col
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_fades_before_it_goes_and_waits_under_the_pointer() {
+        let (tick, now) = (Duration::from_millis(200), Instant::now());
+        let mut c = Card::new(PathBuf::from("a.png"));
+        c.left = tick;
+        c.hovered = true;
+        assert!(c.tick(tick, now) && c.leaving.is_none(), "not while the pointer is on it");
+        c.hovered = false;
+        assert!(c.tick(tick, now) && c.leaving == Some(now), "its time is up: still there, fading");
+        assert!(!c.tick(tick, now + tick), "faded by the next tick");
     }
 }

@@ -10,6 +10,7 @@ mod camera;
 mod captions;
 mod captions_panel;
 mod canvas_preview;
+mod children;
 mod composite;
 mod clicks;
 mod clock;
@@ -24,6 +25,7 @@ mod export;
 mod export_page;
 mod formats;
 mod frames;
+mod gpu;
 mod home;
 mod hotkeys;
 mod imaging;
@@ -32,13 +34,17 @@ mod knob;
 mod layout;
 mod layout_panel;
 mod mascot;
+mod memory;
 mod menubar;
 mod models;
 mod mic_settings;
+mod motion;
 mod nav;
 mod permissions;
+mod pulse;
 mod recorder;
 mod redact;
+mod reel;
 mod region;
 mod screenshot;
 mod selector;
@@ -51,6 +57,9 @@ mod theme;
 mod timeline;
 mod tools;
 mod ui;
+mod updater;
+mod updates_panel;
+mod video;
 mod webcam;
 mod welcome;
 mod zoom;
@@ -65,7 +74,6 @@ use layout::Res;
 use knob::{Knob, KnobBounds};
 use style::{Color, Style};
 use control_bar::BarState;
-use export::Preview;
 use gpui::PathPromptOptions;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::ActiveTheme;
@@ -85,8 +93,14 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
+#[global_allocator]
+static ALLOCATOR: memory::Pages = memory::Pages;
+
 /// The app's name, as people see it.
 pub const APP_NAME: &str = "Clipper";
+
+/// How long opening a recording waits for its first picture (it takes a few hundredths of a second).
+const FIRST_PICTURE: Duration = Duration::from_millis(400);
 
 /// The app's top-level lifecycle (see docs/state-machines.md for every machine).
 ///
@@ -178,15 +192,18 @@ struct Clipper {
     tools: gpui_kit::Entity<tools::Tools>,
     /// "Discard changes" asked; the confirm dialog is up.
     confirm_discard: bool,
-    /// The "…" menu or the shortcuts popover in the header.
+    /// The "…" menu or the shortcuts popover in the header, or the Settings card.
     header_menu: HeaderMenu,
+    /// The keyboard's place while the Settings card is open.
+    settings_focus: FocusHandle,
+    /// Automatic updates (see `updates_panel.rs`).
+    updates: updater::Updater,
     /// The project name in the header (the recording's folder name; renaming moves it).
     name_input: gpui_kit::Entity<gpui_kit::component::input::InputState>,
     /// A name to put in `name_input` on the next render (setting it needs the window).
     name_sync: Option<String>,
     recorder: Option<Recorder>,
     recording: Option<Arc<Recording>>,
-    preview: Option<Preview>,
     path: Option<CameraPath>,
     settings: Settings,
     /// Background, frame and cursor look, shared by the preview and the export.
@@ -205,8 +222,6 @@ struct Clipper {
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     live_frame: Option<Arc<gpui_kit::RenderImage>>,
     live_mirror: Arc<std::sync::atomic::AtomicBool>,
-    /// Webcam frames matching the preview's screen frames.
-    cam_frames: Option<Vec<Arc<gpui_kit::RenderImage>>>,
     /// GPU images to free on the next render.
     stale_images: Vec<Arc<gpui_kit::RenderImage>>,
     /// Auto captions: settings, style, the transcript, and the model download / transcription
@@ -262,8 +277,7 @@ struct Clipper {
     art: Option<(String, CanvasArt)>,
     /// Background render of new preview layers; at most one runs at a time.
     art_job: Option<Task<()>>,
-    /// The recording's mic track for preview playback, and the player.
-    audio: Option<audio::Track>,
+    /// Plays the recording's mic track.
     player: audio::Player,
     /// Restart preview audio at the playhead on the next tick (after a seek or loop).
     audio_restart: bool,
@@ -291,11 +305,9 @@ struct Clipper {
     edit_history: editing::History,
     edit_sel: Option<usize>,
     /// Derived from the edit for the preview: captions and click ripples on the output
-    /// timeline, the mic track cut with crossfades, and the waveform (peaks per 1/100 s of
-    /// raw time).
+    /// timeline. And the waveform (peaks per 1/100 s of raw time), once it's been read.
     edited_caps: Option<captions::Captions>,
     edited_clicks: Vec<(clicks::Click, f64)>,
-    edited_audio: Option<audio::Track>,
     waveform: Option<Arc<Vec<f32>>>,
     /// Timeline zoom (1 = the whole clip fits) and horizontal scroll (px).
     tl_zoom: f32,
@@ -304,15 +316,19 @@ struct Clipper {
     tl_collapsed: bool,
     /// The column on the right is hidden (the preview takes the room).
     panel_hidden: bool,
-    /// Full-rate frames around the playhead, and whether the preview shows one (rather
-    /// than the nearest thumbnail while it decodes).
-    frame_cache: Option<frames::FrameCache>,
-    showing_exact: bool,
+    /// The open recording's pictures and sound.
+    reel: Option<reel::Reel>,
+    /// A recording being opened from the Library, which stays on screen for that moment.
+    opening: Option<Task<()>>,
+    /// What the recording bar last showed.
+    bar_shown: Option<BarState>,
     /// Preview playback position in raw recording time (always inside a kept segment), and
     /// whether it advances.
     playhead: f64,
     playing: bool,
     last_tick: Instant,
+    /// How long the main loop sleeps now.
+    beat: Duration,
     panel: Panel,
     /// The pointer gesture in progress (timeline scrub, zoom/trim drag, webcam drag, slider).
     gesture: timeline::Gesture,
@@ -359,12 +375,14 @@ struct Clipper {
     _subs: Vec<Subscription>,
 }
 
-/// What's open from the editor header.
+/// What's open over the main window: from the editor's header, or the sidebar's gear.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeaderMenu {
     None,
     More,
     Shortcuts,
+    /// The Settings card by the sidebar, on any page.
+    Settings,
 }
 
 /// Values behind the settings panel (sliders write here; preview, camera and export read).
@@ -430,13 +448,18 @@ fn displays() -> Vec<(String, String)> {
 
 impl Clipper {
     fn new(main_window: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // One light ticker drives the timer, preview playback and export progress.
+        // One loop drives the timer, preview playback and export progress (see `pulse`).
         let ticker = cx.spawn(async move |this, cx| {
+            let mut beat = pulse::CALM;
             loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                let alive = this.update(cx, |this, cx| this.tick(cx));
-                if alive.is_err() {
-                    break;
+                pulse::sleep(cx.background_executor().timer(beat)).await;
+                match this.update(cx, |this, cx| {
+                    this.tick(cx);
+                    this.beat = this.next_beat();
+                    this.beat
+                }) {
+                    Ok(next) => beat = next,
+                    Err(_) => break,
                 }
             }
         });
@@ -521,11 +544,12 @@ impl Clipper {
             tools,
             confirm_discard: false,
             header_menu: HeaderMenu::None,
+            settings_focus: cx.focus_handle(),
+            updates: updater::Updater::new(),
             name_input,
             name_sync: None,
             recorder: None,
             recording: None,
-            preview: None,
             path: None,
             settings,
             style,
@@ -538,7 +562,6 @@ impl Clipper {
             preview_bounds: Rc::new(Cell::new(Bounds::default())),
             live_frame: None,
             live_mirror: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            cam_frames: None,
             stale_images: Vec::new(),
             cam_notice: None,
             saved: None,
@@ -569,7 +592,6 @@ impl Clipper {
             watch_scan: Instant::now(),
             art: None,
             art_job: None,
-            audio: None,
             player: audio::Player::default(),
             audio_restart: false,
             empty_frame: art::mock_app(),
@@ -587,17 +609,18 @@ impl Clipper {
             edit_sel: None,
             edited_caps: None,
             edited_clicks: Vec::new(),
-            edited_audio: None,
             waveform: None,
             tl_zoom: 1.0,
             tl_scroll: 0.0,
             tl_collapsed: false,
             panel_hidden: false,
-            frame_cache: None,
-            showing_exact: true,
+            reel: None,
+            opening: None,
+            bar_shown: None,
             playhead: 0.0,
             playing: false,
             last_tick: Instant::now(),
+            beat: pulse::CALM,
             panel: Panel::Overview,
             gesture: timeline::Gesture::None,
             picker_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -629,6 +652,18 @@ impl Clipper {
         }
     }
 
+    /// How long the main loop can sleep: not at all long while something moves on screen, longer
+    /// while something only counts up, and long when nothing happens by itself.
+    fn next_beat(&self) -> Duration {
+        let moves = (self.playing && matches!(self.stage, Stage::Review | Stage::Exporting)) || matches!(self.live, webcam::LivePreview::Running(_)) || self.gesture != timeline::Gesture::None || matches!(self.stage, Stage::Starting);
+        let counts = !matches!(self.stage, Stage::Idle | Stage::Review | Stage::Error(_)) || self.download.is_some() || self.stt.is_some() || self.export.open || self.recorder.is_some();
+        match (moves, counts) {
+            (true, _) => pulse::LIVELY,
+            (_, true) => pulse::LIVELY * 3,
+            _ => pulse::CALM,
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         #[cfg(debug_assertions)]
         {
@@ -654,6 +689,7 @@ impl Clipper {
         self.sync_live();
         self.poll_captions(cx);
         self.poll_export(cx);
+        self.tick_updates(cx);
         if let Some(rec) = &self.recorder {
             if rec.webcam_lost() && self.cam_notice.is_none() {
                 self.cam_notice = Some("Webcam disconnected. Still recording screen and audio; the rest of the clip has no webcam.".into());
@@ -729,17 +765,20 @@ impl Clipper {
                     self.stage = Stage::Error(format!(
                         "Screen capture stopped.\nCheck Screen Recording permission in System Settings, Privacy & Security.\n\n{e}"
                     ));
+                    cx.notify();
                 }
-                cx.notify();
+                // The bar counts seconds: nothing to draw in between.
+                let bar = self.bar_state();
+                if self.bar_shown.as_ref() != Some(&bar) {
+                    self.bar_shown = Some(bar);
+                    cx.notify();
+                }
             }
             Stage::Review | Stage::Exporting => {
                 self.keep_playhead_in_edit();
-                // Paused on a frame that was still decoding: show it once it's there.
-                if !self.showing_exact && !self.playing {
-                    let k = (self.playhead * recorder::FPS as f64 + 1e-6) as u64;
-                    if self.frame_cache.as_ref().is_some_and(|c| c.still(k).is_some() || c.get(k).is_some()) {
-                        cx.notify();
-                    }
+                // A picture that was being read is there: show it.
+                if self.reel.as_ref().is_some_and(|r| r.take_news()) {
+                    cx.notify();
                 }
                 // Playback runs on the edited timeline, so it plays straight through cuts.
                 if self.playing && !self.gesture.holds_playback() {
@@ -844,29 +883,12 @@ impl Clipper {
         }
     }
 
-    /// Re-decodes the preview's webcam frames (after recording, or when Mirror changes).
-    fn load_cam_frames(&mut self, cx: &mut Context<Self>) {
-        let (Some(rec), Some(preview)) = (self.recording.clone(), self.preview.as_ref()) else { return };
-        let Some(track) = rec.webcam.clone() else { return };
-        let (fps, count, mirror) = (preview.fps, preview.frames.len(), self.webcam.mirror);
-        cx.spawn(async move |this, cx| {
-            let frames = cx
-                .background_executor()
-                .spawn(async move { webcam::decode_preview(&track, fps, count, mirror) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match frames {
-                    Ok(frames) => {
-                        if let Some(old) = this.cam_frames.replace(frames) {
-                            this.stale_images.extend(old);
-                        }
-                    }
-                    Err(e) => eprintln!("Clipper: {e}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// The webcam's Mirror switch changed: the recording's frames are read again.
+    fn mirror_changed(&mut self, cx: &mut Context<Self>) {
+        if let (Some(reel), Some(rec)) = (&mut self.reel, &self.recording) {
+            self.stale_images.extend(reel.set_mirror(rec, self.webcam.mirror));
+        }
+        cx.notify();
     }
 
     /// Keeps preview audio in step with playback: playing from the playhead while the
@@ -875,11 +897,10 @@ impl Clipper {
         let want = self.playing
             && !self.gesture.holds_playback()
             && matches!(self.stage, Stage::Review | Stage::Exporting);
-        // The mic track already cut to the edit (with crossfades), on the output timeline.
-        match &self.edited_audio {
-            Some(track) if want => {
+        match self.reel.as_ref().and_then(|r| r.sound.as_ref()) {
+            Some(sound) if want => {
                 if self.audio_restart || !self.player.is_playing() {
-                    self.player.play_from(track, self.edit.source_to_output(self.playhead));
+                    self.player.play_from(sound, &self.edit, self.edit.source_to_output(self.playhead));
                 }
             }
             _ => self.player.stop(),
@@ -890,6 +911,7 @@ impl Clipper {
     /// Minimizes the main window, shows the floating control bar, registers the global
     /// hotkeys, then starts capture once the window is out of the way.
     fn start_recording(&mut self, cx: &mut Context<Self>) {
+        self.opening = None;
         self.stage = Stage::Starting;
         self.hotkey_config = hotkeys::load();
         let (registration, failed) = hotkeys::register(&self.hotkey_config);
@@ -1099,24 +1121,22 @@ impl Clipper {
             return;
         };
         self.stage = Stage::Processing;
+        let mirror = self.webcam.mirror;
         let job = cx.background_executor().spawn(async move {
             let rec = recorder.stop()?;
-            let preview = export::build_preview(&rec)?;
-            let track = audio::decode(&rec).unwrap_or_else(|e| {
-                eprintln!("Clipper: {e}");
-                None
-            });
-            anyhow::Ok((rec, preview, track))
+            let reel = reel::Reel::open(&rec, mirror)?;
+            reel.ready(0.0, FIRST_PICTURE);
+            anyhow::Ok((rec, reel))
         });
         self._job = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((rec, preview, track)) => {
+                    Ok((rec, reel)) => {
                         if this.webcam.enabled && rec.webcam.is_none() && this.cam_notice.is_none() {
                             this.cam_notice = Some("The webcam didn't record (no camera or no permission). The clip has screen and audio only.".into());
                         }
-                        this.show_recording(rec, preview, track, None, cx);
+                        this.show_recording(rec, reel, None, cx);
                     }
                     Err(e) => this.stage = Stage::Error(e.to_string()),
                 }
@@ -1135,8 +1155,8 @@ impl Clipper {
         if matches!(self.stage, Stage::Recording) && self.recorder.is_none() {
             v.push("Recording without a recorder");
         }
-        if reviewing && (self.recording.is_none() || self.preview.is_none()) {
-            v.push("Review/Exporting without a recording and preview");
+        if reviewing && (self.recording.is_none() || self.reel.is_none()) {
+            v.push("Review/Exporting without a recording and its reel");
         }
         if matches!(self.stage, Stage::Exporting) != self.export.run.is_some() {
             v.push("Exporting and export.run disagree");
@@ -1149,15 +1169,14 @@ impl Clipper {
 
     /// Opens a finished recording in the editor. `captions` are its saved captions; without
     /// them, transcription starts (when captions are on).
-    fn show_recording(&mut self, rec: Recording, preview: Preview, track: Option<audio::Track>, captions: Option<captions::Captions>, cx: &mut Context<Self>) {
-        self.audio = track;
+    fn show_recording(&mut self, rec: Recording, reel: reel::Reel, captions: Option<captions::Captions>, cx: &mut Context<Self>) {
         self.zooms = if self.auto_zoom { zoom::suggest(&rec.samples, rec.width, rec.height, rec.duration) } else { Vec::new() };
         self.selected = None;
         self.suggest_note = None;
         self.recording = Some(Arc::new(rec));
-        self.preview = Some(preview);
-        self.cam_frames = None;
-        self.load_cam_frames(cx);
+        self.drop_preview();
+        self.reel = Some(reel);
+        self.load_levels(cx);
         self.recompute();
         self.playhead = 0.0;
         self.playing = true;
@@ -1165,7 +1184,6 @@ impl Clipper {
         self.stage = Stage::Review;
         self.screen = Screen::Studio;
         self.name_sync = self.project_name();
-        self.cap_art = None;
         self.cap_scroll = Default::default();
         let have_captions = captions.is_some();
         self.captions = captions;
@@ -1174,6 +1192,53 @@ impl Clipper {
         // Transcription runs only now, after Stop, in the background.
         if self.cap.enabled && !have_captions {
             self.start_transcription(cx);
+        }
+        // It got ready with the window closed: nobody is looking at it yet.
+        if menubar::window_hidden() {
+            let (main, this) = (self.main_window, cx.entity());
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| this.update(cx, |c, cx| c.release_memory(window, cx)));
+            });
+        }
+    }
+
+    /// Reads the timeline's waveform in the background.
+    fn load_levels(&mut self, cx: &mut Context<Self>) {
+        self.waveform = None;
+        let (Some(rec), Some(reel)) = (self.recording.clone(), &self.reel) else { return };
+        if reel.sound.is_none() {
+            return;
+        }
+        let start = reel.start();
+        cx.spawn(async move |this, cx| {
+            let r = rec.clone();
+            let levels = cx.background_executor().spawn(async move { audio::levels(&r.raw, start, r.duration, &reel::Reel::levels(&r)) }).await;
+            let _ = this.update(cx, |c, cx| {
+                if c.recording.as_ref().is_some_and(|now| Arc::ptr_eq(now, &rec)) {
+                    c.waveform = levels.map(Arc::new);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lets go of the recording's pictures and sound, on the GPU too.
+    fn drop_preview(&mut self) {
+        self.player.stop();
+        self.stale_images.extend(self.reel.take().into_iter().flat_map(|r| r.release()));
+        self.drop_cap_art();
+    }
+
+    /// Lets go of the drawn caption; the next frame draws it again.
+    fn drop_cap_art(&mut self) {
+        self.stale_images.extend(self.cap_art.take().map(|(_, img, _)| img));
+    }
+
+    /// Frees the images that aren't shown any more.
+    fn free_stale(&mut self, window: &mut Window) {
+        for old in self.stale_images.drain(..) {
+            let _ = window.drop_image(old);
         }
     }
 
@@ -1221,19 +1286,14 @@ impl Clipper {
             }
         }
         self.recording = None;
-        self.preview = None;
+        self.drop_preview();
         self.path = None;
         self.recorder = None;
-        self.audio = None;
-        if let Some(old) = self.cam_frames.take() {
-            self.stale_images.extend(old);
-        }
         self.cam_notice = None;
         self.saved = None;
         self.captions = None;
         self.stt = None;
         self.cap_edit = None;
-        self.cap_art = None;
         self.cap_error = None;
         self.player.stop();
         self.zooms.clear();
@@ -1243,9 +1303,6 @@ impl Clipper {
         self.blur_sel = None;
         self.stale_images.extend(self.blur_art.drain(..).map(|(_, img)| img));
         self.edit = editing::EditList::full(0.0);
-        if let Some(cache) = self.frame_cache.take() {
-            self.stale_images.extend(cache.close());
-        }
         self.edit_history.clear();
         self.edit_sel = None;
         self.waveform = None;
@@ -1393,15 +1450,14 @@ impl Clipper {
     /// Opens a saved recording (raw.mp4, cursor.csv, webcam.mp4, captions.json) in the
     /// editor, loading off the UI thread. With `export`, the Export dialog opens once ready.
     pub(crate) fn open_session(&mut self, dir: PathBuf, export: bool, cx: &mut Context<Self>) {
-        if !matches!(self.stage, Stage::Idle) {
+        if !matches!(self.stage, Stage::Idle) || self.opening.is_some() {
             return;
         }
-        self.screen = Screen::Studio;
-        self.stage = Stage::Processing;
-        cx.notify();
+        let mirror = self.webcam.mirror;
         let job = cx.background_executor().spawn(async move {
             let raw = dir.join("raw.mp4");
-            let (width, height, duration) = recorder::probe(&raw)?;
+            let movie = video::Movie::read(&raw).ok_or_else(|| anyhow::anyhow!("Could not read recording"))?;
+            let ((width, height), duration) = (movie.size(), movie.length);
             let samples = std::fs::read_to_string(dir.join("cursor.csv"))
                 .unwrap_or_default()
                 .lines()
@@ -1412,30 +1468,50 @@ impl Clipper {
                 })
                 .collect();
             let cam = dir.join("webcam.mp4");
-            let webcam = recorder::probe(&cam).ok().map(|(w, h, _)| webcam::Track { path: cam, width: w, height: h, spans: vec![(0.0, duration)] });
+            let webcam = video::Movie::read(&cam).map(|m| webcam::Track { path: cam, width: m.size().0, height: m.size().1, spans: vec![(0.0, duration)] });
             let rec = Recording { dir: dir.clone(), raw, width, height, duration, samples, webcam, px_per_pt: 2.0 };
-            let preview = export::build_preview(&rec)?;
-            let track = audio::decode(&rec).ok().flatten();
+            let reel = reel::Reel::open(&rec, mirror)?;
+            reel.ready(0.0, FIRST_PICTURE);
             let caps = captions::Captions::load(&dir);
-            anyhow::Ok((rec, preview, track, caps))
+            tidy_preview(&dir);
+            anyhow::Ok((rec, reel, caps))
         });
+        // It usually takes a tenth of a second, so the page on screen stays until then. Only when
+        // it takes longer does the editor say it's getting ready.
         cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update(cx, |c, cx| {
+                if c.opening.is_some() && matches!(c.stage, Stage::Idle) {
+                    c.screen = Screen::Studio;
+                    c.stage = Stage::Processing;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.opening = Some(cx.spawn(async move |this, cx| {
             let res = job.await;
             let _ = this.update(cx, |c, cx| {
+                c.opening = None;
+                if !matches!(c.stage, Stage::Idle | Stage::Processing) {
+                    return;
+                }
                 match res {
-                    Ok((rec, preview, track, caps)) => {
-                        c.show_recording(rec, preview, track, caps, cx);
+                    Ok((rec, reel, caps)) => {
+                        c.show_recording(rec, reel, caps, cx);
                         c.playing = false;
                         if export {
                             c.open_export(cx);
                         }
                     }
-                    Err(e) => c.stage = Stage::Error(format!("Couldn't open this recording: {e}. Its raw.mp4 may be missing or damaged; use Show in folder to check.")),
+                    Err(e) => {
+                        c.screen = Screen::Studio;
+                        c.stage = Stage::Error(format!("Couldn't open this recording: {e}. Its raw.mp4 may be missing or damaged; use Show in folder to check."));
+                    }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     // ---------- preview (center) ----------
@@ -1448,8 +1524,8 @@ impl Clipper {
         let aspect = frame.screen.aspect();
         let caption = self.caption_layer(&frame, cw, window);
         let playing = matches!(self.stage, Stage::Review | Stage::Exporting);
-        let footage = match (&self.preview, &self.path, &self.recording) {
-            (Some(p), Some(path), Some(rec)) if playing => Some((p, path, rec.clone())),
+        let footage = match (&self.reel, &self.path, &self.recording) {
+            (Some(r), Some(path), Some(rec)) if playing => Some((r, path, rec.clone())),
             _ => None,
         };
         // Before there is footage, frame a placeholder the size of what will be captured
@@ -1529,8 +1605,8 @@ impl Clipper {
         if !self.webcam.enabled || !matches!(self.stage, Stage::Idle) {
             self.stale_images.extend(self.live_frame.take());
         }
-        if let Some(cache) = &self.frame_cache {
-            self.stale_images.extend(cache.take_evicted());
+        if let Some(reel) = &self.reel {
+            self.stale_images.extend(reel.take_evicted());
         }
         for old in self.stale_images.drain(..) {
             let _ = window.drop_image(old);
@@ -1571,38 +1647,21 @@ impl Clipper {
         let art = &self.art.as_ref().unwrap().1;
 
         let content = match footage {
-            Some((preview, path, rec)) => {
-                let n = preview.frames.len();
+            Some((reel, path, rec)) => {
                 let t = self.playhead.clamp(0.0, rec.duration);
-                let idx = ((t * preview.fps) as usize).min(n - 1);
-                // The exact frame from the cache when it's decoded, else the nearest thumbnail.
-                // Ask for what comes next: the frames ahead on the edited timeline while
-                // playing, the neighbors while paused (for frame stepping).
-                let k = (t * recorder::FPS as f64 + 1e-6) as u64;
-                let exact = self.frame_cache.as_ref().and_then(|c| {
-                    let fps = recorder::FPS as f64;
-                    let want: Vec<u64> = if self.playing {
-                        let o = self.edit.source_to_output(t);
-                        (0..60).map(|j| (self.edit.output_to_source(o + j as f64 / fps) * fps + 1e-6) as u64).collect()
-                    } else {
-                        std::iter::once(k).chain((1..=15).flat_map(|j| [k + j, k.saturating_sub(j)])).collect()
-                    };
-                    c.want(want);
-                    // Paused: the frame at the recording's full resolution once it's decoded.
-                    c.want_still((!self.playing).then_some(k));
-                    let still = if self.playing { None } else { c.still(k) };
-                    let best = still.is_some() || self.playing;
-                    still.flatten().or_else(|| c.get(k)).map(|f| (f, best))
-                });
-                self.showing_exact = exact.as_ref().is_some_and(|(_, best)| *best);
-                let exact = exact.map(|(f, _)| f);
-                let screen_frame = exact.unwrap_or_else(|| preview.frames[idx].clone());
-                let blurs = blur_panel::preview_layers(&self.blurs, &mut self.blur_art, &mut self.stale_images, &screen_frame, &rec, t);
-                let cam = match (&rec.webcam, &self.cam_frames) {
-                    (Some(track), Some(frames)) if track.active_at(t) => {
-                        CamShow::Frame(frames[idx.min(frames.len() - 1)].clone())
-                    }
-                    (Some(track), None) if track.active_at(t) => CamShow::Placeholder,
+                // The picture at the playhead, with every pixel while paused, and while playing
+                // what comes next on the edited timeline. Until it's there the last one stays.
+                if !menubar::window_hidden() {
+                    reel.want(t, if self.playing { reel::Around::Playing(&self.edit) } else { reel::Around::Still });
+                }
+                let screen_frame = reel.picture(t);
+                let blurs = match &screen_frame {
+                    Some(f) => blur_panel::preview_layers(&self.blurs, &mut self.blur_art, &mut self.stale_images, f, &rec, t),
+                    None => Vec::new(),
+                };
+                let cam = match (rec.webcam.as_ref().is_some_and(|w| w.active_at(t)), reel.cam_picture(t)) {
+                    (true, Some(frames::Shot::Image(i))) => CamShow::Frame(i),
+                    (true, _) => CamShow::Placeholder,
                     _ => CamShow::Hidden,
                 };
                 canvas_preview::canvas_preview(
@@ -1621,7 +1680,7 @@ impl Clipper {
             }
             None => canvas_preview::canvas_preview(
                 art,
-                self.empty_frame.clone(),
+                Some(frames::Shot::Image(self.empty_frame.clone())),
                 &rec,
                 (0, 0, crop_w, crop_h),
                 None,
@@ -1874,6 +1933,12 @@ impl Clipper {
 
 impl Render for Clipper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Here and not only with the preview: closing a recording leads to a page without one.
+        self.free_stale(window);
+        // Something moves now (Play was pressed): the main loop picks up the pace.
+        if self.next_beat() < self.beat {
+            pulse::ring();
+        }
         if let Some(n) = self.name_sync.take() {
             self.name_input.update(cx, |s, cx| s.set_value(n, window, cx));
         }
@@ -1920,6 +1985,8 @@ impl Render for Clipper {
             .children(nav)
             .child(page)
             .children(self.header_overlays(cx))
+            .children(self.update_toast(cx))
+            .children(self.settings_card(window, cx))
     }
 }
 
@@ -1967,6 +2034,24 @@ fn display_path(p: &Path) -> String {
 /// A secondary pill sized by the caller (`.small()`, `.xsmall()`): a line edge, white text.
 fn button(id: &'static str, label: &'static str, _: &App) -> Button {
     Button::new(id).cursor_pointer().secondary().rounded_full().border_1().border_color(ui::hairline()).font_weight(FontWeight::SEMIBOLD).label(label)
+}
+
+/// Earlier versions kept hundreds of pictures of a recording next to it, for the preview.
+fn tidy_preview(dir: &Path) {
+    for e in std::fs::read_dir(dir.join("preview")).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.strip_suffix(".jpg").is_some_and(|n| n.len() == 5 && n.bytes().all(|b| b.is_ascii_digit())) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Closes the main window; Clipper keeps running in the menu bar.
+fn close_to_menu_bar(clipper: &gpui_kit::Entity<Clipper>, window: &mut Window, cx: &mut App) {
+    menubar::hide_window(window);
+    menubar::set_dock_icon_visible(false);
+    clipper.update(cx, |c, cx| c.release_memory(window, cx));
 }
 
 /// Dev (`--features snapshot`): `CLIPPER_SNAPSHOT=out.png` renders every window offscreen
@@ -2187,6 +2272,8 @@ fn demo(clipper: gpui_kit::Entity<Clipper>, cx: &mut App) {
 }
 
 fn main() {
+    // Before anything else: Velopack may be starting the app just to finish an install.
+    updater::startup();
     // ffmpeg: the copy bundled next to the executable (Clipper.app/Contents/MacOS) first, then
     // Homebrew's (an app opened from Finder doesn't get the shell's PATH).
     let path = std::env::var("PATH").unwrap_or_default();
@@ -2254,8 +2341,21 @@ fn main() {
                 c.show_welcome(cx);
             }
         });
+        // A downloaded update is installed on the way out, unless something is still going on.
+        // Then what's still rendering is stopped, and its half-made files go.
+        let clipper = main.1.clone();
+        cx.on_app_quit(move |cx| {
+            clipper.update(cx, |c, cx| c.update_on_quit(cx));
+            // After the updater, which has to see a running export as still going on.
+            children::quit();
+            async {}
+        })
+        .detach();
         #[cfg(feature = "snapshot")]
-        snapshot(main.0, cx);
+        {
+            snapshot(main.0, cx);
+            memory::walk::start(main.0, main.1.clone(), cx);
+        }
         // Quit with the main window (not when the control bar closes).
         #[cfg(debug_assertions)]
         if std::env::var_os("CLIPPER_DEMO").is_some() {
@@ -2406,6 +2506,15 @@ fn main() {
                     Ok("teleprompter") => c.go_to(nav::Page::Teleprompter, cx),
                     _ => {}
                 }
+                // CLIPPER_UPDATE=idle|checking|downloading|ready|offered|uptodate|offline|damaged:
+                // a made-up update, to look at the Settings card, the toast and the dot.
+                if let Ok(state) = std::env::var("CLIPPER_UPDATE") {
+                    c.updates.pretend(&state);
+                }
+                // CLIPPER_SETTINGS=1: the Settings card is open.
+                if std::env::var_os("CLIPPER_SETTINGS").is_some() {
+                    c.header_menu = HeaderMenu::Settings;
+                }
                 if std::env::var_os("CLIPPER_STUDIO").is_some() || std::env::var_os("CLIPPER_PANEL").is_some() || std::env::var_os("CLIPPER_SELECT").is_some() {
                     c.screen = Screen::Studio;
                 }
@@ -2455,10 +2564,10 @@ fn main() {
         }
         // Closing the main window keeps Clipper running in the menu bar (Quit is in its menu
         // and ⌘Q).
+        let clipper = main.1.clone();
         let _ = main.0.update(cx, |_, window, cx| {
-            window.on_window_should_close(cx, |window, _| {
-                menubar::hide_window(window);
-                menubar::set_dock_icon_visible(false);
+            window.on_window_should_close(cx, move |window, cx| {
+                close_to_menu_bar(&clipper, window, cx);
                 false
             });
         });
@@ -2483,8 +2592,9 @@ mod tests {
         let rec = r.stop().unwrap();
         println!("raw {}x{} {:.2}s, {} cursor samples", rec.width, rec.height, rec.duration, rec.samples.len());
         assert!(!rec.samples.is_empty());
-        let preview = export::build_preview(&rec).unwrap();
-        println!("preview frames: {} @ {:.1}fps", preview.frames.len(), preview.fps);
+        let reel = reel::Reel::open(&rec, false).unwrap();
+        reel.ready(rec.duration / 2.0, Duration::from_secs(5));
+        assert!(reel.settled(rec.duration / 2.0));
         let out_dir = rec.dir.join("exports");
         // A gradient, a built-in image and a solid color, at both resolutions.
         let backgrounds = [

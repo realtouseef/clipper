@@ -271,7 +271,7 @@ impl Clipper {
             }
         }
         self.captions = Some(caps);
-        self.cap_art = None;
+        self.drop_cap_art();
         self.refresh_edit_derived();
     }
 
@@ -326,7 +326,7 @@ impl Clipper {
             .checked(self.cap.enabled)
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.cap.enabled = *v;
-                this.cap_art = None;
+                this.drop_cap_art();
                 if *v && this.captions.is_none() && this.recording.is_some() && this.cap.model.installed() {
                     this.start_transcription(cx);
                 }

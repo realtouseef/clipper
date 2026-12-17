@@ -528,6 +528,7 @@ impl Clipper {
         let th = VIDEO_H - 2.0 * SEG_PAD;
         let tw = th * 16.0 / 10.0;
         let mut video = div().relative().h(px(VIDEO_H)).w_full();
+        let mut wanted = Vec::new();
         if editing {
             for (i, &(a, b)) in self.edit.segments.iter().enumerate() {
                 let x = x_of(self.edit.output_start(i));
@@ -547,7 +548,7 @@ impl Clipper {
                     .rounded(px(SEG_R))
                     .overflow_hidden()
                     .cursor_pointer();
-                if let Some(p) = self.preview.as_ref().filter(|p| !p.frames.is_empty()) {
+                if let Some(reel) = &self.reel {
                     let pitch = tw + THUMB_GAP;
                     let j0 = ((-x - SEG_PAD).max(0.0) / pitch).floor() as usize;
                     let j1 = ((inner.min(w - x) - SEG_PAD) / pitch).ceil().max(0.0) as usize;
@@ -558,8 +559,9 @@ impl Clipper {
                             break;
                         }
                         let t = (a + ((left + wj / 2.0) as f64 / pps)).min(b);
-                        let idx = ((t * p.fps) as usize).min(p.frames.len() - 1);
-                        block = block.child(img(p.frames[idx].clone()).absolute().left(px(left)).top(px(SEG_PAD)).w(px(wj)).h(px(th)).rounded(px(THUMB_R.min(wj / 2.0))).object_fit(ObjectFit::Cover));
+                        let t = strip_time(t, pitch as f64 / pps);
+                        wanted.push(t);
+                        block = block.children(reel.strip(t).map(|pic| img(pic).absolute().left(px(left)).top(px(SEG_PAD)).w(px(wj)).h(px(th)).rounded(px(THUMB_R.min(wj / 2.0))).object_fit(ObjectFit::Cover)));
                     }
                 }
                 block = block
@@ -576,10 +578,13 @@ impl Clipper {
                     );
                 video = video.child(block);
             }
+            if let Some(reel) = &self.reel {
+                reel.want_strip(&wanted);
+            }
         }
 
         // The waveform, read through the edit.
-        let mut audio = div().relative().h(px(WAVE_H)).w_full().when(editing && self.waveform.is_none(), |d| d.child(hint("No microphone audio".into())));
+        let mut audio = div().relative().h(px(WAVE_H)).w_full().when(editing && self.reel.as_ref().is_some_and(|r| r.sound.is_none()), |d| d.child(hint("No microphone audio".into())));
         if editing {
             if let Some(wave) = self.waveform.clone() {
                 let edit = self.edit.clone();
@@ -591,7 +596,7 @@ impl Clipper {
                             let (bx, by) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                             let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                             let col = 7.0f32;
-                            let per_col = (col as f64 / pps * crate::cutting::WAVE_RATE).ceil().max(1.0) as usize;
+                            let per_col = (col as f64 / pps * crate::audio::WAVE_RATE).ceil().max(1.0) as usize;
                             let mut cx_ = 0.0;
                             while cx_ < bw {
                                 let t = (cx_ + scroll) as f64 / pps;
@@ -599,7 +604,7 @@ impl Clipper {
                                     break;
                                 }
                                 let src = edit.output_to_source(t);
-                                let i0 = (src * crate::cutting::WAVE_RATE) as usize;
+                                let i0 = (src * crate::audio::WAVE_RATE) as usize;
                                 let v = wave.get(i0..(i0 + per_col).min(wave.len())).map_or(0.0, |s| s.iter().fold(0.0f32, |m, v| m.max(*v)));
                                 let h = ((v / peak).sqrt() * bh).max(2.0);
                                 window.paint_quad(
@@ -1031,10 +1036,9 @@ impl Clipper {
 
     /// The full screen at the zoom's start; click to set the point the zoom holds.
     fn focus_picker(&self, i: usize, r: ZoomRegion, cx: &mut Context<Self>) -> AnyElement {
-        let (Some(preview), Some(rec)) = (&self.preview, &self.recording) else { return div().into_any_element() };
-        let n = preview.frames.len();
+        let (Some(reel), Some(rec)) = (&self.reel, &self.recording) else { return div().into_any_element() };
         let t = (r.start + r.len() / 2.0).min(rec.duration);
-        let frame = preview.frames[((t * preview.fps) as usize).min(n.saturating_sub(1))].clone();
+        let frame = reel.picker(t);
         let (pw, ph) = (288.0_f32, 288.0 * rec.height as f32 / rec.width.max(1) as f32);
         let bounds = self.picker_bounds.clone();
         let store = self.picker_bounds.clone();
@@ -1046,7 +1050,8 @@ impl Clipper {
             .rounded(px(12.))
             .overflow_hidden()
             .cursor(CursorStyle::Crosshair)
-            .child(img(frame).size_full().rounded(px(12.)).object_fit(ObjectFit::Fill))
+            .bg(rgb(tk::raised()))
+            .children(frame.map(|f| img(f).size_full().rounded(px(12.)).object_fit(ObjectFit::Fill)))
             .child(canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().size_full())
             .child(
                 div()
@@ -1075,6 +1080,14 @@ impl Clipper {
             )
             .into_any_element()
     }
+}
+
+/// The time whose picture stands for `t` on the timeline, with a picture every `pitch` seconds.
+/// Rounded to a power of two, so the same pictures serve while the timeline scrolls, and half of
+/// them when it zooms. From a second up these are the recording's keyframes, the quickest to read.
+fn strip_time(t: f64, pitch: f64) -> f64 {
+    let step = 2f64.powi(pitch.max(1.0 / 64.0).log2().floor() as i32);
+    (t / step).floor() * step
 }
 
 /// Closest offered zoom level.

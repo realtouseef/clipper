@@ -335,9 +335,23 @@ pub fn initial_size() -> gpui_kit::Size<gpui_kit::Pixels> {
     gpui_kit::size(px(1440.), px(940.))
 }
 
-/// Motion: only in answer to a user action.
+/// Motion (`src/motion.rs` has the rules). How long: a hover fade, anything leaving, a menu or
+/// dialog coming in, the selected pill sliding over, a card arriving, a toast, and the welcome
+/// page's entrance.
+pub const HOVER_MS: u64 = 120;
+pub const EXIT_MS: u64 = 140;
 pub const PANEL_MS: u64 = 180;
-pub const TOAST_MS: u64 = 180;
+pub const GLIDE_MS: u64 = 200;
+pub const CARD_MS: u64 = 240;
+pub const TOAST_MS: u64 = 300;
+pub const WELCOME_MS: u64 = 500;
+/// How far: a menu out of its button, and a dialog, bar or card into place. A toast comes its
+/// own height.
+pub const SHIFT: f32 = 4.0;
+pub const RISE: f32 = 8.0;
+pub const TOAST_H: f32 = 44.0;
+/// A control while it's pressed. (GPUI can't scale it down.)
+pub const PRESSED: f32 = 0.8;
 
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
@@ -346,10 +360,12 @@ pub fn reduce_motion() -> bool {
     REDUCE_MOTION.load(Ordering::Relaxed)
 }
 
-fn read_reduce_motion() {
-    // Dev: CLIPPER_REDUCE_MOTION=1 acts as if the system setting were on.
+fn read_reduce_motion(cx: &mut App) {
+    // Dev: CLIPPER_REDUCE_MOTION=1 acts as if the system setting were on (the kit's own controls
+    // read that setting themselves).
     if cfg!(debug_assertions) && std::env::var_os("CLIPPER_REDUCE_MOTION").is_some() {
         REDUCE_MOTION.store(true, Ordering::Relaxed);
+        cx.set_reduce_motion(true);
         return;
     }
     std::thread::spawn(|| {
@@ -360,11 +376,6 @@ fn read_reduce_motion() {
             .unwrap_or(false);
         REDUCE_MOTION.store(on, Ordering::Relaxed);
     });
-}
-
-/// A duration, or zero when the user asked for less motion.
-pub fn motion(ms: u64) -> std::time::Duration {
-    std::time::Duration::from_millis(if reduce_motion() { 1 } else { ms })
 }
 
 static LIGHT_ON: AtomicBool = AtomicBool::new(false);
@@ -477,7 +488,7 @@ fn store(a: Appearance) {
     );
 }
 
-fn prefs_path() -> PathBuf {
+pub(crate) fn prefs_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     PathBuf::from(home).join("Library/Application Support/Clipper/appearance")
 }
@@ -493,7 +504,7 @@ pub fn init(cx: &mut App) {
     #[cfg(not(debug_assertions))]
     let chosen = Appearance::Dark;
     store(chosen);
-    read_reduce_motion();
+    read_reduce_motion(cx);
     load_font(cx);
     apply(cx);
 }

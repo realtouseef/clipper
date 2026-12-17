@@ -932,7 +932,7 @@ impl Tools {
                     .flex()
                     .items_center()
                     .gap(px(ui::S3))
-                    .child(div().flex_1().child(ui::bar(d.fraction())))
+                    .child(div().flex_1().child(ui::step_bar("dl-bar", d.fraction())))
                     .child(div().text_size(px(tk::T12)).font_features(ui::tnum()).child(format!("{:.0}%", d.fraction() * 100.0)))
                     .child(ui::card_button("dl-cancel", cx).label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -964,7 +964,7 @@ impl Tools {
                 }))));
             }
         }
-        ui::focusable(div().id(("model", e as usize)).rounded(px(tk::R_TILE)).cursor_pointer()).child(card).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| pick(t, cx)))
+        ui::focusable(div().id(("model", e as usize)).rounded(px(tk::R_TILE)).cursor_pointer()).active(|s| s).child(card).on_click(cx.listener(move |t, _: &ClickEvent, _, cx| pick(t, cx)))
     }
 
     fn pdf_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -1019,7 +1019,7 @@ impl Tools {
             let v = j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32;
             Some(
                 ui::info_card(format!("Writing {:.0}%", v * 100.0), Some(ui::tag("Working", Some(tk::accent()))), plural(j.total, "page"), false)
-                    .child(div().pt(px(ui::S1)).child(ui::bar(v)))
+                    .child(div().pt(px(ui::S1)).child(ui::step_bar("pdf-bar", v)))
                     .child(div().pt(px(ui::S2)).flex().child(ui::card_button("pdf-cancel", cx).label("Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| {
                         if let Some(j) = &t.pdf_job {
                             j.cancel.store(true, Ordering::Relaxed);
@@ -1129,6 +1129,8 @@ impl Tools {
             .child(actions)
             .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(tk::R_TILE)).border_2().border_color(rgb(tk::accent()))));
         ui::focusable(div().id(("item", id as usize)).group(group).w(px(w)).flex().flex_col().rounded(px(tk::R_TILE)).cursor_pointer())
+            // The buttons on it are pressed on their own.
+            .active(|s| s)
             .child(frame)
             .child(
                 div()
@@ -1177,6 +1179,7 @@ impl Tools {
                 .hover(|d| d.bg(rgb(tk::raised())))
                 .when(dragging, |d| d.opacity(0.5)),
         )
+        .active(|s| s)
         .child(canvas(move |b, _, _| rows.borrow_mut().push((id, b)), |_, _, _, _| {}).absolute().size_full())
         .child(
             div().id(("grip", id as usize)).flex_none().cursor_grab().child(icons::dots().size(px(tk::ICON_SM)).text_color(rgb(tk::text_soft()))).on_mouse_down(
@@ -1211,7 +1214,7 @@ impl Tools {
         if let Some(b) = &self.batch {
             let done = b.done.load(Ordering::Relaxed).min(b.total);
             return Some(
-                line.child(div().w(px(140.)).child(ui::bar(done as f32 / b.total.max(1) as f32)))
+                line.child(div().w(px(140.)).child(ui::step_bar("batch-bar", done as f32 / b.total.max(1) as f32)))
                     .child(format!("{done} of {} {}", b.total, if b.label == "Saving" { "saved" } else { "done" }))
                     .child(ui::link("batch-cancel", "Cancel").on_click(cx.listener(|t, _: &ClickEvent, _, cx| t.cancel_batch(cx)))),
             );
@@ -1283,9 +1286,7 @@ const CARD_GAP: f32 = 16.0;
 
 impl Render for Tools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for img in self.stale.drain(..) {
-            let _ = window.drop_image(img);
-        }
+        self.free_stale(window);
         let settings = match self.mode {
             Mode::Compress => self.compress_settings(cx),
             Mode::Convert => self.convert_settings(cx),
@@ -1295,8 +1296,10 @@ impl Render for Tools {
         let aside = ui::aside("tool-settings", ui::heading("Settings"), None::<Div>, settings);
         let toast = self.toast.as_ref().map(|(text, ok, at)| {
             ui::toast_layer(
-                ("tool-toast", at.elapsed().as_nanos() as usize & 0xffff),
+                // The same for as long as it's the same toast.
+                gpui_kit::ElementId::Name(format!("tool-toast-{at:?}").into()),
                 ui::toast_pill().child(div().size(px(8.)).rounded_full().bg(rgb(if *ok { tk::success() } else { tk::error() }))).child(text.clone()).child(div().w(px(ui::S2))),
+                Some(super::TOAST_FOR),
             )
         });
         let page = div()

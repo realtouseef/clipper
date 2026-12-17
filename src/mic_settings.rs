@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 const SYSTEM_DEFAULT: &str = "System default";
 /// Bars in the waveform (one per meter tick, 50 ms).
 const WAVE_BARS: usize = 36;
+/// How often the meter moves, and how often it looks whether it's wanted.
+const METER: Duration = Duration::from_millis(100);
+const IDLE: Duration = Duration::from_millis(200);
+/// On screen: drawn within this time. (Longer than `IDLE`.)
+const SEEN: Duration = Duration::from_millis(300);
 
 /// See `MicSettings::meter`.
 pub struct Meter {
@@ -68,10 +73,15 @@ impl MicSettings {
             cx.notify();
         });
         let ticker = cx.spawn_in(window, async move |this, cx| {
+            let mut beat = IDLE;
             loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                if this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_err() {
-                    break;
+                cx.background_executor().timer(beat).await;
+                match this.update_in(cx, |this, window, cx| {
+                    this.tick(window, cx);
+                    if this.meter.is_some() { METER } else { IDLE }
+                }) {
+                    Ok(next) => beat = next,
+                    Err(_) => break,
                 }
             }
         });
@@ -113,7 +123,12 @@ impl MicSettings {
     }
 
     fn visible(&self) -> bool {
-        self.last_render.elapsed() < Duration::from_millis(300)
+        self.last_render.elapsed() < SEEN
+    }
+
+    /// How the bars look, to the pixel.
+    fn look(&self) -> Vec<u8> {
+        self.history.iter().map(|l| bar_height(*l).round() as u8 * 2 + heard(*l) as u8).collect()
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,11 +151,16 @@ impl MicSettings {
             let peak = m.peak();
             self.level = peak.max(self.level * 0.8);
         }
+        let before = self.look();
         self.history.push_back(if self.enabled { self.level } else { 0.0 });
         while self.history.len() > WAVE_BARS {
             self.history.pop_front();
         }
-        cx.notify();
+        // In a quiet room the bars stay the same: nothing to draw, except now and then, which is
+        // how this knows it's still on screen.
+        if self.look() != before || self.last_render.elapsed() > SEEN / 2 {
+            cx.notify();
+        }
     }
 
     fn refresh_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,12 +228,18 @@ impl Render for MicSettings {
     }
 }
 
+fn bar_height(level: f32) -> f32 {
+    3.0 + 17.0 * level.clamp(0.0, 1.0)
+}
+
+fn heard(level: f32) -> bool {
+    level > 0.06
+}
+
 /// Levels as a row of bars: orange where there's sound, gray where it's quiet.
 pub fn level_bars(levels: impl Iterator<Item = f32>, on: bool) -> Div {
     div().flex().items_end().gap(px(4.)).children(levels.map(|l| {
-        let l = l.clamp(0.0, 1.0);
-        let heard = on && l > 0.06;
-        div().w(px(4.)).h(px(3.0 + 17.0 * l)).flex_none().rounded_full().bg(rgb(if heard { tk::accent() } else { tk::line_strong() }))
+        div().w(px(4.)).h(px(bar_height(l))).flex_none().rounded_full().bg(rgb(if on && heard(l) { tk::accent() } else { tk::line_strong() }))
     }))
 }
 
@@ -232,8 +258,8 @@ impl LevelMeter {
     pub(crate) fn start(mic: &str) -> Self {
         let peak = Arc::new(AtomicU32::new(0));
         let failed = Arc::new(AtomicBool::new(false));
-        // ~20 readings a second at 48 kHz.
-        let filter = "asetnsamples=n=2400:p=0,astats=metadata=1:reset=1,\
+        // ~10 readings a second at 48 kHz, as often as the meter moves.
+        let filter = "asetnsamples=n=4800:p=0,astats=metadata=1:reset=1,\
                       ametadata=mode=print:key=lavfi.astats.Overall.Peak_level";
         let child = Command::new("ffmpeg")
             .args(["-hide_banner", "-nostats", "-nostdin", "-f", "avfoundation"])

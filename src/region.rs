@@ -197,7 +197,7 @@ impl Source {
     }
 }
 
-fn last_path() -> std::path::PathBuf {
+pub(crate) fn last_path() -> std::path::PathBuf {
     crate::recorder::sessions_root().join(".region.json")
 }
 

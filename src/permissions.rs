@@ -62,7 +62,7 @@ impl Permission {
 // ---------- first launch ----------
 
 /// Written once the welcome page was left.
-fn marker() -> PathBuf {
+pub(crate) fn marker() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     PathBuf::from(home).join("Library/Application Support/Clipper/welcomed")
 }

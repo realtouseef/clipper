@@ -8,7 +8,7 @@
 
 use crate::editor::icons;
 use crate::theme as tk;
-use crate::{Clipper, art, mascot, ui};
+use crate::{Clipper, art, mascot, menubar, ui};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, ClickEvent, Div, FontWeight, Global, SharedString, WeakEntity, Window, div, img, px, rgb};
@@ -96,6 +96,29 @@ fn show_files(cx: &mut App) {
     );
 }
 
+/// Opens the Settings card in the main window (or closes it).
+fn settings(cx: &mut App) {
+    with_main(
+        cx,
+        |c, window, cx| {
+            c.toggle_settings(window, cx);
+            c.show_main(cx);
+            true
+        },
+        |_| {},
+    );
+}
+
+/// The gear that opens Settings, with a dot while an update waits.
+fn settings_button() -> Div {
+    let ready = menubar::badge();
+    div()
+        .relative()
+        .flex_none()
+        .child(ui::icon_button("nav-settings", icons::settings(), if ready { "Settings. Update ready" } else { "Settings" }).size(px(tk::CONTROL_H)).on_click(|_: &ClickEvent, _, cx| settings(cx)))
+        .when(ready, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(8.)).rounded_full().bg(rgb(tk::accent()))))
+}
+
 /// The sidebar's width in this window.
 pub fn width(window: &Window) -> f32 {
     if f32::from(window.viewport_size().width) < tk::RAIL_BELOW { tk::RAIL_W } else { tk::NAV_W }
@@ -150,15 +173,24 @@ pub fn sidebar(current: Option<Page>, enabled: bool, window: &Window, _: &App) -
                 .child(img(art::image(art::Drawing::Logo, false)).w(px(art::LOGO_W)).h(px(art::LOGO_H)))
                 .when(!rail, |d| {
                     d.child(div().font_family(tk::display()).text_size(px(tk::T25)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(tk::accent())).child(crate::APP_NAME.to_lowercase()))
+                        .child(settings_button().ml_auto())
                 }),
         )
         .child(div().flex().flex_col().gap(px(tk::S1)).children(items))
-        .when(tall, |d| d.child(if rail { files_button() } else { files_card() }))
+        .child(
+            div()
+                .mt_auto()
+                .flex()
+                .flex_col()
+                .gap(px(tk::S3))
+                .when(rail, |d| d.items_center().child(settings_button()))
+                .when(tall, |d| d.child(if rail { files_button() } else { files_card() })),
+        )
 }
 
 /// The rail's version of the card: just the button.
 fn files_button() -> Div {
-    div().mt_auto().flex().justify_center().child(
+    div().flex().justify_center().child(
         ui::focusable(
             div()
                 .id("nav-files")
@@ -181,7 +213,6 @@ fn files_button() -> Div {
 fn files_card() -> Div {
     const MASCOT_H: f32 = 90.0;
     div()
-        .mt_auto()
         .relative()
         .overflow_hidden()
         .rounded(px(tk::R_PANEL))

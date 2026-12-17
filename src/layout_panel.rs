@@ -81,7 +81,7 @@ impl Clipper {
     }
 
     /// Vertical or landscape: a recording can be either, whichever way it was recorded.
-    fn ratio_section(&self, cx: &mut Context<Self>) -> Div {
+    fn ratio_section(&self, cx: &mut Context<Self>) -> crate::ui::Choices {
         let ratio = self.layout.ratio;
         crate::ui::segmented(
             "clip-ratio",
@@ -224,8 +224,7 @@ impl Clipper {
             .on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.webcam.mirror = *v;
                 this.live_mirror.store(*v, std::sync::atomic::Ordering::Relaxed);
-                this.load_cam_frames(cx);
-                cx.notify();
+                this.mirror_changed(cx);
             }));
         // Recorded already: which camera, and whether, is settled.
         if let Some(rec) = &self.recording {
