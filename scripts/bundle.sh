@@ -3,15 +3,11 @@
 #
 #   scripts/bundle.sh            # build, bundle ffmpeg, sign, make the .dmg
 #   scripts/bundle.sh --gpu      # speech to text on the GPU (Metal)
-#   scripts/bundle.sh --app-only # stop at the signed Clipper.app (scripts/release.sh does this)
+#   scripts/bundle.sh --app-only # stop at the signed Clipper.app
 #
-# A build from here doesn't update itself: releases go through scripts/release.sh, which adds
-# the updater to the app (see RELEASING.md).
-#
-# Signing (optional; RELEASING.md compares the choices):
-#   CLIPPER_SIGN_IDENTITY="Clipper Signing"   # free, from scripts/make-certificate.sh: new builds
-#                                             # keep the permissions people gave the last one
-# or, for a .dmg that opens without warnings on other Macs:
+# Signing (RELEASING.md compares the choices): with the free certificate from
+# scripts/make-certificate.sh in Keychain Access, it's used on its own, so a new version keeps
+# the permissions people gave the last one. Or, for a .dmg that opens without warnings:
 #   CLIPPER_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 #   CLIPPER_NOTARY_PROFILE=clipper   # from: xcrun notarytool store-credentials clipper
 # Without them the app is signed ad hoc: it works, but people have to allow it once in
@@ -32,6 +28,11 @@ for arg in "$@"; do
 done
 IDENTITY="${CLIPPER_SIGN_IDENTITY:-}"
 NOTARY="${CLIPPER_NOTARY_PROFILE:-}"
+# Never by accident without it: that would cost everyone their permissions.
+if [[ -z "$IDENTITY" ]] && security find-identity -p codesigning 2>/dev/null | grep -q '"Clipper Signing"'; then
+  IDENTITY="Clipper Signing"
+  export CLIPPER_SIGN_IDENTITY="$IDENTITY"
+fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 APP=dist/Clipper.app

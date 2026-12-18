@@ -57,8 +57,6 @@ mod theme;
 mod timeline;
 mod tools;
 mod ui;
-mod updater;
-mod updates_panel;
 mod video;
 mod webcam;
 mod welcome;
@@ -192,12 +190,8 @@ struct Clipper {
     tools: gpui_kit::Entity<tools::Tools>,
     /// "Discard changes" asked; the confirm dialog is up.
     confirm_discard: bool,
-    /// The "…" menu or the shortcuts popover in the header, or the Settings card.
+    /// The "…" menu or the shortcuts popover in the header.
     header_menu: HeaderMenu,
-    /// The keyboard's place while the Settings card is open.
-    settings_focus: FocusHandle,
-    /// Automatic updates (see `updates_panel.rs`).
-    updates: updater::Updater,
     /// The project name in the header (the recording's folder name; renaming moves it).
     name_input: gpui_kit::Entity<gpui_kit::component::input::InputState>,
     /// A name to put in `name_input` on the next render (setting it needs the window).
@@ -375,14 +369,12 @@ struct Clipper {
     _subs: Vec<Subscription>,
 }
 
-/// What's open over the main window: from the editor's header, or the sidebar's gear.
+/// What's open from the editor's header.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeaderMenu {
     None,
     More,
     Shortcuts,
-    /// The Settings card by the sidebar, on any page.
-    Settings,
 }
 
 /// Values behind the settings panel (sliders write here; preview, camera and export read).
@@ -544,8 +536,6 @@ impl Clipper {
             tools,
             confirm_discard: false,
             header_menu: HeaderMenu::None,
-            settings_focus: cx.focus_handle(),
-            updates: updater::Updater::new(),
             name_input,
             name_sync: None,
             recorder: None,
@@ -689,7 +679,6 @@ impl Clipper {
         self.sync_live();
         self.poll_captions(cx);
         self.poll_export(cx);
-        self.tick_updates(cx);
         if let Some(rec) = &self.recorder {
             if rec.webcam_lost() && self.cam_notice.is_none() {
                 self.cam_notice = Some("Webcam disconnected. Still recording screen and audio; the rest of the clip has no webcam.".into());
@@ -1985,8 +1974,6 @@ impl Render for Clipper {
             .children(nav)
             .child(page)
             .children(self.header_overlays(cx))
-            .children(self.update_toast(cx))
-            .children(self.settings_card(window, cx))
     }
 }
 
@@ -2272,8 +2259,6 @@ fn demo(clipper: gpui_kit::Entity<Clipper>, cx: &mut App) {
 }
 
 fn main() {
-    // Before anything else: Velopack may be starting the app just to finish an install.
-    updater::startup();
     // ffmpeg: the copy bundled next to the executable (Clipper.app/Contents/MacOS) first, then
     // Homebrew's (an app opened from Finder doesn't get the shell's PATH).
     let path = std::env::var("PATH").unwrap_or_default();
@@ -2341,12 +2326,8 @@ fn main() {
                 c.show_welcome(cx);
             }
         });
-        // A downloaded update is installed on the way out, unless something is still going on.
-        // Then what's still rendering is stopped, and its half-made files go.
-        let clipper = main.1.clone();
-        cx.on_app_quit(move |cx| {
-            clipper.update(cx, |c, cx| c.update_on_quit(cx));
-            // After the updater, which has to see a running export as still going on.
+        // On the way out, what's still rendering is stopped, and its half-made files go.
+        cx.on_app_quit(|_| {
             children::quit();
             async {}
         })
@@ -2505,15 +2486,6 @@ fn main() {
                     Ok("tools") => c.go_to(nav::Page::Tools, cx),
                     Ok("teleprompter") => c.go_to(nav::Page::Teleprompter, cx),
                     _ => {}
-                }
-                // CLIPPER_UPDATE=idle|checking|downloading|ready|offered|uptodate|offline|damaged:
-                // a made-up update, to look at the Settings card, the toast and the dot.
-                if let Ok(state) = std::env::var("CLIPPER_UPDATE") {
-                    c.updates.pretend(&state);
-                }
-                // CLIPPER_SETTINGS=1: the Settings card is open.
-                if std::env::var_os("CLIPPER_SETTINGS").is_some() {
-                    c.header_menu = HeaderMenu::Settings;
                 }
                 if std::env::var_os("CLIPPER_STUDIO").is_some() || std::env::var_os("CLIPPER_PANEL").is_some() || std::env::var_os("CLIPPER_SELECT").is_some() {
                     c.screen = Screen::Studio;

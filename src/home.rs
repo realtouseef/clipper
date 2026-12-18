@@ -1038,10 +1038,8 @@ impl Library {
             let made = crate::editor::view::new_merge(&paths, &folder);
             (paths, made)
         });
-        let saving = crate::updater::Saving::start();
         cx.spawn(async move |this, cx| {
             let (paths, made) = work.await;
-            drop(saving);
             let _ = this.update(cx, |l, cx| {
                 match made {
                     // After this update: the editor's window reads the Library.

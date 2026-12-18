@@ -688,18 +688,6 @@ pub fn add_layer(editor: &std::path::Path, picture: PathBuf, cx: &mut App) -> bo
     true
 }
 
-/// Writes every open editor's latest changes now, rather than in a moment (the app restarts).
-pub fn save_all(cx: &mut App) {
-    let open: Vec<_> = cx.try_global::<Open>().map(|o| o.0.values().filter_map(|(_, v)| v.upgrade()).collect()).unwrap_or_default();
-    for v in open {
-        v.update(cx, |v, _| {
-            if v.autosave_due.is_some() {
-                v.save_project();
-            }
-        });
-    }
-}
-
 /// Whether `picture` has an editor window open.
 pub fn is_open(picture: &std::path::Path, cx: &App) -> bool {
     cx.try_global::<Open>().and_then(|o| o.0.get(picture)).is_some_and(|(_, v)| v.upgrade().is_some())
@@ -1865,9 +1853,7 @@ impl EditorView {
         let settings = self.export;
         let render = self.render_export(settings.scale.clamp(1, 2) as f32);
         let (original, board) = (self.path.clone(), self.doc.board.is_some());
-        let saving = crate::updater::Saving::start();
         let task = cx.background_executor().spawn(async move {
-            let _saving = saving;
             let img = render.await;
             let meta = export::metadata(&original, &settings, board);
             let bytes = export::encode_with(&img, &settings, &meta)?;

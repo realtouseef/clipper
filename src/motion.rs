@@ -63,8 +63,6 @@ pub struct Entrance {
 
 /// A menu or popover under the button that opened it.
 pub const DROP: Entrance = Entrance { from: (0.0, -tk::SHIFT), ms: tk::PANEL_MS, delay: 0, by_hand: true };
-/// A popover at the right of its button.
-pub const ASIDE: Entrance = Entrance { from: (-tk::SHIFT, 0.0), ..DROP };
 /// A dialog, or a bar at the bottom of the page: up, and into place.
 pub const LIFT: Entrance = Entrance { from: (0.0, tk::RISE), ..DROP };
 /// What dims the page under a dialog, together with it.
@@ -361,7 +359,7 @@ mod tests {
 
     #[test]
     fn what_comes_in_starts_out_of_sight_and_ends_in_place() {
-        for how in [DROP, ASIDE, LIFT, DIM, ARRIVE, welcome_words(0), welcome_words(2), welcome_tile(1)] {
+        for how in [DROP, LIFT, DIM, ARRIVE, welcome_words(0), welcome_words(2), welcome_tile(1)] {
             let start = how.at(Duration::ZERO, false);
             assert_eq!((start.opacity, start.x, start.y, start.done), (0.0, how.from.0, how.from.1, false));
             let end = how.at(MS(how.delay + how.ms), false);

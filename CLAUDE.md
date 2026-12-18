@@ -38,7 +38,7 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
   the page). Kit buttons go through `ui::sized`. GPUI clips to rectangles: round the children of a
   rounded box yourself.
 - `src/motion.rs`: every animation outside the island. Read its header before adding one: nothing on
-  page switches, tools or anything opened with a shortcut. `enter` (menus `DROP`, `ASIDE`, dialogs and
+  page switches, tools or anything opened with a shortcut. `enter` (menus `DROP`, dialogs and
   bars `LIFT`, cards that come by themselves `ARRIVE`), `swap` (a card whose content is replaced),
   `leave`, `toast` (comes and goes the same way; pass how long its owner keeps it), `glide` (the
   selected pill; built into `ui::Choices`), `hover`, `loaded`, `stepped` (`ui::step_bar`). Ids must
@@ -132,15 +132,11 @@ other are one enum (`Stage`, `timeline::Gesture`, `webcam::LivePreview`, `cam_bu
 - `src/children.rs`: the ffmpeg runs behind GIFs, WebPs and the fallback render, and every unfinished file. Start any new one
   with `children::spawn` (and a work file with `children::scratch`), or it outlives the app: on quit
   these are stopped and their unfinished files deleted. Not for saving a recording (joining its
-  parts after Stop has to finish). The quit hook in `main` runs the updater first, then this.
-- `src/updater/`: automatic updates through Velopack, no UI. `state` (the machine), `schedule`
-  (10 s after launch, then every 12 h), `gate` (what holds an install back), `version`, and `velo`
-  (the only file that knows Velopack, behind the `Engine` trait; https only). `FEED_URL` is the one
-  address. Nothing installs outside `Updater::apply`. New long work has to show up in
-  `Clipper::busy` (`src/updates_panel.rs`: also the Settings card, the toast and the dot), and a
-  detached save takes `updater::Saving::start()`. `main` starts with `updater::startup()`: keep it
-  first. Releases: `RELEASING.md`, `CHANGELOG.md`, `scripts/release.sh`, `scripts/publish.sh`,
-  `scripts/make-certificate.sh` (run once, by the owner: with another certificate people lose their permissions).
+  parts after Stop has to finish).
+- Releases: no automatic updates; a release is a `.dmg` from `scripts/bundle.sh` on GitHub
+  (`RELEASING.md`, `CHANGELOG.md`). `bundle.sh` signs with "Clipper Signing" when it's in the
+  keychain; `scripts/make-certificate.sh` made it once, by the owner: with another certificate
+  people lose their permissions.
 - `src/timeline.rs`: timeline UI and pointer gestures. `src/editor/`: the screenshot/image editor
   (`doc` model, `render` shared by canvas and export, `spline` arrow geometry, `merge` board layout;
   pure and unit tested; `view`/`panel` are the window).
@@ -190,8 +186,6 @@ focus (a covered window doesn't redraw, so screenshot it while visible).
 | `CLIPPER_PROMPTER_FILE=<path>` | Use a scratch teleprompter store instead of the real one. |
 | `CLIPPER_ISLAND_TRACE=1` | Print one line per island frame (state, shape, opacity, frame time). |
 | `CLIPPER_ISLAND_PROBE=1` | Paint the island pure green (the capture tests look for it). |
-| `CLIPPER_UPDATE=<idle\|checking\|downloading\|ready\|offered\|uptodate\|offline\|damaged>`, `CLIPPER_SETTINGS=1` | Pretend an update is in that state (nothing is downloaded or installed); open the Settings card. |
-| `CLIPPER_FEED=<https url>` (+ `CLIPPER_FEED_CA=<pem>`) | Another update feed, and the certificate to trust for it (a local test server). Only an app packed with `vpk` updates. |
 | `CLIPPER_REDUCE_MOTION=1` | Act as if Reduce motion were on. |
 | `CLIPPER_SLOW_MOTION=<times>` | Stretch every animation in `motion.rs` that many times, to catch one halfway in a snapshot. |
 | `CLIPPER_SNAPSHOT=<png>` (+ `CLIPPER_SNAPSHOT_DELAY=<ms>`) | With `cargo build --features snapshot`: render every window offscreen to PNGs and quit (main window to the path, others to `-1`, `-2`...). Needs no Screen Recording permission; works with the window covered. |

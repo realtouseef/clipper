@@ -15,8 +15,7 @@ struct) and add it here.
 | App lifecycle | `Stage` (`src/main.rs`) | Idle → Starting → Recording → Processing → Review ⇄ Exporting, Error | Transitions and invariants are documented on the type. Debug builds log broken invariants (`Clipper::stage_violations`). |
 | Main window page while idle | `Screen` (`src/main.rs`) | Welcome(access), Library, Studio, Tools, Teleprompter | Only read in `Stage::Idle`; every other stage shows the editor (or the Export page while `export.open`). `reset` returns to Library. Welcome carries what each permission was last read as (`welcome::Welcome`), and is only entered at launch; the sidebar's "Screenshots" is Library with its filter set. |
 | Column at the right (Record, editor) | `Panel` (`src/main.rs`) | Overview, and one per group of settings | On the Record page Overview is the page's own cards; the rest open from there and lead back. In the editor each one is a tab: Overview is the Captions tab (the transcript), and Captions, its settings, opens from there and leads back. |
-| Header popover, Settings card | `HeaderMenu` (main window and `editor::view`) | None, More, Shortcuts, Settings (main window only) | One popover at a time; the discard dialog is `confirm_discard`. Settings opens from the sidebar's gear, on any page. |
-| Automatic update | `updater::state::State` | Idle{offered}, Checking{asked}, Downloading{release, percent, asked}, Ready(release), Failed(problem), UpToDate | Pure `next(state, event)`, unit tested. `asked` is "Check now": only then do offline and feed errors show. A failed automatic check goes back to Idle. Ready leaves only through `Updater::apply`, which asks the gate (`updater::gate::may_apply`) with what `Clipper::busy` says is going on. |
+| Header popover | `HeaderMenu` (main window and `editor::view`) | None, More, Shortcuts | One popover at a time; the discard dialog is `confirm_discard`. |
 | Tool pill flyout | `editor::view::Flyout` (in an `Option`) | none, Shapes, More | More holds the groups that don't fit the stage width. |
 | Library overlay | `home::Overlay` | None, Create, Menu(path), Rename(path) | One menu or dialog over the grid at a time. |
 | Library thumbnail | `home::Slot` (per item) | Loading, Ready, Failed | At most 4 in flight; Ready ones far from view are released. |
@@ -56,9 +55,7 @@ struct) and add it here.
 | Model download (`tools.download`) and cutouts | A model can download while other pictures are compressed or cut out with an installed engine. |
 | Larger preview (`Tools::big`) and `Tools::brush` | Comparing uses the larger preview without a brush. A brush needs it, though: both change through `Tools::enlarge`, and closing the preview puts the brush down. |
 | `playing` and `audio_restart` | `audio_restart` is a one-shot "restart audio at the playhead on the next tick" signal, not a phase. |
-| `updater::gate::Saving` (a counter) and the update's state | Files being written in the background hold updates back; several can be written at once, in any window. Take a `Saving::start()` guard into any new detached save. |
 | Background ffmpeg runs (`children`: running, work files, `quitting`) | Exports, estimates and previews can run side by side, so it's a list and not a phase. `quitting` is set once, by `children::quit`, and never cleared: nothing starts after it. |
-| "Later" on the update toast (`Updater::later`) | Hides the toast until the next launch. The update stays Ready and the dot stays. |
 | `shot_busy` | A single busy flag across the screenshot steps (delay, selection, capture). |
 | `prompter_on` | Whether this session uses the teleprompter; independent of which script is active. Off at launch (never saved), so an old script doesn't show up uninvited. The island reads `Clipper::prompter_script()`, which is `None` while off; a recording opens the island (and its countdown) only when that is `Some`. |
 | Recording bar size (`ControlBar::size`) and `alert_seen` | The size is what the window was last given; it follows the paused and webcam-lost states read from `Clipper`. `alert_seen` is "OK was pressed", cleared when the webcam comes back. |
@@ -67,5 +64,5 @@ struct) and add it here.
 
 ## Checking
 
-- `cargo test` covers the pure machines (`updater::state`, `editing`, `RenderState`, frame cache, captions remapping).
+- `cargo test` covers the pure machines (`editing`, `RenderState`, frame cache, captions remapping).
 - Run a debug build (`cargo run`) and watch stderr for `state invariant broken:` lines.

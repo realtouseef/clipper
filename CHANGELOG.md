@@ -1,7 +1,12 @@
 # Changelog
 
-What's new in each version, newest first. `scripts/release.sh` shows a version's section in
-Clipper under **What's new**, so write it for the people who use it: short lines, no jargon.
+What's new in each version, newest first. It goes on the version's GitHub release, so write it
+for the people who use it: short lines, no jargon.
+
+## 0.13.0
+
+- Clipper no longer updates itself, and the Settings gear is gone with it. To get a new version, download it from the Releases page and drag it into Applications.
+- Clipper goes online only when you download a model.
 
 ## 0.12.1
 

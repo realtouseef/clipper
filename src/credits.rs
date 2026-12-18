@@ -13,7 +13,7 @@ struct Entry {
     license: &'static str,
 }
 
-const ENTRIES: [Entry; 22] = [
+const ENTRIES: [Entry; 21] = [
     Entry { name: "Inter", what: "Interface font by Rasmus Andersson and The Inter Project Authors, SIL Open Font License 1.1", license: include_str!("../assets/fonts/Inter-OFL.txt") },
     Entry { name: "FFmpeg", what: "Video encoding (the bundled ffmpeg and ffprobe programs), GNU GPL v3; source links below", license: include_str!("../assets/licenses/FFmpeg.txt") },
     Entry { name: "uiGradients", what: "Gradient data kept for migrating old favorites (github.com/ghosh/uiGradients), MIT", license: include_str!("../assets/gradients/uiGradients-LICENSE.txt") },
@@ -34,7 +34,6 @@ const ENTRIES: [Entry; 22] = [
     Entry { name: "exoquant", what: "Color reduction for smaller PNGs, MIT", license: include_str!("../assets/licenses/exoquant.txt") },
     Entry { name: "qcms", what: "Color profile conversion to sRGB (Mozilla), MIT", license: include_str!("../assets/licenses/qcms.txt") },
     Entry { name: "fast_image_resize", what: "Resizing, MIT or Apache-2.0", license: include_str!("../assets/licenses/fast_image_resize.txt") },
-    Entry { name: "Velopack", what: "Automatic updates, MIT", license: include_str!("../assets/licenses/velopack.txt") },
     Entry { name: "Rayon", what: "Parallel image work, MIT or Apache-2.0", license: include_str!("../assets/licenses/rayon.txt") },
 ];
 

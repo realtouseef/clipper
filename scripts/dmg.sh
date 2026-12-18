@@ -1,6 +1,6 @@
 #!/bin/bash
 # Puts an app in a disk image: scripts/dmg.sh <Clipper.app> <out.dmg>
-# Used by bundle.sh and release.sh. Signs and notarizes it with CLIPPER_SIGN_IDENTITY and
+# Used by bundle.sh. Signs and notarizes it with CLIPPER_SIGN_IDENTITY and
 # CLIPPER_NOTARY_PROFILE (see bundle.sh); without them the image is left unsigned.
 set -euo pipefail
 

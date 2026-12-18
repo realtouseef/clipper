@@ -509,7 +509,7 @@ impl Clipper {
             ));
         }
         let pop = match self.header_menu {
-            HeaderMenu::None | HeaderMenu::Settings => return None,
+            HeaderMenu::None => return None,
             HeaderMenu::More => {
                 let dir = self.recording.as_ref().map(|r| r.dir.clone());
                 let (hidden, collapsed) = (self.panel_hidden, self.tl_collapsed);

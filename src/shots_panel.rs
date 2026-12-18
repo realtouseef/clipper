@@ -137,9 +137,7 @@ impl Clipper {
             return;
         }
         let folder = self.shot.folder.clone();
-        let saving = crate::updater::Saving::start();
         let job = cx.background_executor().spawn(async move {
-            let _saving = saving;
             paths
                 .iter()
                 .enumerate()

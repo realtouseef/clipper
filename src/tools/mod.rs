@@ -303,11 +303,6 @@ pub struct Tools {
 struct Open(AnyWindowHandle, WeakEntity<Tools>);
 impl Global for Open {}
 
-/// What the Image tools are busy with in their own window, if it's open.
-pub fn window_busy(cx: &App) -> Option<crate::updater::Busy> {
-    cx.try_global::<Open>()?.1.upgrade()?.read(cx).busy()
-}
-
 /// Opens the Image tools on `mode`, adding `paths`.
 pub fn open(mode: Mode, paths: Vec<PathBuf>, cx: &mut App) {
     open_from(mode, paths, None, cx)
@@ -410,16 +405,6 @@ impl Tools {
     pub fn free_stale(&mut self, window: &mut Window) {
         for img in self.stale.drain(..) {
             let _ = window.drop_image(img);
-        }
-    }
-
-    /// What an update has to wait for here.
-    pub fn busy(&self) -> Option<crate::updater::Busy> {
-        use crate::updater::Busy;
-        if self.batch.is_some() || self.pdf_job.is_some() {
-            Some(Busy::Images)
-        } else {
-            self.download.is_some().then_some(Busy::Downloading)
         }
     }
 
@@ -1230,10 +1215,8 @@ impl Tools {
             }
             _ => return,
         };
-        let saving = crate::updater::Saving::start();
         cx.spawn(async move |this, cx| {
             let r = task.await;
-            drop(saving);
             let _ = this.update(cx, |t, cx| match r {
                 Ok(p) => t.show_toast(format!("Saved {}", p.file_name().and_then(|n| n.to_str()).unwrap_or("")), true, cx),
                 Err(e) => t.show_toast(format!("Couldn't save: {e}"), false, cx),
@@ -1398,10 +1381,8 @@ impl Tools {
             bgremove::save(&path, &folder, &cut, None, CutFormat::Png).map(|(p, _)| p)
         });
         let editor = self.return_to.clone();
-        let saving = crate::updater::Saving::start();
         cx.spawn(async move |this, cx| {
             let r = task.await;
-            drop(saving);
             let _ = this.update(cx, |t, cx| match r {
                 Ok(p) if to_background => match crate::backgrounds::library::global().lock().map_err(|_| anyhow::anyhow!("busy")).and_then(|mut l| l.import(&p)) {
                     Ok(_) => t.show_toast("Added to your backgrounds", true, cx),

@@ -75,7 +75,7 @@ pub mod icons {
         camera => "camera", emoji => "smile", monitor => "display", zoom => "zoom-in", folder => "folder-open",
         forward => "layers-arrow-up", backward => "layers-arrow-down", image => "image",
         merge => "images", callout => "callout", add_image => "image-plus", check => "check",
-        back_arrow => "chevron-left", more => "ellipsis", plus => "plus", search => "search", help => "circle-help", settings => "settings",
+        back_arrow => "chevron-left", more => "ellipsis", plus => "plus", search => "search", help => "circle-help",
         panel_right => "panel-right", collapse => "chevrons-down-up", expand => "chevrons-up-down", import => "import", record => "circle-dot",
         film => "film", pause => "pause", stop => "square-stop",
         scissors => "scissors", text_smaller => "text-smaller", text_larger => "text-size",

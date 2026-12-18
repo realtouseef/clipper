@@ -351,9 +351,7 @@ impl Cards {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(dest))) = picked.await else { return };
             let dest = if dest.extension().is_some() { dest } else { dest.with_extension("png") };
-            let saving = crate::updater::Saving::start();
             let job = cx.background_executor().spawn(async move {
-                let _saving = saving;
                 editor::clipboard_png(&path).and_then(|png| Ok(std::fs::write(&dest, png)?))
             });
             if let Err(e) = job.await {
